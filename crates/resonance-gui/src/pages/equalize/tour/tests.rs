@@ -1,0 +1,200 @@
+//! The tour over the Equalize page in a headless window.
+
+use gpui::{Modifiers, TestAppContext, VisualTestContext, px};
+
+use super::*;
+use crate::model::prefs::UiMode;
+use crate::model::session::Session;
+use crate::pages::equalize::Equalize;
+use crate::testing::{self, bounds, click, shown};
+
+// ── Pure parts ─────────────────────────────────────────────────────────────
+
+fn rect(left: f32, top: f32, width: f32, height: f32) -> Bounds<Pixels> {
+    Bounds::new(point(px(left), px(top)), size(px(width), px(height)))
+}
+
+const PAGE: Size<Pixels> = Size {
+    width: px(1000.0),
+    height: px(700.0),
+};
+const CARD: Pixels = px(420.0);
+const GAP: Pixels = px(12.0);
+
+#[test]
+fn the_steps_come_in_order() {
+    let mut steps = vec![Part::Graph];
+    while let Some(next) = steps.last().copied().and_then(Part::next) {
+        steps.push(next);
+    }
+    assert_eq!(steps, Part::ALL);
+    assert_eq!(Part::Graph.back(), None);
+    assert_eq!(Part::Reference.back(), Some(Part::Chips));
+    for part in Part::ALL {
+        assert!(!part.title().is_empty() && !part.text().is_empty());
+    }
+}
+
+#[test]
+fn the_card_sits_inside_a_tall_part() {
+    // The graph: most of the page, little room above or below.
+    let ring = rect(20.0, 60.0, 960.0, 400.0);
+    let placed = place_card(PAGE, ring, CARD, GAP);
+    assert_eq!(placed.edge, Edge::Bottom(px(700.0 - 460.0) + GAP));
+    assert_eq!(placed.left, px(500.0 - 210.0));
+}
+
+#[test]
+fn the_card_goes_above_a_part_at_the_bottom() {
+    let ring = rect(20.0, 620.0, 960.0, 60.0);
+    let placed = place_card(PAGE, ring, CARD, GAP);
+    assert_eq!(placed.edge, Edge::Bottom(px(700.0 - 620.0) + GAP));
+}
+
+#[test]
+fn the_card_goes_under_a_part_at_the_top_and_stays_on_the_page() {
+    // The reference pills: top right corner.
+    let ring = rect(800.0, 10.0, 180.0, 30.0);
+    let placed = place_card(PAGE, ring, CARD, GAP);
+    assert_eq!(placed.edge, Edge::Top(px(40.0) + GAP));
+    assert_eq!(placed.left, PAGE.width - CARD - GAP);
+
+    let left = place_card(PAGE, rect(0.0, 10.0, 100.0, 30.0), CARD, GAP);
+    assert_eq!(left.left, GAP);
+}
+
+#[test]
+fn the_ring_glides_from_part_to_part() {
+    let (from, to) = (rect(0.0, 0.0, 100.0, 40.0), rect(200.0, 100.0, 300.0, 80.0));
+    assert_eq!(between(from, to, 0.0), from);
+    assert_eq!(between(from, to, 1.0), to);
+    assert_eq!(between(from, to, 0.5), rect(100.0, 50.0, 200.0, 60.0));
+}
+
+// ── In a window ────────────────────────────────────────────────────────────
+
+fn page(cx: &mut TestAppContext) -> (AppHandle, Entity<Tour>, &mut VisualTestContext) {
+    let mut session = Session::sample();
+    session.set_mode(UiMode::Advanced);
+    let (app, page, cx) = testing::open(cx, session, Equalize::new);
+    let tour = page.read_with(cx, |page, _| page.tour.clone());
+    (app, tour, cx)
+}
+
+fn step(tour: &Entity<Tour>, cx: &VisualTestContext) -> Option<Part> {
+    tour.read_with(cx, |tour, _| tour.step)
+}
+
+#[gpui::test]
+fn the_pill_opens_it_and_the_buttons_walk_it(cx: &mut TestAppContext) {
+    let (app, tour, cx) = page(cx);
+    assert!(!shown(cx, "tour-card"));
+    click(cx, "graph-tour");
+    assert_eq!(step(&tour, cx), Some(Part::Graph));
+
+    // The ring goes around the graph, the card is on the page, the scrim over the page only.
+    let (ring, graph) = (bounds(cx, "tour-ring"), bounds(cx, "equalize-graph"));
+    assert!(ring.contains(&graph.origin) && ring.contains(&graph.bottom_right()));
+    assert!(ring.size.width < graph.size.width + px(20.0));
+    let (card, page) = (bounds(cx, "tour-card"), bounds(cx, "page-equalize"));
+    assert!(page.contains(&card.origin) && page.contains(&card.bottom_right()));
+    assert_eq!(bounds(cx, "tour"), page);
+
+    for part in [Part::Editor, Part::Chips, Part::Reference] {
+        assert!(shown(cx, "tour-skip"));
+        click(cx, "tour-next");
+        assert_eq!(step(&tour, cx), Some(part));
+        let card = bounds(cx, "tour-card");
+        assert!(page.contains(&card.origin) && page.contains(&card.bottom_right()));
+    }
+    // The last step has one way on.
+    assert!(!shown(cx, "tour-skip"));
+    click(cx, "tour-next");
+    assert_eq!(step(&tour, cx), None);
+    assert!(!shown(cx, "tour-card"));
+    // Opening it by hand is not what the setting remembers.
+    assert!(!cx.read(|cx| app.model(cx).prefs().tour_seen));
+}
+
+#[gpui::test]
+fn every_part_has_its_place(cx: &mut TestAppContext) {
+    let (_, tour, cx) = page(cx);
+    let places = tour.read_with(cx, |tour, _| tour.places);
+    assert_eq!(places.page, bounds(cx, "page-equalize"));
+    assert_eq!(places.graph, bounds(cx, "equalize-graph"));
+    assert_eq!(places.editor, bounds(cx, "equalize-band-editor"));
+    assert_eq!(places.chips, bounds(cx, "equalize-band-strip"));
+    assert_eq!(places.reference, bounds(cx, "equalize-reference"));
+}
+
+#[gpui::test]
+fn the_keyboard_walks_and_leaves_it(cx: &mut TestAppContext) {
+    let (_, tour, cx) = page(cx);
+    click(cx, "graph-tour");
+    cx.simulate_keystrokes("right");
+    assert_eq!(step(&tour, cx), Some(Part::Editor));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(step(&tour, cx), Some(Part::Chips));
+    cx.simulate_keystrokes("left left left");
+    assert_eq!(step(&tour, cx), Some(Part::Graph));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(step(&tour, cx), None);
+}
+
+#[gpui::test]
+fn skip_and_the_scrim_close_it(cx: &mut TestAppContext) {
+    let (_, tour, cx) = page(cx);
+    click(cx, "graph-tour");
+    click(cx, "tour-skip");
+    assert_eq!(step(&tour, cx), None);
+
+    click(cx, "graph-tour");
+    let corner = bounds(cx, "page-equalize").bottom_right() - point(px(3.0), px(3.0));
+    cx.simulate_click(corner, Modifiers::none());
+    assert_eq!(step(&tour, cx), None);
+}
+
+#[gpui::test]
+fn the_page_under_it_takes_no_clicks(cx: &mut TestAppContext) {
+    let (app, tour, cx) = page(cx);
+    let bands =
+        |cx: &VisualTestContext| cx.read(|cx| app.model(cx).state().expect("state").bands.clone());
+    let before = bands(cx);
+    click(cx, "graph-tour");
+
+    // A double-click in the lit graph would add a band: here it only ends the tour.
+    let graph = bounds(cx, "equalize-graph");
+    let at = graph.origin + point(graph.size.width * 0.7, graph.size.height * 0.3);
+    cx.simulate_click(at, Modifiers::none());
+    assert_eq!(step(&tour, cx), None);
+    assert_eq!(bands(cx), before);
+
+    // A click on the card is not a click on the scrim.
+    click(cx, "graph-tour");
+    let card = bounds(cx, "tour-card");
+    cx.simulate_click(card.origin + point(px(30.0), px(40.0)), Modifiers::none());
+    assert_eq!(step(&tour, cx), Some(Part::Graph));
+}
+
+#[gpui::test]
+fn it_starts_by_itself_once(cx: &mut TestAppContext) {
+    let (app, tour, cx) = page(cx);
+    let seen = |cx: &VisualTestContext| cx.read(|cx| app.model(cx).prefs().tour_seen);
+    assert!(!seen(cx));
+    assert_eq!(step(&tour, cx), None);
+
+    let arm = |cx: &mut VisualTestContext| {
+        tour.update(cx, |tour, cx| {
+            tour.arm();
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    arm(cx);
+    assert_eq!(step(&tour, cx), Some(Part::Graph));
+    assert!(seen(cx));
+
+    cx.simulate_keystrokes("escape");
+    arm(cx);
+    assert_eq!(step(&tour, cx), None);
+}

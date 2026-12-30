@@ -1,0 +1,685 @@
+//! The graph in a headless window on the sample session: what the pointer does to the
+//! model, and what a redraw costs.
+
+use gpui::{Modifiers, ScrollDelta, TestAppContext, VisualTestContext, px};
+
+use super::*;
+use crate::model::actions::AxisLock;
+use crate::model::demo;
+use crate::model::prefs::UiMode;
+use crate::testing::{self, bounds, click, shown};
+
+// ── Pure parts ─────────────────────────────────────────────────────────────
+
+const AXES: PlotAxes = PlotAxes {
+    view: ViewRange::FULL,
+    db: 18.0,
+};
+const SIZE: PlotSize = PlotSize {
+    width: 1000.0,
+    height: 400.0,
+};
+
+fn close(a: f64, b: f64, within: f64) -> bool {
+    (a - b).abs() <= within
+}
+
+/// A peaking band whose node is `x` pixels from the left edge of [`SIZE`], on 0 dB.
+fn band_at(x: f64) -> BandState {
+    let template = demo::state().bands.swap_remove(1);
+    BandState {
+        freq: AXES.freq_of(x / SIZE.width),
+        gain_db: 0.0,
+        enabled: true,
+        ..template
+    }
+}
+
+/// A pointer `x` pixels from the left edge, `below` pixels under the 0 dB line.
+fn pointer(x: f64, below: f64) -> UnitPos {
+    UnitPos {
+        x: x / SIZE.width,
+        y: 0.5 + below / SIZE.height,
+    }
+}
+
+#[test]
+fn a_press_takes_the_nearest_node_in_reach() {
+    let bands = [band_at(300.0), band_at(700.0)];
+    let pick = |at| pick(&bands, None, &AXES, SIZE, at);
+    assert_eq!(pick(pointer(305.0, 4.0)), Some(0));
+    assert_eq!(pick(pointer(692.0, -3.0)), Some(1));
+    assert_eq!(pick(pointer(500.0, 0.0)), None);
+    assert_eq!(pick(pointer(300.0, PICK_RADIUS_PX + 1.0)), None);
+}
+
+#[test]
+fn a_bypassed_band_is_not_picked() {
+    let mut bands = [band_at(300.0), band_at(700.0)];
+    bands[0].enabled = false;
+    assert_eq!(
+        pick(&bands, Some(0), &AXES, SIZE, pointer(300.0, 0.0)),
+        None
+    );
+}
+
+#[test]
+fn the_selected_node_wins_a_tie() {
+    // Two nodes 3 px apart; the pointer is 1 px nearer to the first.
+    let bands = [band_at(500.0), band_at(503.0)];
+    let at = pointer(501.0, 0.0);
+    assert_eq!(pick(&bands, None, &AXES, SIZE, at), Some(0));
+    assert_eq!(pick(&bands, Some(1), &AXES, SIZE, at), Some(1));
+    assert_eq!(pick(&bands, Some(0), &AXES, SIZE, at), Some(0));
+}
+
+#[test]
+fn a_clearly_nearer_node_beats_the_selected_one() {
+    let bands = [band_at(500.0), band_at(510.0)];
+    assert_eq!(
+        pick(&bands, Some(1), &AXES, SIZE, pointer(499.0, 0.0)),
+        Some(0)
+    );
+}
+
+#[test]
+fn a_right_drag_scales_q_from_where_it_started() {
+    assert!(close(dragged_q(1.4, 0.0), 1.4, 1e-12));
+    // Up narrows, down widens, by the same factor whatever the start.
+    assert!(dragged_q(1.4, -40.0) > 1.4);
+    assert!(dragged_q(1.4, 40.0) < 1.4);
+    assert!(close(
+        dragged_q(1.0, -40.0),
+        dragged_q(4.0, -40.0) / 4.0,
+        1e-12
+    ));
+    assert!(close(
+        dragged_q(1.4, -40.0) * dragged_q(1.4, 40.0),
+        1.4 * 1.4,
+        1e-9
+    ));
+    assert!(close(dragged_q(1.4, -10_000.0), *Q.end(), 1e-12));
+    assert!(close(dragged_q(1.4, 10_000.0), *Q.start(), 1e-12));
+}
+
+#[test]
+fn the_frame_maps_values_to_pixels_and_back() {
+    let frame = Frame {
+        area: Bounds::new(point(px(10.0), px(30.0)), size(px(800.0), px(300.0))),
+        axes: AXES,
+    };
+    let at = frame.at((log_freq(1000.0), 6.0));
+    let (freq, gain) = frame.value_at(at);
+    assert!(close(freq, 1000.0, 0.5), "{freq}");
+    assert!(close(gain, 6.0, 0.01), "{gain}");
+    let corner = frame.at((log_freq(20.0), 18.0)) - frame.area.origin;
+    assert!(corner.x.abs() < px(0.01) && corner.y.abs() < px(0.01));
+    // Far outside the rectangle the values stop at the edit limits.
+    let (freq, gain) = frame.value_at(point(px(-500.0), px(-5000.0)));
+    assert!(close(freq, 20.0, 1e-9));
+    assert!(close(gain, *GAIN_DB.end(), 1e-9));
+}
+
+#[test]
+fn the_spectrum_is_smooth_between_its_columns() {
+    let mut envelope = SpectrumEnvelope::default();
+    let mut bins = vec![0.0; 16];
+    bins[1] = 1.0;
+    envelope.advance(&bins, Duration::from_secs(1));
+    let columns: Vec<SpectrumBar> = envelope.bars(ViewRange::FULL).collect();
+    let full = ViewRange::FULL;
+    let centre = |column: f64| full.lo() + full.span() * (column + 0.5) / 16.0;
+
+    let (height, level) = level_at(&columns, centre(1.0));
+    assert!(close(height, columns[1].height, 1e-9));
+    assert!((level - columns[1].level).abs() < 1e-6);
+    let (between, _) = level_at(&columns, (centre(0.0) + centre(1.0)) / 2.0);
+    assert!(close(
+        between,
+        (columns[0].height + columns[1].height) / 2.0,
+        1e-9
+    ));
+    // Outside the outer centres the outer columns hold.
+    assert!(close(
+        level_at(&columns, full.lo()).0,
+        columns[0].height,
+        1e-9
+    ));
+    assert!(close(
+        level_at(&columns, full.hi()).0,
+        columns[15].height,
+        1e-9
+    ));
+    assert_eq!(level_at(&[], centre(3.0)), (0.0, 0.0));
+}
+
+fn lines(curves: &Curves) -> Vec<Line> {
+    curves.lines.iter().map(|(line, _)| *line).collect()
+}
+
+#[test]
+fn one_curve_for_the_eq_or_one_per_channel() {
+    let mut session = Session::sample();
+    let combined = curves(&session, ViewRange::FULL);
+    assert_eq!(lines(&combined), [Line::Eq]);
+    assert!(combined.legend.is_empty());
+    assert_eq!(combined.lines[0].1.len(), POINTS);
+
+    session.set_mode(UiMode::Advanced);
+    let split = curves(&session, ViewRange::FULL);
+    let channel = |c| Line::Series(SeriesKey::Channel(c));
+    assert_eq!(lines(&split), [channel(0), channel(1)]);
+    assert_eq!(split.legend.len(), 2);
+    // The fourth band is on the left channel only: the two curves differ.
+    assert_ne!(split.lines[0].1, split.lines[1].1);
+    assert!(split.peak >= combined.peak - 1e-9);
+}
+
+#[test]
+fn the_reference_adds_its_curves_under_the_eq() {
+    let mut session = Session::sample();
+    session.reference_mut().apply_demo();
+    let shown = curves(&session, ViewRange::FULL);
+    let series = |key| Line::Series(key);
+    assert_eq!(
+        lines(&shown),
+        [
+            series(SeriesKey::Target),
+            series(SeriesKey::Measured),
+            series(SeriesKey::Result),
+            Line::Eq
+        ]
+    );
+    assert!(!shown.bounds.is_empty());
+    assert_eq!(
+        shown.legend.last(),
+        Some(&(Line::Eq, SharedString::from("EQ")))
+    );
+
+    // With a result per channel the plain EQ curve would be one line too many.
+    session.set_mode(UiMode::Advanced);
+    let split = curves(&session, ViewRange::FULL);
+    assert!(!lines(&split).contains(&Line::Eq));
+    assert!(lines(&split).contains(&series(SeriesKey::ChannelResult(1))));
+}
+
+// ── In a window ────────────────────────────────────────────────────────────
+
+struct Bench<'a> {
+    app: AppHandle,
+    plot: Entity<Plot>,
+    cx: &'a mut VisualTestContext,
+}
+
+fn bench(cx: &mut TestAppContext, session: Session) -> Bench<'_> {
+    let (app, graph, cx) = testing::open(cx, session, |app, window, cx| {
+        let tour = cx.new(|cx| Tour::new(app.clone(), window, cx));
+        Graph::new(app, tour, window, cx)
+    });
+    let plot = graph.read_with(cx, |graph, _| graph.plot.clone());
+    Bench { app, plot, cx }
+}
+
+impl Bench<'_> {
+    fn frame(&self) -> Frame {
+        self.plot.read_with(self.cx, |plot, _| plot.frame())
+    }
+
+    fn bands(&self) -> Vec<BandState> {
+        self.cx
+            .read(|cx| self.app.model(cx).state().expect("state").bands.clone())
+    }
+
+    fn band(&self, index: usize) -> BandState {
+        self.bands().swap_remove(index)
+    }
+
+    fn node(&self, index: usize) -> Point<Pixels> {
+        self.frame().node(&self.band(index))
+    }
+
+    fn selected(&self) -> Option<usize> {
+        self.cx
+            .read(|cx| self.app.model(cx).selected_band().map(|(index, _)| index))
+    }
+
+    fn can_undo(&self) -> bool {
+        self.cx.read(|cx| self.app.model(cx).can_undo())
+    }
+
+    fn undo(&mut self) {
+        self.cx
+            .update(|_, cx| self.app.update(cx, |session| session.model.undo()));
+    }
+
+    fn lock(&self) -> Option<AxisLock> {
+        self.cx.read(|cx| self.app.model(cx).axis_lock())
+    }
+
+    fn view(&self) -> ViewRange {
+        self.plot.read_with(self.cx, |plot, _| plot.view)
+    }
+
+    fn gesture(&self) -> Gesture {
+        self.plot.read_with(self.cx, |plot, _| plot.gesture)
+    }
+
+    fn down(&mut self, at: Point<Pixels>, button: MouseButton, clicks: usize, keys: Modifiers) {
+        self.cx.simulate_event(MouseDownEvent {
+            position: at,
+            modifiers: keys,
+            button,
+            click_count: clicks,
+            first_mouse: false,
+        });
+    }
+
+    fn drag(&mut self, to: Point<Pixels>, button: MouseButton) {
+        self.cx.simulate_mouse_move(to, button, Modifiers::none());
+    }
+
+    fn up(&mut self, at: Point<Pixels>, button: MouseButton) {
+        self.cx.simulate_mouse_up(at, button, Modifiers::none());
+    }
+
+    fn double_click(&mut self, at: Point<Pixels>, button: MouseButton, keys: Modifiers) {
+        for clicks in [1, 2] {
+            self.down(at, button, clicks, keys);
+            self.up(at, button);
+        }
+    }
+
+    fn wheel(&mut self, at: Point<Pixels>, lines: f32) {
+        self.cx.simulate_event(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Lines(point(0.0, lines)),
+            ..ScrollEvent::default()
+        });
+    }
+}
+
+fn offset(x: f32, y: f32) -> Point<Pixels> {
+    point(px(x), px(y))
+}
+
+#[gpui::test]
+fn a_click_selects_a_node_and_changes_nothing(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, Session::sample());
+    assert_eq!(bench.selected(), Some(0));
+    let before = bench.bands();
+
+    let at = bench.node(3) + offset(4.0, -3.0);
+    bench.down(at, MouseButton::Left, 1, Modifiers::none());
+    // A shaky hand stays inside the slop.
+    bench.drag(at + offset(1.0, 1.0), MouseButton::Left);
+    bench.up(at + offset(1.0, 1.0), MouseButton::Left);
+
+    assert_eq!(bench.selected(), Some(3));
+    assert_eq!(bench.bands(), before);
+    assert!(!bench.can_undo());
+    assert_eq!(bench.gesture(), Gesture::Idle);
+}
+
+#[gpui::test]
+fn a_click_on_empty_space_does_nothing(cx: &mut TestAppContext) {
+    let bench = bench(cx, Session::sample());
+    let before = bench.bands();
+    let at = bench.frame().at((log_freq(5000.0), -10.0));
+    bench.cx.simulate_click(at, Modifiers::none());
+    assert_eq!(bench.bands(), before);
+    assert_eq!(bench.selected(), Some(0));
+}
+
+#[gpui::test]
+fn a_drag_moves_the_band_in_one_undo_step(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, Session::sample());
+    let before = bench.band(1);
+    let grab = offset(3.0, 2.0);
+    let node = bench.node(1);
+    bench.down(node + grab, MouseButton::Left, 1, Modifiers::none());
+
+    // The band lands where the node is dragged to, not where the pointer is.
+    for travel in [
+        offset(20.0, -10.0),
+        offset(60.0, -25.0),
+        offset(100.0, -50.0),
+    ] {
+        bench.drag(node + grab + travel, MouseButton::Left);
+        let (freq, gain) = bench.frame().value_at(node + travel);
+        let band = bench.band(1);
+        assert!(close(band.freq, freq, freq * 1e-6), "{} {freq}", band.freq);
+        assert!(close(band.gain_db, gain, 1e-6), "{} {gain}", band.gain_db);
+    }
+    assert!(bench.band(1).freq > before.freq && bench.band(1).gain_db > before.gain_db);
+
+    // It goes on under the plot, over the readout line.
+    let readout = bounds(bench.cx, "graph-readout").center();
+    bench.drag(readout, MouseButton::Left);
+    let (freq, gain) = bench.frame().value_at(readout - grab);
+    assert!(close(bench.band(1).freq, freq, freq * 1e-6));
+    assert!(close(bench.band(1).gain_db, gain, 1e-6));
+    assert!(gain < -18.0, "{gain}");
+
+    bench.up(readout, MouseButton::Left);
+    assert_eq!(bench.gesture(), Gesture::Idle);
+    assert_eq!(bench.selected(), Some(1));
+    bench.undo();
+    assert_eq!(bench.band(1), before);
+    assert!(!bench.can_undo());
+}
+
+#[gpui::test]
+fn a_release_nobody_saw_ends_the_drag(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, Session::sample());
+    let node = bench.node(1);
+    bench.down(node, MouseButton::Left, 1, Modifiers::none());
+    bench.drag(node + offset(40.0, 0.0), MouseButton::Left);
+    let moved = bench.band(1);
+
+    // The button went up outside the window: the next move comes without it.
+    bench
+        .cx
+        .simulate_mouse_move(node + offset(90.0, 30.0), None, Modifiers::none());
+    assert_eq!(bench.gesture(), Gesture::Idle);
+    assert_eq!(bench.band(1), moved);
+    assert!(bench.can_undo());
+}
+
+#[gpui::test]
+fn a_right_drag_changes_q_only(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, Session::sample());
+    let before = bench.band(3);
+    let node = bench.node(3);
+    bench.down(node, MouseButton::Right, 1, Modifiers::none());
+    assert_eq!(bench.selected(), Some(3));
+
+    bench.drag(node + offset(15.0, -30.0), MouseButton::Right);
+    bench.drag(node + offset(-40.0, -60.0), MouseButton::Right);
+    let band = bench.band(3);
+    assert!(
+        close(band.q, dragged_q(before.q, -60.0), 1e-9),
+        "{}",
+        band.q
+    );
+    assert!(band.q > before.q);
+    assert_eq!((band.freq, band.gain_db), (before.freq, before.gain_db));
+
+    // A left release is not the end of it.
+    bench.up(node, MouseButton::Left);
+    assert_ne!(bench.gesture(), Gesture::Idle);
+    bench.up(node, MouseButton::Right);
+    assert_eq!(bench.gesture(), Gesture::Idle);
+    bench.undo();
+    assert_eq!(bench.band(3), before);
+    assert!(!bench.can_undo());
+}
+
+#[gpui::test]
+fn a_double_click_on_empty_space_adds_a_band_there(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, Session::sample());
+    let count = bench.bands().len();
+    let at = bench.frame().at((log_freq(5000.0), -10.0));
+    bench.double_click(at, MouseButton::Left, Modifiers::none());
+
+    assert_eq!(bench.bands().len(), count + 1);
+    assert_eq!(bench.selected(), Some(count));
+    let band = bench.band(count);
+    assert_eq!(band.band_type, BandType::Peaking);
+    assert!(close(band.freq, 5000.0, 10.0), "{}", band.freq);
+    assert!(close(band.gain_db, -10.0, 0.05), "{}", band.gain_db);
+    assert!(close(band.q, NEW_BAND_Q, 1e-12));
+    // Its node is under the pointer.
+    let node = bench.node(count);
+    assert!((node.x - at.x).abs() < px(1.0) && (node.y - at.y).abs() < px(1.0));
+
+    bench.undo();
+    assert_eq!(bench.bands().len(), count);
+    assert!(!bench.can_undo());
+}
+
+#[gpui::test]
+fn a_double_click_on_a_node_adds_nothing(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, Session::sample());
+    let before = bench.bands();
+    let node = bench.node(2);
+    bench.double_click(node, MouseButton::Left, Modifiers::none());
+    assert_eq!(bench.bands(), before);
+    assert_eq!(bench.selected(), Some(2));
+}
+
+#[gpui::test]
+fn a_double_right_click_locks_an_axis(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, Session::sample());
+    let before = bench.band(1);
+    let node = bench.node(1);
+    bench.double_click(node, MouseButton::Right, Modifiers::none());
+    assert_eq!(
+        bench.lock(),
+        Some(AxisLock {
+            band: 1,
+            held: Axis::Frequency
+        })
+    );
+    assert_eq!(bench.selected(), Some(1));
+    assert_eq!(bench.band(1), before);
+
+    // The frequency holds; the gain follows the pointer.
+    bench.down(node, MouseButton::Left, 1, Modifiers::none());
+    bench.drag(node + offset(80.0, -40.0), MouseButton::Left);
+    bench.up(node + offset(80.0, -40.0), MouseButton::Left);
+    let raised = bench.band(1);
+    assert!(close(raised.freq, before.freq, 1e-12));
+    assert!(raised.gain_db > before.gain_db + 1.0);
+
+    // The same again takes the lock off; with Shift it is the gain that holds.
+    let node = bench.node(1);
+    bench.double_click(node, MouseButton::Right, Modifiers::none());
+    assert_eq!(bench.lock(), None);
+    bench.double_click(node, MouseButton::Right, Modifiers::shift());
+    assert_eq!(
+        bench.lock(),
+        Some(AxisLock {
+            band: 1,
+            held: Axis::Gain
+        })
+    );
+    bench.down(node, MouseButton::Left, 1, Modifiers::none());
+    bench.drag(node + offset(80.0, -40.0), MouseButton::Left);
+    bench.up(node + offset(80.0, -40.0), MouseButton::Left);
+    let shifted = bench.band(1);
+    assert!(shifted.freq > raised.freq * 1.1);
+    assert!(close(shifted.gain_db, raised.gain_db, 1e-12));
+}
+
+#[gpui::test]
+fn the_wheel_zooms_around_the_pointer(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, Session::sample());
+    assert!(!shown(bench.cx, "graph-zoom"));
+    let at = bench.frame().at((log_freq(1000.0), 0.0));
+    let under = |bench: &Bench| {
+        let frame = bench.frame();
+        frame.axes.logf_of(frame.unit(at).x)
+    };
+
+    // Out of the full range there is nowhere to go.
+    bench.wheel(at, -3.0);
+    assert_eq!(bench.view(), ViewRange::FULL);
+
+    bench.wheel(at, 3.0);
+    let once = bench.view();
+    assert!(once.is_zoomed() && once.span() < ViewRange::FULL.span());
+    assert!(close(under(&bench), log_freq(1000.0), 1e-6));
+    bench.wheel(at, 3.0);
+    assert!(bench.view().span() < once.span());
+    assert!(close(under(&bench), log_freq(1000.0), 1e-6));
+    bench.wheel(at, -3.0);
+    assert!(close(bench.view().span(), once.span(), 1e-9));
+
+    // The readout shows while zoomed, and its button goes back.
+    assert!(shown(bench.cx, "graph-zoom"));
+    click(bench.cx, "graph-zoom-reset");
+    assert_eq!(bench.view(), ViewRange::FULL);
+    assert!(!shown(bench.cx, "graph-zoom"));
+}
+
+#[gpui::test]
+fn a_shift_drag_zooms_to_the_picked_range(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, Session::sample());
+    let before = bench.bands();
+    let frame = bench.frame();
+    let (from, to) = (
+        frame.at((log_freq(200.0), 3.0)),
+        frame.at((log_freq(2000.0), -6.0)),
+    );
+    bench.down(from, MouseButton::Left, 1, Modifiers::shift());
+    bench
+        .cx
+        .simulate_mouse_move(to, MouseButton::Left, Modifiers::shift());
+    assert!(matches!(bench.gesture(), Gesture::Range { .. }));
+    assert_eq!(bench.view(), ViewRange::FULL);
+    bench.up(to, MouseButton::Left);
+
+    let (low, high) = bench.view().hz();
+    assert!(close(low, 200.0, 1.0), "{low}");
+    assert!(close(high, 2000.0, 10.0), "{high}");
+    assert_eq!(bench.bands(), before);
+    assert!(shown(bench.cx, "graph-zoom"));
+
+    // A band outside the view has no node to grab.
+    let outside = bench.node(5);
+    assert!(outside.x > bench.frame().area.right());
+}
+
+#[gpui::test]
+fn the_pointer_lights_the_node_under_it(cx: &mut TestAppContext) {
+    let bench = bench(cx, Session::sample());
+    let hover = |bench: &Bench| bench.plot.read_with(bench.cx, |plot, _| plot.hover);
+    let node = bench.node(2);
+    bench.cx.simulate_mouse_move(node, None, Modifiers::none());
+    assert_eq!(hover(&bench), Some(2));
+    bench
+        .cx
+        .simulate_mouse_move(node + offset(0.0, 60.0), None, Modifiers::none());
+    assert_eq!(hover(&bench), None);
+}
+
+#[gpui::test]
+fn the_legend_shows_and_hides_curves(cx: &mut TestAppContext) {
+    let mut session = Session::sample();
+    session.reference_mut().apply_demo();
+    let bench = bench(cx, session);
+    let hidden = |bench: &Bench, key| {
+        bench
+            .cx
+            .read(|cx| bench.app.read(cx).reference().is_series_hidden(key))
+    };
+    let rows = bench
+        .plot
+        .read_with(bench.cx, |plot, _| plot.curves.legend.clone());
+    assert_eq!(
+        rows.first().map(|row| row.0),
+        Some(Line::Series(SeriesKey::Result))
+    );
+    assert_eq!(rows.len(), 5);
+
+    click(bench.cx, "legend-0");
+    assert!(hidden(&bench, SeriesKey::Result));
+    click(bench.cx, "legend-0");
+    assert!(!hidden(&bench, SeriesKey::Result));
+
+    // The EQ curve is the graph's own.
+    click(bench.cx, "legend-4");
+    assert!(bench.plot.read_with(bench.cx, |plot, _| plot.eq_hidden));
+    // A click on the legend is not a click on the plot under it.
+    assert_eq!(bench.selected(), Some(0));
+}
+
+#[gpui::test]
+fn each_channel_has_a_legend_row(cx: &mut TestAppContext) {
+    let mut session = Session::sample();
+    session.set_mode(UiMode::Advanced);
+    let bench = bench(cx, session);
+    click(bench.cx, "legend-1");
+    let hidden = bench.cx.read(|cx| {
+        let reference = bench.app.read(cx).reference();
+        [0, 1].map(|c| reference.is_series_hidden(SeriesKey::Channel(c)))
+    });
+    assert_eq!(hidden, [false, true]);
+    assert!(!shown(bench.cx, "legend-2"));
+}
+
+#[gpui::test]
+fn a_meter_frame_repaints_only_the_spectrum(cx: &mut TestAppContext) {
+    let bench = bench(cx, Session::sample());
+    let counts = |bench: &Bench| {
+        bench.plot.read_with(bench.cx, |plot, _| {
+            (plot.drawn.paints, plot.drawn.builds, plot.revision)
+        })
+    };
+    let before = counts(&bench);
+    assert!(before.0 >= 1 && before.1 >= 1);
+
+    for level in [0.4, 0.8, 0.2] {
+        bench.cx.update(|_, cx| {
+            bench.app.meters().update(cx, |meters, cx| {
+                meters.frame.spectrum = vec![level; 16];
+                cx.notify();
+            });
+        });
+        bench.cx.run_until_parked();
+    }
+    let spectrum = bench
+        .plot
+        .read_with(bench.cx, |plot, _| plot.spectrum.clone());
+    let level = spectrum.read_with(bench.cx, |spectrum, _| {
+        spectrum
+            .envelope
+            .bars(ViewRange::FULL)
+            .next()
+            .map(|bar| bar.level)
+    });
+    assert!(level.is_some_and(|level| level > 0.0));
+    // The plot was neither computed nor painted again.
+    assert_eq!(counts(&bench), before);
+
+    // A change of the bands is: the curves once, the paths once.
+    bench.cx.update(|_, cx| {
+        bench
+            .app
+            .update(cx, |session| session.model.set_band_q(1, 3.0));
+    });
+    bench.cx.run_until_parked();
+    let after = counts(&bench);
+    assert_eq!((after.1, after.2), (before.1 + 1, before.2 + 1));
+    assert!(after.0 > before.0);
+}
+
+#[gpui::test]
+fn the_node_stays_under_the_pointer_while_the_axis_glides(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, Session::sample());
+    let range = |bench: &Bench| bench.plot.read_with(bench.cx, |plot, _| plot.axis.range());
+    assert!(close(range(&bench), 18.0, 1e-9));
+
+    // Up to the top of the plot: more than the axis shows with headroom.
+    let node = bench.node(3);
+    let top = point(node.x, bench.frame().area.top() + px(4.0));
+    bench.down(node, MouseButton::Left, 1, Modifiers::none());
+    bench.drag(top, MouseButton::Left);
+    let raised = bench.band(3).gain_db;
+    assert!(raised > 17.0, "{raised}");
+
+    // A long step of the glide: the axis is on its new stop, the band where the pointer is.
+    bench.plot.update(bench.cx, |plot, cx| {
+        plot.stepping = Instant::now().checked_sub(SNAP);
+        plot.step(cx);
+    });
+    bench.cx.run_until_parked();
+    assert!(close(range(&bench), 24.0, 1e-9), "{}", range(&bench));
+    let (_, gain) = bench.frame().value_at(top);
+    assert!(close(bench.band(3).gain_db, gain, 1e-6));
+    assert!(gain > raised + 4.0);
+
+    bench.up(top, MouseButton::Left);
+    bench.undo();
+    assert!(!bench.can_undo());
+}
