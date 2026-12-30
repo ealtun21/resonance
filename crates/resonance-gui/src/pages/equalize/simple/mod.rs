@@ -139,9 +139,13 @@ impl Simple {
         } else {
             None
         };
-        if testing && !here {
+        let playing = session.playing().is_some();
+        if playing && !here {
             // Leaving the test must give the sound back.
-            self.app.update(cx, Session::stop_listening_test);
+            self.app.update(cx, Session::leave_listening_test);
+        } else if testing && !playing && here {
+            self.note_sound(cx);
+            self.app.update(cx, Session::resume_listening_test);
         }
         if !testing {
             self.before_test = None;
@@ -238,13 +242,18 @@ impl Simple {
     }
 
     fn start_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_sound(cx);
+        self.app.update(cx, Session::start_listening_test);
+        window.focus(self.answer_focus(Variant::A), cx);
+    }
+
+    /// Keep the curve from before the test's variants play.
+    fn note_sound(&mut self, cx: &App) {
         self.before_test = self
             .app
             .model(cx)
             .state()
             .map(|state| curve(&state.bands, state.sample_rate));
-        self.app.update(cx, Session::start_listening_test);
-        window.focus(self.answer_focus(Variant::A), cx);
     }
 
     fn redo_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {

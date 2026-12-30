@@ -894,7 +894,8 @@ impl Simple {
         cx: &Context<Self>,
     ) -> Card {
         let t = cx.theme();
-        let away = sound == Sound::Offline;
+        // A result that waits does not play until the sound is there again.
+        let away = sound == Sound::Offline || self.app.read(cx).playing().is_none();
         let changed = !summary.changes.is_empty();
         let stress: Vec<&str> = summary.changes.iter().map(String::as_str).collect();
         let stop = || {
@@ -949,7 +950,7 @@ impl Simple {
                             t.accent_ramp.s200,
                         )),
                 )
-                .when(changed, |text| {
+                .when(changed && !away, |text| {
                     text.child(
                         div()
                             .text_spec(t.role(TextRole::Help))

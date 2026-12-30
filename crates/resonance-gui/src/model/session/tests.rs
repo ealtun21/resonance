@@ -453,6 +453,103 @@ fn a_stopped_listening_test_leaves_no_trace() {
     assert!(!session.model.can_undo() && !session.model.is_dirty());
 }
 
+/// A finished test that raised the treble, its commands read.
+fn finished_test(session: &mut Session) -> ToneValues {
+    session.start_listening_test();
+    let raised = |session: &Session| {
+        let test = session.listening_test().unwrap();
+        let Ok(chain) = chain_of(
+            test.variant_state(Variant::A),
+            session.model.shown().unwrap(),
+        ) else {
+            panic!("not a whole chain");
+        };
+        ToneValues::read(&chain.bands).get(ToneSlot::Air) > 0.0
+    };
+    session.answer(Choice::SoundTheSame);
+    let choice = if raised(session) {
+        Choice::PreferA
+    } else {
+        Choice::PreferB
+    };
+    session.answer(choice);
+    while session.listening_test().unwrap().progress() != tone::TestProgress::Finished {
+        session.answer(Choice::SoundTheSame);
+    }
+    session.requests();
+    session.listening_test().unwrap().result()
+}
+
+#[test]
+fn leaving_a_running_test_gives_the_sound_back_and_says_so() {
+    let mut session = connected();
+    session.start_listening_test();
+    session.answer(Choice::PreferB);
+    session.requests();
+    session.leave_listening_test();
+    assert!(session.listening_test().is_none());
+    assert_eq!(session.sent_chain().bands, demo::state().bands);
+    let said = session.status_text().unwrap();
+    assert!(said.contains("sound from before is back"), "{said}");
+}
+
+#[test]
+fn a_result_waits_while_the_user_is_elsewhere() {
+    let mut session = connected();
+    let result = finished_test(&mut session);
+    session.leave_listening_test();
+    assert_eq!(session.sent_chain().bands, demo::state().bands);
+    let said = session.status_text().unwrap();
+    assert!(said.contains("sound from before is back") && said.contains("result"));
+    assert!(session.listening_test().is_some() && session.playing().is_none());
+    // Once: leaving again says and sends nothing.
+    session.model.say("something else");
+    session.leave_listening_test();
+    assert_eq!(session.status_text(), Some("something else"));
+
+    // Meanwhile the chain is the user's again, and another profile is no reason to forget.
+    session.daemon_loads("Rock");
+    session.requests();
+    session.set_tone(ToneSlot::Voice, 2.0, EditPhase::Commit);
+    let edited = session.sent_chain();
+
+    // Back: the result plays on top of what was edited.
+    session.resume_listening_test();
+    let playing = ToneValues::read(&session.sent_chain().bands);
+    assert_eq!(session.playing(), Some(Variant::A));
+    assert_eq!(
+        session.status_text(),
+        Some("Your listening test result plays again")
+    );
+    assert!((playing.get(ToneSlot::Voice) - 2.0).abs() < 1e-9);
+    assert!((playing.get(ToneSlot::Air) - result.get(ToneSlot::Air)).abs() < 1e-9);
+    session.apply_listening_test();
+    assert_eq!(ToneValues::read(&session.sent_chain().bands), playing);
+    session.model.undo();
+    assert_eq!(session.sent_chain().bands, edited.bands);
+}
+
+#[test]
+fn a_waiting_result_leaves_the_sound_alone() {
+    let mut session = connected();
+    finished_test(&mut session);
+    session.leave_listening_test();
+    session.requests();
+    // Neither a reconnect nor the end of the program plays anything.
+    session.feed(AppEvent::Daemon(DaemonEvent::Disconnected));
+    session.connect(demo::state());
+    assert!(session.commands().is_empty() && session.listening_test().is_some());
+    // It does not switch the equalizer on either.
+    session.connect(DaemonState {
+        enabled: false,
+        ..demo::state()
+    });
+    session.resume_listening_test();
+    assert!(session.commands().is_empty() && session.playing().is_none());
+    session.shutdown();
+    assert!(session.commands().is_empty());
+}
+
 #[test]
 fn a_lost_connection_does_not_cost_the_chain_before_a_test() {
     let lost = || AppEvent::Daemon(DaemonEvent::Reconnecting);

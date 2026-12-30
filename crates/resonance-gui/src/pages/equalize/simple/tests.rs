@@ -374,6 +374,52 @@ fn the_test_has_keys_and_ends_when_the_page_is_left(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_result_is_still_there_after_a_look_elsewhere(cx: &mut TestAppContext) {
+    let (app, _, cx) = testing::open(cx, sample(TuneTab::ForMe), Equalize::new);
+    let playing = |cx: &mut VisualTestContext| cx.read(|cx| app.read(cx).playing());
+    let change = |cx: &mut VisualTestContext, change: fn(&mut Session)| {
+        cx.update(|_, cx| app.update(cx, change));
+        cx.run_until_parked();
+    };
+    click(cx, "test-start");
+    for _ in 1..=8 {
+        click(cx, "answer-a");
+    }
+    let ways: [[fn(&mut Session); 2]; 3] = [
+        [
+            |session| session.go_to(Page::Effects),
+            |session| session.go_to(Page::Equalize),
+        ],
+        [
+            |session| session.set_mode(UiMode::Advanced),
+            |session| session.set_mode(UiMode::Simple),
+        ],
+        [
+            |session| {
+                session
+                    .model
+                    .update_prefs(|prefs| prefs.tune_tab = TuneTab::ByEar);
+            },
+            |session| {
+                session
+                    .model
+                    .update_prefs(|prefs| prefs.tune_tab = TuneTab::ForMe);
+            },
+        ],
+    ];
+    for [leave, back] in ways {
+        change(cx, leave);
+        assert_eq!(playing(cx), None, "the sound from before is back");
+        change(cx, back);
+        assert_eq!(round(&app, cx), Some(TestProgress::Finished));
+        assert!(playing(cx).is_some() && shown(cx, "test-summary"));
+    }
+    click(cx, "test-use");
+    assert_eq!(round(&app, cx), None);
+    assert!(cx.read(|cx| app.model(cx).can_undo()));
+}
+
+#[gpui::test]
 fn enter_takes_the_card_that_is_heard(cx: &mut TestAppContext) {
     let (app, _, cx) = testing::open(cx, sample(TuneTab::ForMe), Equalize::new);
     let playing = |cx: &mut VisualTestContext| cx.read(|cx| app.read(cx).playing());

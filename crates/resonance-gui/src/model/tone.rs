@@ -417,6 +417,15 @@ struct ChainSnapshot {
 }
 
 impl ChainSnapshot {
+    fn of(state: &DaemonState) -> Self {
+        Self {
+            preamp_db: state.preamp_db,
+            enabled: state.enabled,
+            bands: state.bands.clone(),
+            effects: state.effects.clone(),
+        }
+    }
+
     fn command(&self, bands: Vec<BandState>, attenuation_db: f64) -> Command {
         Command::ApplyState {
             preamp_db: self.preamp_db - attenuation_db,
@@ -453,12 +462,7 @@ impl ListeningTest {
 
     pub(crate) fn with_seed(state: &DaemonState, seed: u64) -> Self {
         Self::begin(
-            ChainSnapshot {
-                preamp_db: state.preamp_db,
-                enabled: state.enabled,
-                bands: state.bands.clone(),
-                effects: state.effects.clone(),
-            },
+            ChainSnapshot::of(state),
             state.sample_rate,
             SplitMix64(seed),
         )
@@ -468,6 +472,20 @@ impl ListeningTest {
     #[must_use]
     pub(crate) fn redo(self) -> Self {
         Self::begin(self.before, self.sample_rate, self.rng)
+    }
+
+    /// Carry the answers over to a chain that was edited meanwhile: the sliders they moved keep
+    /// what was found, the others follow the chain.
+    pub(crate) fn rebase(&mut self, state: &DaemonState) {
+        self.before = ChainSnapshot::of(state);
+        self.sample_rate = state.sample_rate;
+        let now = ToneValues::read(&state.bands);
+        for slot in ToneSlot::ALL {
+            if (self.values.get(slot) - self.start.get(slot)).abs() < SAME_DB {
+                self.values.set(slot, now.get(slot));
+                self.start.set(slot, now.get(slot));
+            }
+        }
     }
 
     fn begin(before: ChainSnapshot, sample_rate: f64, mut rng: SplitMix64) -> Self {

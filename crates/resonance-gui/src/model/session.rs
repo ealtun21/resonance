@@ -11,7 +11,8 @@ use super::profiles::{ProfileName, with_causes};
 use super::reference::{DemoView, RefError, RefEvent, RefUpdate, ReferenceModel};
 use super::startup::RunMode;
 use super::tone::{
-    self, Choice, EditPhase, ListeningTest, StartingPoint, ToneSlot, ToneValues, Variant,
+    self, Choice, EditPhase, ListeningTest, StartingPoint, TestProgress, ToneSlot, ToneValues,
+    Variant,
 };
 use super::undo::Snapshot;
 use super::{Connection, Hold, Model};
@@ -95,7 +96,9 @@ struct TestRun {
     test: ListeningTest,
     /// The chain before the test: where undo leads once the result is kept.
     before: Snapshot,
-    playing: Variant,
+    /// `None` while a result waits for the user to come back to it: the sound is the one from
+    /// before, and the chain is free.
+    playing: Option<Variant>,
 }
 
 pub(crate) struct Session {
@@ -331,12 +334,14 @@ impl Session {
                     self.model.play(before);
                     self.model
                         .say("The listening test ended: the sound from before is back");
-                } else if let Some(run) = &self.test {
-                    self.play_variant(run.playing);
+                } else if let Some(variant) = self.playing() {
+                    self.play_variant(variant);
                 }
             }
             Connection::Disconnected => {
-                if let Some(run) = self.end_test() {
+                if self.playing().is_some()
+                    && let Some(run) = self.end_test()
+                {
                     self.put_back = Some(run.before);
                 }
             }
@@ -458,7 +463,9 @@ impl Session {
                 }
                 ProfileEvent::Activated { name } => {
                     // The test's variants are gone, and so is the reason to go back.
-                    self.end_test();
+                    if self.playing().is_some() {
+                        self.end_test();
+                    }
                     self.put_back = None;
                     self.reference.on_profile_loaded(&daemon_name(&name));
                 }
@@ -556,7 +563,7 @@ impl Session {
 
     /// The variant that is audible now.
     pub(crate) fn playing(&self) -> Option<Variant> {
-        self.test.as_ref().map(|run| run.playing)
+        self.test.as_ref().and_then(|run| run.playing)
     }
 
     /// Start a test and play variant A of its first round.
@@ -583,7 +590,7 @@ impl Session {
         self.test = Some(TestRun {
             test,
             before,
-            playing: Variant::A,
+            playing: Some(Variant::A),
         });
         self.model.hold = Hold::Test;
         self.play_variant(Variant::A);
@@ -597,7 +604,7 @@ impl Session {
         let Some(run) = &mut self.test else {
             return;
         };
-        run.playing = variant;
+        run.playing = Some(variant);
         let command = run.test.variant_state(variant);
         self.model.send(command);
         self.pending |= Changes::STATE;
@@ -656,10 +663,57 @@ impl Session {
         }
     }
 
+    /// The test left the screen: put the sound from before it back and say so. A result is kept
+    /// for [`Self::resume_listening_test`]. Without a connection nothing is given up yet.
+    pub(crate) fn leave_listening_test(&mut self) {
+        if self.playing().is_none() || !self.model.connection().is_connected() {
+            return;
+        }
+        match &mut self.test {
+            Some(run) if run.test.progress() == TestProgress::Finished => {
+                run.playing = None;
+                let before = run.before.clone();
+                self.model.hold = Hold::Free;
+                self.pending |= Changes::STATE;
+                self.model.play(before);
+                self.model.say(
+                    "The sound from before is back. Your listening test result waits in Tune for me",
+                );
+            }
+            Some(_) | None => {
+                self.stop_listening_test();
+                self.model
+                    .say("The listening test ended: the sound from before is back");
+            }
+        }
+    }
+
+    /// Back at a result that waited: play it on top of the sound as it is now.
+    pub(crate) fn resume_listening_test(&mut self) {
+        let free = matches!(self.model.hold, Hold::Free) && !self.reference.is_fitting();
+        if !free || self.playing().is_some() || !self.model.connection().is_connected() {
+            return;
+        }
+        let before = self.model.shown();
+        // With the power off the result could not be heard.
+        let state = self.model.state().filter(|state| state.enabled);
+        if let Some(run) = &mut self.test
+            && let (Some(before), Some(state)) = (before, state)
+        {
+            run.test.rebase(state);
+            run.before = before;
+            run.playing = Some(Variant::A);
+            self.model.hold = Hold::Test;
+            self.play_variant(Variant::A);
+            // The line may still say that the sound from before is back.
+            self.model.say("Your listening test result plays again");
+        }
+    }
+
     /// Whether a test runs and the daemon can hear about it: the answers and the way back
     /// must not get lost in a short connection loss.
     fn can_steer_test(&mut self) -> bool {
-        self.test.is_some() && self.model.check_connected()
+        self.playing().is_some() && self.model.check_connected()
     }
 
     fn end_test(&mut self) -> Option<TestRun> {
