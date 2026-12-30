@@ -6,9 +6,9 @@ use gpui::{
     AnyElement, App, Bounds, Context, DispatchPhase, Display, Div, Element, ElementId, Entity,
     FocusHandle, Global, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
     InteractiveElement, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Point, Position, RenderOnce, Size, StatefulInteractiveElement, Style,
-    StyleRefinement, Styled, WeakEntity, Window, canvas, deferred, div, point,
-    prelude::FluentBuilder, size,
+    ParentElement, Pixels, PlatformInput, Point, Position, RenderOnce, Size,
+    StatefulInteractiveElement, Style, StyleRefinement, Styled, WeakEntity, Window, canvas,
+    deferred, div, point, prelude::FluentBuilder, size,
 };
 
 use super::{FocusNext, FocusPrev, ScrollArea, focus_next_within, focus_prev_within};
@@ -82,8 +82,8 @@ pub(crate) fn place(
 }
 
 /// Lays its child out at its natural size and paints it where [`place`] says. It keeps the
-/// mouse from everything behind it: a press beside the child only closes the popover, and
-/// the wheel does nothing there.
+/// mouse from everything behind it: a press beside the child closes the popover, only a
+/// right one then goes on to what is behind, and the wheel does nothing there.
 struct Floating {
     child: AnyElement,
     /// Read when placing: by then the trigger has been laid out for this frame.
@@ -163,14 +163,29 @@ impl Element for Floating {
         cx: &mut App,
     ) {
         let (state, behind) = (self.state.clone(), behind.clone());
-        window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble && behind.is_hovered(window) {
-                cx.stop_propagation();
-                state.update(cx, |state, cx| state.close(window, cx));
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble || !behind.is_hovered(window) {
+                return;
+            }
+            cx.stop_propagation();
+            state.update(cx, |state, cx| state.close(window, cx));
+            if event.button == MouseButton::Right {
+                let press = event.clone();
+                window.defer(cx, move |window, cx| press_again(press, window, cx));
             }
         });
         self.child.paint(window, cx);
     }
+}
+
+/// Repeats a press that closed a popover for what was behind it. Before the next event, so
+/// that the release still comes after it.
+fn press_again(press: MouseDownEvent, window: &mut Window, cx: &mut App) {
+    // The popover shields what is behind it until a frame without it is drawn.
+    window.draw(cx).clear(cx);
+    window.dispatch_event(PlatformInput::MouseDown(press), cx);
+    // That frame was not shown, and the press may have changed nothing.
+    window.refresh();
 }
 
 /// The popovers that are open, each inside the card of the one before it, so a new one or
@@ -312,8 +327,9 @@ type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 /// A floating card anchored to a trigger element.
 ///
 /// Opens below (or above) the trigger and flips to stay inside the window. Closes on a
-/// press outside, which does nothing else, on Escape and through [`dismiss`], and returns
-/// focus to the trigger. One opened from inside another leaves that one open.
+/// press outside, on Escape and through [`dismiss`], and returns focus to the trigger. A
+/// right press outside then acts on what is there; any other does nothing more. One opened
+/// from inside another leaves that one open.
 /// Tab moves between the controls inside it. Size the wrapper like any element.
 #[derive(IntoElement)]
 pub(crate) struct Popover {
