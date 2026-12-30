@@ -7,6 +7,8 @@ mod kit;
 mod model;
 mod pages;
 mod shell;
+#[cfg(test)]
+mod testing;
 mod theme;
 
 use gpui::{

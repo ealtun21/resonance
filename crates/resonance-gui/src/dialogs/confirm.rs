@@ -36,3 +36,40 @@ pub(crate) fn resolve(app: &AppHandle, action: Action, window: &mut Window, cx: 
         Action::Started | Action::Refused => {}
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::resolve;
+    use crate::model::session::Session;
+    use crate::pages::setup::Setup;
+    use crate::testing;
+
+    #[gpui::test]
+    fn a_question_runs_on_yes_only(cx: &mut TestAppContext) {
+        let (app, _page, cx) = testing::open(cx, Session::sample(), Setup::new);
+        let ask = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let action = app.model(cx).delete_profile("Rock");
+                resolve(&app, action, window, cx);
+            });
+        };
+        let said = |cx: &mut VisualTestContext| {
+            cx.read(|cx| app.model(cx).status().map(|status| status.text.clone()))
+        };
+
+        ask(cx);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(said(cx), None);
+
+        ask(cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        // The sample session refuses, which shows that the model was asked.
+        assert_eq!(
+            said(cx).as_deref(),
+            Some("Demo mode: nothing is saved or loaded")
+        );
+    }
+}

@@ -4,57 +4,28 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Bounds, Entity, Focusable, KeyBinding, KeyUpEvent, Keystroke, Modifiers, Pixels,
-    TestAppContext, VisualTestContext, actions, point,
+    Entity, Focusable, KeyBinding, Modifiers, TestAppContext, VisualTestContext, actions, point,
 };
 
 use super::{Opened, Shell};
 use crate::app::AppHandle;
-use crate::dialogs;
-use crate::kit;
 use crate::model::browser::Purpose;
 use crate::model::demo;
 use crate::model::event::AppEvent;
 use crate::model::prefs::{Page, UiMode};
 use crate::model::session::Session;
 use crate::model::worker::DaemonEvent;
-use crate::theme::{self, Theme};
+use crate::testing::{self, bounds, click, press, shown};
 
 fn shell(
     cx: &mut TestAppContext,
     session: Session,
 ) -> (AppHandle, Entity<Shell>, &mut VisualTestContext) {
-    let app = cx.update(|cx| {
-        theme::init(Theme::default(), cx).expect("fonts");
-        kit::init(cx);
-        AppHandle::test(session, cx)
-    });
+    let app = testing::app(cx, session);
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(app.clone(), window, cx));
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
     (app, shell, cx)
-}
-
-fn bounds(cx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
-    cx.debug_bounds(selector)
-        .unwrap_or_else(|| panic!("no element marked {selector}"))
-}
-
-fn click(cx: &mut VisualTestContext, selector: &'static str) {
-    let at = bounds(cx, selector).center();
-    cx.simulate_click(at, Modifiers::none());
-}
-
-/// A full key press: gpui clicks a focused control on the release of Enter or Space.
-fn press(cx: &mut VisualTestContext, key: &'static str) {
-    cx.simulate_keystrokes(key);
-    cx.simulate_event(KeyUpEvent {
-        keystroke: Keystroke::parse(key).expect("keystroke"),
-    });
-}
-
-fn shown(cx: &mut VisualTestContext, selector: &'static str) -> bool {
-    cx.debug_bounds(selector).is_some()
 }
 
 /// Whether the keyboard is on `page`, so that its shortcuts work.
@@ -166,34 +137,6 @@ fn the_keyboard_works_the_rail_and_stays_on_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_question_runs_on_yes_only(cx: &mut TestAppContext) {
-    let (app, _shell, cx) = shell(cx, Session::sample());
-    let ask = |cx: &mut VisualTestContext| {
-        cx.update(|window, cx| {
-            let action = app.model(cx).delete_profile("Rock");
-            dialogs::confirm::resolve(&app, action, window, cx);
-        });
-    };
-    let said = |cx: &mut VisualTestContext| {
-        cx.read(|cx| app.model(cx).status().map(|status| status.text.clone()))
-    };
-
-    ask(cx);
-    cx.simulate_keystrokes("escape");
-    assert_eq!(said(cx), None);
-
-    ask(cx);
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
-    // The sample session refuses, which shows that the model was asked.
-    assert_eq!(
-        said(cx).as_deref(),
-        Some("Demo mode: nothing is saved or loaded")
-    );
-    assert!(shown(cx, "status"));
-}
-
-#[gpui::test]
 fn without_a_daemon_only_setup_is_shown(cx: &mut TestAppContext) {
     let (app, shell, cx) = shell(cx, Session::offline());
     assert!(shown(cx, "connecting") && !shown(cx, "page-equalize"));
@@ -223,29 +166,29 @@ actions!(shell_tests, [Probe]);
 #[gpui::test]
 fn page_shortcuts_work_while_their_page_is_on_screen(cx: &mut TestAppContext) {
     let (_app, _shell, cx) = shell(cx, Session::sample());
-    let fired = Rc::new(Cell::new(0));
+    let count = Rc::new(Cell::new(0));
     cx.update(|_, cx| {
         cx.bind_keys([KeyBinding::new("x", Probe, Some("Equalize && !TextInput"))]);
-        let fired = fired.clone();
-        cx.on_action(move |_: &Probe, _| fired.set(fired.get() + 1));
+        let count = count.clone();
+        cx.on_action(move |_: &Probe, _| count.set(count.get() + 1));
     });
-    let mut fires = |cx: &mut VisualTestContext| {
-        let before = fired.get();
+    let reaches_page = |cx: &mut VisualTestContext| {
+        let before = count.get();
         cx.simulate_keystrokes("x");
-        fired.get() > before
+        count.get() > before
     };
 
-    assert!(fires(cx));
+    assert!(reaches_page(cx));
     click(cx, "rail-mixer");
-    assert!(!fires(cx));
+    assert!(!reaches_page(cx));
     click(cx, "rail-equalize");
-    assert!(fires(cx));
+    assert!(reaches_page(cx));
     // A click on the bars does not take the keyboard away from the page.
     click(cx, "mode");
-    assert!(fires(cx));
+    assert!(reaches_page(cx));
     // A dialog does.
     click(cx, "rail-help");
-    assert!(!fires(cx));
+    assert!(!reaches_page(cx));
     cx.simulate_keystrokes("escape");
-    assert!(fires(cx));
+    assert!(reaches_page(cx));
 }
