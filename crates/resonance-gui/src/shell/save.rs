@@ -1,0 +1,94 @@
+//! The two dialogs that ask for a profile name: "Save profile", and the question before
+//! the window closes with unsaved changes.
+
+use gpui::{App, AppContext, Context, Entity, IntoElement, Render, Window, div, prelude::*};
+
+use crate::app::AppHandle;
+use crate::dialogs::confirm;
+use crate::kit::{Dialog, DialogAction, TextInput, TextInputState, dialog};
+use crate::model::Model;
+use crate::model::library::Action;
+
+struct NameField {
+    name: Entity<TextInputState>,
+}
+
+impl Render for NameField {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().debug_selector(|| "profile-name".into()).child(
+            TextInput::new(&self.name)
+                .placeholder("Profile name")
+                .label("Profile name"),
+        )
+    }
+}
+
+/// Show `dialog` with a name field holding `suggested`, ready to be typed over, and a
+/// button `label` that hands the name to `save`. A name the model refuses keeps the
+/// dialog open to be corrected.
+fn ask(
+    dialog: Dialog,
+    label: &'static str,
+    suggested: &str,
+    app: &AppHandle,
+    save: impl Fn(&mut Model, &str) -> Action + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let name = cx.new(|cx| TextInputState::new(window, cx).with_text(suggested.to_owned()));
+    let field = cx.new(|_| NameField { name: name.clone() });
+    let confirm = DialogAction::confirm(label).keep_open().on_click({
+        let (app, name) = (app.clone(), name.clone());
+        move |window, cx| {
+            let typed = name.read(cx).text();
+            let action = app.update(cx, |session| save(&mut session.model, &typed));
+            if action != Action::Refused {
+                dialog::close(window, cx);
+                confirm::resolve(&app, action, window, cx);
+            }
+        }
+    });
+    dialog::open(dialog.content(field).action(confirm), window, cx);
+    name.update(cx, TextInputState::select_all);
+    let field = name.read(cx).focus_handle().clone();
+    window.focus(&field, cx);
+}
+
+/// Ask under which name to save the current sound.
+pub(super) fn ask_for_name(app: &AppHandle, window: &mut Window, cx: &mut App) {
+    let suggested = app
+        .model(cx)
+        .current_profile()
+        .unwrap_or_default()
+        .to_owned();
+    let dialog = Dialog::new("Save profile")
+        .message("Save the current sound as a profile under this name.")
+        .action(DialogAction::cancel("Cancel"));
+    ask(
+        dialog,
+        "Save",
+        &suggested,
+        app,
+        Model::save_profile,
+        window,
+        cx,
+    );
+}
+
+/// The window is closing with unsaved changes: save them, drop them, or stay.
+pub(super) fn ask_before_quit(app: &AppHandle, suggested: &str, window: &mut Window, cx: &mut App) {
+    let dialog = Dialog::new("Unsaved changes")
+        .message("You have unsaved EQ changes. Save them as a profile before quitting?")
+        .action(DialogAction::cancel("Cancel"))
+        // Closing never stops the daemon or the tray: only this window goes.
+        .action(DialogAction::new("Discard and quit").on_click(|_, cx| cx.quit()));
+    ask(
+        dialog,
+        "Save and quit",
+        suggested,
+        app,
+        Model::save_and_quit,
+        window,
+        cx,
+    );
+}
