@@ -456,11 +456,20 @@ impl Presets {
             .when(active, ListRow::active)
             .when(last, ListRow::last)
             .when_some(tag, |row, tag| row.trailing(note(tag, t).flex_none()))
-            .trailing(self.render_profile_menu(&owned, cx))
+            .trailing(
+                self.profile_menu(
+                    "menu",
+                    IconButton::new("more", Icon::DotsThree, "Profile actions").small(),
+                    &owned,
+                    cx,
+                )
+                .align(Align::End),
+            )
             .on_click(cx.listener({
                 let name = owned.clone();
                 move |this, event, window, cx| this.profile_clicked(&name, event, window, cx)
             }));
+        let row = self.profile_menu("context", row, &owned, cx).context();
         let wrapper = div()
             .id(ElementId::Name(format!("hover-{name}").into()))
             .debug_selector(|| format!("profile-{name}"))
@@ -475,7 +484,7 @@ impl Presets {
                 cx.notify();
             }))
             .child(row);
-        let hint = "click = load · double-click = rename";
+        let hint = "click = load · double-click = rename · right-click = more";
         kit::with_tooltip(wrapper, Some(hint.into()), cx).into_any_element()
     }
 
@@ -500,11 +509,14 @@ impl Presets {
         self.run(window, cx, |model| model.load_profile(name));
     }
 
-    fn render_profile_menu(
+    /// What can be done with a profile: behind its "…" button, and on a right click.
+    fn profile_menu(
         &self,
+        id: &'static str,
+        trigger: impl IntoElement,
         name: &SharedString,
         cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> Menu {
         let act = |act: fn(&mut Self, &str, &mut Window, &mut Context<Self>)| {
             let (this, name) = (cx.weak_entity(), name.clone());
             move |window: &mut Window, cx: &mut App| {
@@ -514,45 +526,41 @@ impl Presets {
         };
         let app = self.app.clone();
         let exported = name.to_string();
-        Menu::new(
-            "menu",
-            IconButton::new("more", Icon::DotsThree, "Profile actions").small(),
-        )
-        .align(Align::End)
-        .item(MenuItem::new("Load").icon(Icon::FolderOpen).on_click(act(
-            |this, name, window, cx| {
-                this.run(window, cx, |model| model.load_profile(name));
-            },
-        )))
-        .item(
-            MenuItem::new("Rename")
-                .icon(Icon::Pencil)
-                .on_click(act(Self::start_rename)),
-        )
-        .item(
-            MenuItem::new("Duplicate")
-                .icon(Icon::CopySimple)
-                .on_click(act(|this, name, window, cx| {
-                    this.run(window, cx, |model| model.duplicate_profile(name));
-                })),
-        )
-        .item(
-            MenuItem::new("Export…")
-                .icon(Icon::Export)
-                .on_click(move |window, cx| {
-                    let source = ExportSource::Saved(exported.clone());
-                    file_browser::open(&app, Purpose::Export(source), window, cx);
-                }),
-        )
-        .separator()
-        .item(
-            MenuItem::new("Delete")
-                .icon(Icon::Trash)
-                .danger()
-                .on_click(act(|this, name, window, cx| {
-                    this.run(window, cx, |model| model.delete_profile(name));
-                })),
-        )
+        Menu::new(id, trigger)
+            .item(MenuItem::new("Load").icon(Icon::FolderOpen).on_click(act(
+                |this, name, window, cx| {
+                    this.run(window, cx, |model| model.load_profile(name));
+                },
+            )))
+            .item(
+                MenuItem::new("Rename")
+                    .icon(Icon::Pencil)
+                    .on_click(act(Self::start_rename)),
+            )
+            .item(
+                MenuItem::new("Duplicate")
+                    .icon(Icon::CopySimple)
+                    .on_click(act(|this, name, window, cx| {
+                        this.run(window, cx, |model| model.duplicate_profile(name));
+                    })),
+            )
+            .item(
+                MenuItem::new("Export…")
+                    .icon(Icon::Export)
+                    .on_click(move |window, cx| {
+                        let source = ExportSource::Saved(exported.clone());
+                        file_browser::open(&app, Purpose::Export(source), window, cx);
+                    }),
+            )
+            .separator()
+            .item(
+                MenuItem::new("Delete")
+                    .icon(Icon::Trash)
+                    .danger()
+                    .on_click(act(|this, name, window, cx| {
+                        this.run(window, cx, |model| model.delete_profile(name));
+                    })),
+            )
     }
 
     fn render_rename(rename: &Rename, last: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -1562,6 +1570,29 @@ mod tests {
             cx.simulate_keystrokes("escape");
             cx.run_until_parked();
         }
+    }
+
+    #[gpui::test]
+    fn a_right_click_opens_the_menu_of_its_row_and_loads_nothing(cx: &mut TestAppContext) {
+        let (app, page, cx) = testing::open(cx, Session::sample(), Presets::new);
+        cx.simulate_resize(gpui::size(gpui::px(1400.0), gpui::px(900.0)));
+        cx.run_until_parked();
+        let right_click = |row: &'static str, cx: &mut VisualTestContext| {
+            let at = testing::bounds(cx, row).center();
+            cx.simulate_mouse_down(at, gpui::MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(at, gpui::MouseButton::Right, Modifiers::none());
+            cx.run_until_parked();
+        };
+        // The second press closes the first menu and opens its own.
+        right_click("profile-Reference", cx);
+        right_click("profile-Late Night", cx);
+        assert_eq!(said(&app, cx), None, "a right click must not load");
+        // The second item is Rename.
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        let renamed = page.read_with(cx, |page, _| page.rename.as_ref().map(|r| r.from.clone()));
+        assert_eq!(renamed.as_deref(), Some("Late Night"));
+        assert_eq!(said(&app, cx), None);
     }
 
     #[gpui::test]
