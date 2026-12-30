@@ -52,7 +52,7 @@ use gpui::{
     Styled, Window, actions, div,
 };
 
-pub(crate) use button::{Button, ButtonStyle, IconButton, IconButtonStyle, Link};
+pub(crate) use button::{Button, ButtonStyle, IconButton, Link};
 pub(crate) use dialog::{Dialog, DialogAction, DialogLayer, ToastTone};
 pub(crate) use display::{
     Badge, Card, Chip, Divider, EmptyState, Field, FormRow, Kicker, Meter, ProgressBar, Spinner,
@@ -60,7 +60,7 @@ pub(crate) use display::{
 };
 pub(crate) use list::{Accordion, ListRow, VirtualList};
 pub(crate) use menu::{Menu, MenuItem};
-pub(crate) use number::{NumberField, format_number, parse_number};
+pub(crate) use number::{NumberField, Sign, format_number, parse_number};
 pub(crate) use popover::{Align, Popover, Side};
 pub(crate) use scroll::ScrollArea;
 pub(crate) use select::{Select, SelectItem, SelectStyle};

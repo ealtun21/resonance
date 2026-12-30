@@ -150,7 +150,10 @@ impl RenderOnce for Pill {
                 .hover(|s| s.border_color(hover_border).text_color(hover_text))
                 .active(|s| s.bg(pressed))
                 .when_some(self.on_change, |control, handler| {
-                    control.on_click(move |_, window, cx| handler(&!on, window, cx))
+                    control.on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        handler(&!on, window, cx);
+                    })
                 })
                 .children(focus_ring(&focus, radius, window, cx))
         };
@@ -291,6 +294,7 @@ impl RenderOnce for Segmented {
                             .cursor_pointer()
                             .hover(|s| s.text_color(hover_text))
                             .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
                                 if !on {
                                     handler(&index, window, cx);
                                 }
@@ -407,7 +411,10 @@ impl RenderOnce for Toggle {
                 .track_focus(&focus)
                 .cursor_pointer()
                 .when_some(self.on_change, |control, handler| {
-                    control.on_click(move |_, window, cx| handler(&!on, window, cx))
+                    control.on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        handler(&!on, window, cx);
+                    })
                 })
                 .children(focus_ring(&focus, radius, window, cx))
         }
@@ -507,7 +514,10 @@ impl RenderOnce for Checkbox {
                 .track_focus(&focus)
                 .cursor_pointer()
                 .when_some(self.on_change, |control, handler| {
-                    control.on_click(move |_, window, cx| handler(&!checked, window, cx))
+                    control.on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        handler(&!checked, window, cx);
+                    })
                 })
                 .children(focus_ring(&focus, radius, window, cx))
         }

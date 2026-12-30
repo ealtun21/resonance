@@ -5,13 +5,13 @@ use std::ops::Range;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, ContentMask, Context, DispatchPhase, Element,
+    AnyElement, App, Bounds, ClipboardItem, ContentMask, Context, DispatchPhase, Div, Element,
     ElementId, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, GlobalElementId, Hsla,
     InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, LayoutId,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels,
-    Point, RenderOnce, Role, ShapedLine, SharedString, StatefulInteractiveElement, Style, Styled,
-    Subscription, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill,
-    point, prelude::FluentBuilder, px, relative, size,
+    Point, RenderOnce, Role, ShapedLine, SharedString, StatefulInteractiveElement, Style,
+    StyleRefinement, Styled, Subscription, Task, TextAlign, TextRun, UTF16Selection,
+    UnderlineStyle, Window, div, fill, point, prelude::FluentBuilder, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -885,9 +885,10 @@ enum Frame {
     Bare,
 }
 
-/// A single-line text field over a [`TextInputState`].
+/// A single-line text field over a [`TextInputState`]. Size it like any element.
 #[derive(IntoElement)]
 pub(crate) struct TextInput {
+    base: Div,
     state: Entity<TextInputState>,
     placeholder: SharedString,
     label: Option<SharedString>,
@@ -905,6 +906,7 @@ pub(crate) struct TextInput {
 impl TextInput {
     pub(crate) fn new(state: &Entity<TextInputState>) -> Self {
         Self {
+            base: div(),
             state: state.clone(),
             placeholder: SharedString::default(),
             label: None,
@@ -1024,6 +1026,12 @@ impl TextInput {
     }
 }
 
+impl Styled for TextInput {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.base.style()
+    }
+}
+
 impl RenderOnce for TextInput {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (handlers, select_on_focus) = (self.handlers, self.select_on_focus);
@@ -1046,7 +1054,8 @@ impl RenderOnce for TextInput {
             align: self.align,
         };
         let id = ElementId::NamedInteger("text-input".into(), self.state.entity_id().as_u64());
-        let field = div()
+        let field = self
+            .base
             .id(id)
             .relative()
             .flex()
@@ -1108,6 +1117,7 @@ impl RenderOnce for TextInput {
 /// A text field with a magnifier and a clear button. Escape clears it.
 #[derive(IntoElement)]
 pub(crate) struct SearchBox {
+    base: Div,
     state: Entity<TextInputState>,
     placeholder: SharedString,
     size: ControlSize,
@@ -1118,6 +1128,7 @@ pub(crate) struct SearchBox {
 impl SearchBox {
     pub(crate) fn new(state: &Entity<TextInputState>) -> Self {
         Self {
+            base: div(),
             state: state.clone(),
             placeholder: "Search".into(),
             size: ControlSize::H30,
@@ -1160,6 +1171,12 @@ impl SearchBox {
     }
 }
 
+impl Styled for SearchBox {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.base.style()
+    }
+}
+
 impl RenderOnce for SearchBox {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let filled = !self.state.read(cx).text.is_empty();
@@ -1174,7 +1191,9 @@ impl RenderOnce for SearchBox {
                 }
             }
         };
-        TextInput::new(&self.state)
+        let mut input = TextInput::new(&self.state);
+        input.base = self.base;
+        input
             .placeholder(self.placeholder)
             .size(self.size)
             .leading_icon(Icon::MagnifyingGlass)

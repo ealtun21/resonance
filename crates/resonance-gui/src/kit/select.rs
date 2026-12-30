@@ -387,7 +387,6 @@ fn trigger(
 }
 
 impl RenderOnce for Select {
-    #[allow(clippy::too_many_lines)]
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus = focus_handle(&self.id, window, cx);
         let searchable = self.searchable;

@@ -220,7 +220,12 @@ impl RenderOnce for Button {
                         .bg(paint.hover_fill)
                 })
                 .active(|s| s.bg(paint.pressed_fill))
-                .when_some(self.on_click, |control, handler| control.on_click(handler))
+                .when_some(self.on_click, |control, handler| {
+                    control.on_click(move |event, window, cx| {
+                        cx.stop_propagation();
+                        handler(event, window, cx);
+                    })
+                })
                 .children(focus_ring(&focus, radius, window, cx))
         };
         with_tooltip(control, self.tooltip, cx)
@@ -377,7 +382,12 @@ impl RenderOnce for IconButton {
                         .bg(hover_fill)
                 })
                 .active(|s| s.bg(pressed))
-                .when_some(self.on_click, |control, handler| control.on_click(handler))
+                .when_some(self.on_click, |control, handler| {
+                    control.on_click(move |event, window, cx| {
+                        cx.stop_propagation();
+                        handler(event, window, cx);
+                    })
+                })
                 .children(focus_ring(&focus, radius, window, cx))
         };
         with_tooltip(control, Some(self.tooltip), cx)
@@ -422,7 +432,10 @@ impl RenderOnce for Link {
             .hover(|s| s.text_color(hover))
             .role(Role::Link)
             .aria_label(self.label.clone())
-            .on_click(move |_, _, cx| cx.open_url(&url))
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                cx.open_url(&url);
+            })
             .child(self.label)
             .children(focus_ring(&focus, t.radius.small, window, cx))
     }

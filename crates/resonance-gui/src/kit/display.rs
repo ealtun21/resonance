@@ -143,6 +143,7 @@ pub(crate) struct Card {
     head_right: Vec<AnyElement>,
     tall: bool,
     flush: bool,
+    gap: Option<Pixels>,
     children: Vec<AnyElement>,
 }
 
@@ -155,6 +156,7 @@ impl Card {
             head_right: Vec::new(),
             tall: false,
             flush: false,
+            gap: None,
             children: Vec::new(),
         }
     }
@@ -191,6 +193,13 @@ impl Card {
     #[must_use]
     pub(crate) const fn flush(mut self) -> Self {
         self.flush = true;
+        self
+    }
+
+    /// Space between the children of the body.
+    #[must_use]
+    pub(crate) const fn body_gap(mut self, gap: Pixels) -> Self {
+        self.gap = Some(gap);
         self
     }
 }
@@ -268,6 +277,7 @@ impl RenderOnce for Card {
                     .when(!self.flush, |body| {
                         body.px(t.space.card_x).py(t.space.card_y)
                     })
+                    .when_some(self.gap, Styled::gap)
                     .children(self.children),
             )
     }
@@ -464,7 +474,12 @@ impl RenderOnce for Chip {
                 .track_focus(&focus)
                 .cursor_pointer()
                 .hover(|s| s.border_color(hover_border))
-                .when_some(self.on_click, |control, handler| control.on_click(handler))
+                .when_some(self.on_click, |control, handler| {
+                    control.on_click(move |event, window, cx| {
+                        cx.stop_propagation();
+                        handler(event, window, cx);
+                    })
+                })
                 .children(focus_ring(&focus, radius, window, cx))
         }
     }

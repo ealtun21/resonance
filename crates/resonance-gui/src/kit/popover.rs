@@ -204,11 +204,6 @@ impl PopoverState {
         self.open
     }
 
-    /// The trigger's width, for content that should match it.
-    pub(crate) const fn anchor_width(&self) -> Pixels {
-        self.anchor.size.width
-    }
-
     /// Opens at the trigger, or at `at` for a context menu. Focus goes to `focus` when
     /// given (a search field), to the card otherwise.
     pub(crate) fn open(

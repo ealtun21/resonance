@@ -285,7 +285,7 @@ impl RenderOnce for Accordion {
             },
             self.label,
         )
-        .when_some(self.on_toggle, |caret, handler| {
+        .when_some(self.on_toggle.clone(), |caret, handler| {
             caret.on_click(move |_, window, cx| handler(&!expanded, window, cx))
         });
         div()
@@ -295,9 +295,15 @@ impl RenderOnce for Accordion {
             .aria_expanded(expanded)
             .child(
                 div()
+                    .id("head")
                     .flex()
                     .items_center()
                     .gap(t.space.s12)
+                    // The whole head toggles for the mouse; the caret is the keyboard's way in.
+                    .when_some(self.on_toggle, |head, handler| {
+                        head.cursor_pointer()
+                            .on_click(move |_, window, cx| handler(&!expanded, window, cx))
+                    })
                     .children(self.head)
                     .child(caret),
             )
