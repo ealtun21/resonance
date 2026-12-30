@@ -1028,6 +1028,31 @@ fn an_import_loads_under_the_name_the_daemon_chose() {
 }
 
 #[test]
+fn a_file_problem_names_the_reason_before_the_file() {
+    let error = |text: &str| CommandError::Daemon(text.into());
+    let mut rig = Rig::new();
+    rig.model.load_convolution("/a/long/way/to/x.wav".into());
+    rig.requests();
+    rig.daemon(DaemonEvent::CommandFailed {
+        command: Command::SetConvolutionIr {
+            path: "/a/long/way/to/x.wav".into(),
+        },
+        error: error("open '/a/long/way/to/x.wav': Ill-formed WAVE file: no RIFF tag found"),
+    });
+    assert_eq!(
+        rig.text(),
+        "Ill-formed WAVE file: no RIFF tag found · could not load x.wav"
+    );
+    let import = rig.model.import_preset("/a/way/Rock.fac".into());
+    assert_eq!(import, Action::Started);
+    rig.finish(Err(error("missing magic header")));
+    assert_eq!(
+        rig.text(),
+        "missing magic header · could not import Rock.fac"
+    );
+}
+
+#[test]
 fn an_import_never_takes_the_name_of_a_saved_profile() {
     let mut rig = Rig::new();
     rig.model.profiles.push("Rumble copy".into());

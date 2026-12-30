@@ -426,7 +426,12 @@ impl Model {
             DaemonEvent::CommandFailed { command, error } => {
                 self.overlay.clear_set_by(&command);
                 self.refresh_view();
-                self.fail("Daemon", &error);
+                match &command {
+                    Command::SetConvolutionIr { path } => {
+                        self.say_error(library::file_failure(path, "load", &error));
+                    }
+                    _ => self.fail("Daemon", &error),
+                }
             }
             DaemonEvent::OpDone {
                 op,

@@ -2,7 +2,9 @@
 
 use super::browser::{Choice, ExportSource, FileDialog, FsEvent, Purpose};
 use super::labels::{MODIFIER, next_copy_name, plural_s};
-use super::profiles::{Change, NameError, ProfileName, ProfileSummary, SavedProfile, diff};
+use super::profiles::{
+    Change, NameError, ProfileName, ProfileSummary, SavedProfile, diff, with_causes,
+};
 use super::undo::{Origin, Snapshot};
 use super::worker::{AfterSave, CommandError, Op, OpOutput, Request, SlotStep};
 use super::{Changes, Connection, Hold, Model, SeenPreset, SlotContent};
@@ -625,7 +627,7 @@ impl Model {
                 if matches!(self.hold, Hold::Switch) {
                     self.hold = Hold::Free;
                 }
-                self.fail(&failure_text(&op), &error);
+                self.say_error(failure_text(&op, &error));
             }
         }
     }
@@ -891,20 +893,30 @@ fn file_name(path: &str) -> String {
         .map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned())
 }
 
-fn failure_text(op: &Op) -> String {
-    match op {
+/// The reason comes first: a long line loses its end. The daemon puts the whole path there.
+pub(super) fn file_failure(path: &str, doing: &str, error: &CommandError) -> String {
+    let text = with_causes(error);
+    let reason = text
+        .split_once(&format!("'{path}': "))
+        .map_or(text.as_str(), |(_, reason)| reason);
+    format!("{reason} · could not {doing} {}", file_name(path))
+}
+
+fn failure_text(op: &Op, error: &CommandError) -> String {
+    let what = match op {
         Op::Save { name, .. } => format!("Could not save '{name}'"),
         Op::Load { name, .. } => format!("Could not load '{name}'"),
         Op::Rename { from, .. } => format!("Could not rename '{from}'"),
         Op::Duplicate { from, .. } => format!("Could not duplicate '{from}'"),
         Op::Delete { name, .. } => format!("Could not delete '{name}'"),
-        Op::Import { path, .. } => format!("Could not import {}", file_name(path)),
-        Op::LoadFile { path, .. } => format!("Could not load {}", file_name(path)),
+        Op::Import { path, .. } => return file_failure(path, "import", error),
+        Op::LoadFile { path, .. } => return file_failure(path, "load", error),
         Op::ExportLive { path } | Op::ExportSaved { path, .. } | Op::ExportApo { path } => {
-            format!("Could not export {}", file_name(path))
+            return file_failure(path, "export", error);
         }
         Op::StoreSlot { slot, .. } => format!("Could not store {}", slot_name(*slot)),
         Op::RecallSlot { slot, .. } => format!("Could not recall {}", slot_name(*slot)),
         Op::MapDevice { profile, .. } => format!("Could not set '{profile}' for this device"),
-    }
+    };
+    format!("{what}: {}", with_causes(error))
 }
