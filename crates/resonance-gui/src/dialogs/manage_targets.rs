@@ -135,7 +135,10 @@ impl ManageTargets {
         };
         if let Some(last) = cx.try_global::<LastView>().cloned() {
             dialog.tab = last.tab;
-            for (search, text) in [(&dialog.targets, last.targets), (&dialog.models, last.models)] {
+            for (search, text) in [
+                (&dialog.targets, last.targets),
+                (&dialog.models, last.models),
+            ] {
                 search.update(cx, |search, cx| {
                     search.set_text(text, cx);
                     search.select_all(cx);

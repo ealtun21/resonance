@@ -815,6 +815,9 @@ mod tests {
 
         assert_eq!(super::amount_text(FxEffectId::Fidelity, 0.0), "0%");
         assert_eq!(super::amount_text(FxEffectId::Bass, 0.5), "+50%");
-        assert_eq!(super::amount_text(FxEffectId::Surround, -0.5), "\u{2212}50%");
+        assert_eq!(
+            super::amount_text(FxEffectId::Surround, -0.5),
+            "\u{2212}50%"
+        );
     }
 }
