@@ -631,7 +631,7 @@ impl Presets {
                     "squig",
                     Icon::GlobeHemisphereWest,
                     "AutoEq / squig.link…",
-                    "search 5 000+ measurements",
+                    "search headphone measurements",
                     window,
                     cx,
                 )

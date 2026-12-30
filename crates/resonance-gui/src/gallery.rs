@@ -1241,7 +1241,7 @@ impl Gallery {
                 Demo::new("Search, 34").child(
                     SearchBox::new(&self.search)
                         .size(ControlSize::H34)
-                        .placeholder("Search 5 000+ measurements")
+                        .placeholder("Search measurements")
                         .on_submit(cx.listener(|this, text, _, cx| {
                             this.log(format!("Search submit “{text}”"), cx);
                         }))
