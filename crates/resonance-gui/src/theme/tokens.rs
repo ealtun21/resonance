@@ -199,6 +199,8 @@ pub(crate) struct Motion {
     pub(crate) spinner_turn: Duration,
     /// Type-ahead buffer lifetime in lists.
     pub(crate) type_ahead: Duration,
+    /// How long after the wheel scrolled a page a slider under the pointer leaves it alone.
+    pub(crate) wheel_hold: Duration,
     pub(crate) ease: fn(f32) -> f32,
 }
 
@@ -501,6 +503,7 @@ const MOTION: Motion = Motion {
     caret_blink: Duration::from_millis(530),
     spinner_turn: Duration::from_millis(900),
     type_ahead: Duration::from_millis(700),
+    wheel_hold: Duration::from_millis(400),
     ease: gpui::ease_in_out,
 };
 

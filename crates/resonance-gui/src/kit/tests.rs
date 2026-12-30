@@ -13,8 +13,9 @@ use gpui::{
 
 use super::{
     Accordion, Button, Checkbox, Dialog, DialogAction, DialogLayer, IconButton, ListRow, Menu,
-    MenuItem, NumberField, Pill, Popover, ScrollArea, Segmented, Select, Slider, TextInput,
-    TextInputState, ToastTone, Toggle, VSlider, ValueRange, VirtualList, dialog,
+    MenuItem, MiniPlot, NumberField, Pill, PlotFill, Popover, ScrollArea, Segmented, Select,
+    Series, Slider, TextInput, TextInputState, ToastTone, Toggle, VSlider, ValueRange, VirtualList,
+    dialog,
 };
 use crate::icons::Icon;
 use crate::theme::{self, ActiveTheme, Theme};
@@ -332,6 +333,8 @@ fn number_field_drags_steps_and_types(cx: &mut TestAppContext) {
         assert_eq!(host.state.gesture.ends.len(), 1);
     });
 
+    // The drag ended far away: the wheel is for the field once the pointer is back on it.
+    cx.simulate_mouse_move(at, None, Modifiers::none());
     wheel(cx, at, 1.0);
     assert!(close(value(cx), 3.8), "wheel gave {}", value(cx));
     cx.simulate_keystrokes("up");
@@ -1000,6 +1003,121 @@ fn scroll_area_follows_the_wheel_and_the_thumb(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_sideways_area_scrolls_its_row_and_leaves_the_wheel_to_the_page(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| (ScrollHandle::new(), ScrollHandle::new()),
+        |state, _, _| {
+            let chips = (0..6_usize).map(|index| {
+                div()
+                    .flex_none()
+                    .debug_selector(move || format!("chip-{index}"))
+                    .child(Button::new(index, "A band"))
+            });
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(
+                    ScrollArea::new("page")
+                        .track(&state.0)
+                        .w(px(200.0))
+                        .h(px(100.0))
+                        .child(marked(
+                            "strip",
+                            ScrollArea::new("strip")
+                                .horizontal()
+                                .track(&state.1)
+                                .child(div().flex().children(chips)),
+                        ))
+                        .child(div().w_full().h(px(1000.0))),
+                )
+                .into_any_element()
+        },
+    );
+    let offsets = |cx: &mut VisualTestContext| {
+        host.read_with(cx, |host, _| {
+            (host.state.0.offset().y, host.state.1.offset().x)
+        })
+    };
+    let strip = bounds(cx, "strip");
+    assert_eq!(strip.size.width, px(200.0));
+    let reach = host.read_with(cx, |host, _| host.state.1.max_offset().x);
+    assert!(reach > px(0.0), "the row is no wider than the view");
+
+    // Shift and the wheel arrive as a sideways turn.
+    cx.simulate_event(ScrollEvent {
+        position: strip.center(),
+        delta: ScrollDelta::Lines(point(-1.0, 0.0)),
+        ..ScrollEvent::default()
+    });
+    let (page, row) = offsets(cx);
+    assert_eq!(page, px(0.0));
+    assert!(row < px(0.0), "the row stayed at {row:?}");
+
+    wheel(cx, strip.center(), -1.0);
+    let (page, after) = offsets(cx);
+    assert!(page < px(0.0), "the page stayed at {page:?}");
+    assert_eq!(after, row);
+
+    // Tab to the last chip brings it into the view.
+    wheel(cx, strip.center(), 100.0);
+    click(cx, "chip-0");
+    (0..5).for_each(|_| cx.simulate_keystrokes("tab"));
+    cx.run_until_parked();
+    let last = bounds(cx, "chip-5");
+    assert!(
+        last.right() <= strip.right(),
+        "the last chip ends at {:?}",
+        last.right()
+    );
+}
+
+#[gpui::test]
+fn an_area_inside_another_keeps_the_wheel_until_its_end(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| (ScrollHandle::new(), ScrollHandle::new()),
+        |state, _, _| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(
+                    ScrollArea::new("page")
+                        .track(&state.0)
+                        .w(px(200.0))
+                        .h(px(100.0))
+                        .child(marked(
+                            "inner",
+                            ScrollArea::new("inner")
+                                .track(&state.1)
+                                .h(px(50.0))
+                                .child(div().w_full().h(px(80.0))),
+                        ))
+                        .child(div().w_full().h(px(1000.0))),
+                )
+                .into_any_element()
+        },
+    );
+    let offsets = |cx: &mut VisualTestContext| {
+        host.read_with(cx, |host, _| {
+            (host.state.0.offset().y, host.state.1.offset().y)
+        })
+    };
+    let at = center(cx, "inner");
+    // 30 px to go inside: the first turn stays there, the next one finds it at its end.
+    wheel(cx, at, -100.0);
+    cx.run_until_parked();
+    assert_eq!(offsets(cx), (px(0.0), px(-30.0)));
+    wheel(cx, at, -1.0);
+    cx.run_until_parked();
+    let (page, inner) = offsets(cx);
+    assert!(page < px(0.0), "the page stayed at {page:?}");
+    assert_eq!(inner, px(-30.0));
+}
+
+#[gpui::test]
 fn searchable_select_filters_and_chooses(cx: &mut TestAppContext) {
     let (host, cx) = host(
         cx,
@@ -1260,4 +1378,172 @@ fn a_text_field_in_a_dialog_keeps_what_is_typed(cx: &mut TestAppContext) {
     assert_eq!(text(cx).as_ref(), "Evening");
     cx.simulate_keystrokes("escape");
     assert_eq!(layer.read_with(cx, |layer, _| layer.open_dialogs()), 0);
+}
+
+#[gpui::test]
+fn tab_scrolls_to_the_control_it_lands_on(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| ScrollHandle::new(),
+        |handle, _, _| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(
+                    ScrollArea::new("area")
+                        .track(handle)
+                        .w(px(200.0))
+                        .h(px(100.0))
+                        .child(Button::new("first", "First"))
+                        .child(div().h(px(600.0)))
+                        .child(marked("last", Button::new("last", "Last")))
+                        .child(div().h(px(300.0))),
+                )
+                .into_any_element()
+        },
+    );
+    let offset = |cx: &mut VisualTestContext| host.read_with(cx, |host, _| host.state.offset().y);
+    cx.simulate_keystrokes("tab tab");
+    cx.run_until_parked();
+    // The button and the ring 4 px around it are clear of the bottom edge at 200.
+    assert_eq!(bounds(cx, "last").bottom(), px(190.0));
+    assert!(offset(cx) < px(-500.0));
+
+    // The wheel may move away again; the focused control does not pull the view back.
+    let at = point(px(150.0), px(150.0));
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    let before = offset(cx);
+    wheel(cx, at, -3.0);
+    cx.run_until_parked();
+    assert!(offset(cx) < before);
+
+    cx.simulate_keystrokes("shift-tab");
+    cx.run_until_parked();
+    assert_eq!(offset(cx), px(0.0));
+}
+
+#[gpui::test]
+fn plot_fills_the_width_at_the_height_it_is_given(cx: &mut TestAppContext) {
+    let (_host, cx) = host(
+        cx,
+        |_, _| (),
+        |(), _, cx| {
+            let fill = cx.theme().accent_ramp.s900;
+            let curve = || Series::new([(0.0, -3.0), (0.4, 0.0), (1.0, 6.0)]);
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .w(px(300.0))
+                .child(marked(
+                    "tall",
+                    MiniPlot::new("tall")
+                        .series(curve().smooth().fill(PlotFill::ToBottom, fill))
+                        .series(curve().dashed())
+                        .guides([0.25, 0.75])
+                        .mark(0.5, "mids")
+                        .h(px(96.0)),
+                ))
+                // Without data, and in a row: still the size asked for.
+                .child(
+                    div().flex().child(marked(
+                        "small",
+                        MiniPlot::new("small")
+                            .no_zero_line()
+                            .w(px(120.0))
+                            .h(px(64.0)),
+                    )),
+                )
+                .into_any_element()
+        },
+    );
+    assert_eq!(bounds(cx, "tall").size, gpui::size(px(300.0), px(96.0)));
+    assert_eq!(bounds(cx, "small").size, gpui::size(px(120.0), px(64.0)));
+}
+
+#[gpui::test]
+fn the_wheel_scrolls_the_page_past_a_slider(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| (ScrollHandle::new(), 50.0_f64),
+        |state, _, cx| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(
+                    ScrollArea::new("area")
+                        .track(&state.0)
+                        .w(px(300.0))
+                        .h(px(200.0))
+                        .child(div().h(px(250.0)))
+                        .child(Slider::new("slider", state.1, PERCENT).w_full().on_change(
+                            cx.listener(|host, value, _, cx| {
+                                host.state.1 = *value;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(div().h(px(600.0))),
+                )
+                .into_any_element()
+        },
+    );
+    let offset = |cx: &mut VisualTestContext| host.read_with(cx, |host, _| host.state.0.offset().y);
+    let value = |cx: &mut VisualTestContext| host.read_with(cx, |host, _| host.state.1);
+    let hold = cx.update(|_, cx| cx.theme().motion.wheel_hold);
+
+    // The pointer rests at 150 from the top of the area; the slider starts at 250 and
+    // passes under it while the wheel turns.
+    let at = point(px(250.0), px(250.0));
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    for _ in 0..6 {
+        wheel(cx, at, -1.0);
+    }
+    assert!(
+        close(value(cx), 50.0),
+        "the slider changed to {}",
+        value(cx)
+    );
+    assert!(
+        offset(cx) < px(-100.0),
+        "the page stopped at {:?}",
+        offset(cx)
+    );
+
+    // Put the slider under the resting pointer and wait: it still is the page's wheel.
+    host.update_in(cx, |host, window, _| {
+        host.state.0.set_offset(point(px(0.0), px(-112.0)));
+        window.refresh();
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(hold * 2);
+    wheel(cx, at, -1.0);
+    assert!(close(value(cx), 50.0));
+    let scrolled = offset(cx);
+    assert!(scrolled < px(-112.0));
+
+    // Pointing at the slider is not enough right after scrolling; a moment later it is.
+    host.update_in(cx, |host, window, _| {
+        host.state.0.set_offset(point(px(0.0), px(-112.0)));
+        window.refresh();
+    });
+    cx.run_until_parked();
+    cx.simulate_mouse_move(at + point(px(1.0), px(0.0)), None, Modifiers::none());
+    wheel(cx, at, -1.0);
+    assert!(close(value(cx), 50.0));
+    host.update_in(cx, |host, window, _| {
+        host.state.0.set_offset(point(px(0.0), px(-112.0)));
+        window.refresh();
+    });
+    cx.run_until_parked();
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    cx.executor().advance_clock(hold * 2);
+    wheel(cx, at, -1.0);
+    assert!(
+        close(value(cx), 49.0),
+        "wheel down is one step down, got {}",
+        value(cx)
+    );
+    assert_eq!(offset(cx), px(-112.0), "and the page stays");
 }

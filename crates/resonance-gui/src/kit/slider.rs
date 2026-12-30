@@ -13,6 +13,7 @@ use gpui::{
     StyleRefinement, Styled, Window, canvas, div, prelude::FluentBuilder, relative,
 };
 
+use super::scroll::wheel_is_free;
 use super::{Handler, focus_handle, focus_ring};
 use crate::theme::ActiveTheme;
 
@@ -203,6 +204,26 @@ pub(crate) fn wheel_steps(delta: ScrollDelta, carry: &mut f32) -> f64 {
     }
 }
 
+/// What a control keeps to answer the wheel.
+#[derive(Default)]
+pub(crate) struct Wheel {
+    carry: f32,
+    /// The pointer was moved onto the control, not the control scrolled under the pointer.
+    pointed: bool,
+}
+
+impl Wheel {
+    /// Whole steps in a wheel event, or `None` when the event is the page's: the pointer
+    /// only rests here, or the wheel is busy scrolling (`free` is false).
+    pub(crate) fn steps(&mut self, delta: ScrollDelta, free: bool) -> Option<f64> {
+        (self.pointed && free).then(|| wheel_steps(delta, &mut self.carry))
+    }
+
+    pub(crate) const fn point(&mut self, pointed: bool) {
+        self.pointed = pointed;
+    }
+}
+
 /// The value callbacks of one control and the value they start from.
 #[derive(Clone)]
 pub(crate) struct Gesture {
@@ -252,7 +273,7 @@ struct Drag {
 #[derive(Default)]
 struct SliderState {
     drag: Option<Drag>,
-    wheel_carry: f32,
+    wheel: Wheel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -383,7 +404,6 @@ fn pointer_layer(
 }
 
 /// Adds what both sliders share to their root: focus, keys, wheel, accessibility.
-#[allow(clippy::too_many_arguments)]
 fn slider_root(
     root: Stateful<Div>,
     axis: Axis,
@@ -427,13 +447,27 @@ fn slider_root(
                 }
             }
         })
+        .on_mouse_move({
+            let state = state.clone();
+            move |_, _, cx| state.update(cx, |state, _| state.wheel.point(true))
+        })
+        .on_hover({
+            let state = state.clone();
+            move |hovered, _, cx| {
+                if !*hovered {
+                    state.update(cx, |state, _| state.wheel.point(false));
+                }
+            }
+        })
         .on_scroll({
             let (state, gesture) = (state.clone(), gesture.clone());
             move |event: &ScrollEvent, window, cx| {
+                let free = wheel_is_free(cx);
+                let Some(steps) = state.update(cx, |state, _| state.wheel.steps(event.delta, free))
+                else {
+                    return;
+                };
                 cx.stop_propagation();
-                let steps = state.update(cx, |state, _| {
-                    wheel_steps(event.delta, &mut state.wheel_carry)
-                });
                 if steps != 0.0 {
                     let step = Step::for_modifiers(event.modifiers);
                     gesture.jump(range.stepped(value, steps, step), window, cx);

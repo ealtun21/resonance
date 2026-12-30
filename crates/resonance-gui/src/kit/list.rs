@@ -8,7 +8,7 @@ use gpui::{
     UniformListScrollHandle, Window, div, prelude::FluentBuilder, uniform_list,
 };
 
-use super::scroll::{Bar, ScrollbarState, scrollbar};
+use super::scroll::{Bar, ScrollbarState, keep_wheel, scrollbar};
 use super::{Handler, IconButton, OnClick, focus_handle, focus_visible};
 use crate::icons::{Icon, icon};
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint};
@@ -144,6 +144,8 @@ impl RenderOnce for ListRow {
             .id(self.id)
             .group(group.clone())
             .relative()
+            // A virtual list sizes each row to its content otherwise.
+            .w_full()
             .flex()
             .flex_none()
             .items_center()
@@ -378,6 +380,7 @@ impl RenderOnce for VirtualList {
             .flex()
             .flex_col()
             .role(Role::List)
+            .on_scroll(keep_wheel(&base_handle))
             .child(
                 uniform_list("rows", self.count, self.rows)
                     .flex_1()
