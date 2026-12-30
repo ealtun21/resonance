@@ -1,0 +1,980 @@
+//! "Tune for me": the hero curve, the headphone search and the listening test.
+
+use gpui::{
+    AnyElement, ClickEvent, Context, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, Role,
+    SharedString, Window, deferred, div, prelude::*, relative,
+};
+use resonance_reference::download::ModelEntry;
+
+use super::{ListeningOn, Simple, Sound, card_head, curve, curve_x, stressed};
+use crate::icons::{Icon, icon};
+use crate::kit::{
+    self, Button, Card, MiniPlot, Pill, PlotFill, ProgressBar, Series, Spinner, Tag, TagTone,
+    TextInput,
+};
+use crate::model::format;
+use crate::model::prefs::Page;
+use crate::model::reference::{RefError, TuneError, TuneStage};
+use crate::model::session::Session;
+use crate::model::tone::{Choice, ListeningTest, TestProgress, TestSummary, Variant};
+use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint};
+
+/// Catalogue models offered under the search field, once this much is typed.
+const SUGGESTIONS: usize = 6;
+const SUGGESTIONS_MIN_CHARS: usize = 2;
+/// The steps of a tune: find the model, download its measurement, fit the EQ.
+const TUNE_STEPS: u8 = 3;
+
+/// What the line under the hero curve says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HeroNote<'a> {
+    Offline,
+    /// A round is asked: the curve must not give the variants away.
+    Testing,
+    /// The test is over and its result plays, not kept yet.
+    TestResult,
+    SwitchedOff,
+    /// A "Tune for me" result is in place for this headphone.
+    Tuned(&'a str),
+    /// This many bands shape the sound.
+    Custom(usize),
+    Flat,
+}
+
+impl<'a> HeroNote<'a> {
+    pub(super) const fn of(
+        sound: Sound,
+        test: Option<TestProgress>,
+        tuned: Option<&'a str>,
+        bands: usize,
+    ) -> Self {
+        match (sound, test, tuned) {
+            (Sound::Offline, ..) => Self::Offline,
+            (_, Some(TestProgress::Round { .. }), _) => Self::Testing,
+            (_, Some(TestProgress::Finished), _) => Self::TestResult,
+            (Sound::SwitchedOff, ..) => Self::SwitchedOff,
+            (Sound::Ready, None, Some(model)) => Self::Tuned(model),
+            (Sound::Ready, None, None) if bands > 0 => Self::Custom(bands),
+            (Sound::Ready, None, None) => Self::Flat,
+        }
+    }
+
+    pub(super) fn text(self) -> String {
+        match self {
+            Self::Offline => "Not connected".to_owned(),
+            Self::Testing => {
+                "Listening test in progress · the curve shows the sound from before it".to_owned()
+            }
+            Self::TestResult => "The result of your listening test · not kept yet".to_owned(),
+            Self::SwitchedOff => "Switched off · the sound plays unchanged".to_owned(),
+            Self::Tuned(model) => format!("Tuned for {model} · matched from measurement"),
+            Self::Custom(1) => "Custom tuning · 1 adjustment".to_owned(),
+            Self::Custom(bands) => format!("Custom tuning · {bands} adjustments"),
+            Self::Flat => "No tuning yet · the sound plays unchanged".to_owned(),
+        }
+    }
+}
+
+/// A failed tune in plain words.
+pub(super) fn tune_error_text(error: &TuneError) -> String {
+    const CHECK: &str = "Check your internet connection and try again.";
+    match error {
+        TuneError::CatalogueUnavailable { .. } => {
+            format!("The headphone list could not be loaded. {CHECK}")
+        }
+        TuneError::NoMatch { query } => format!(
+            "No headphone called “{query}” was found. Check the spelling, or pick one from \
+             the list as you type."
+        ),
+        TuneError::Download { model, .. } => format!(
+            "The measurement of {model} could not be fetched. Try again, or pick another \
+             entry of your model from the list."
+        ),
+        TuneError::Reference(error) => match error {
+            RefError::NotConnected => {
+                "The sound engine is not connected, so the tune could not be applied.".to_owned()
+            }
+            RefError::FitRunning => {
+                "Another tune is still running. Wait for it to finish, then try again.".to_owned()
+            }
+            RefError::Download { .. } => format!("The download failed. {CHECK}"),
+            RefError::Spawn(_) | RefError::DownloaderStopped => {
+                "The download helper is not running. Restart Resonance and try again.".to_owned()
+            }
+            RefError::ReadCurve { .. } | RefError::NotACurve { .. } | RefError::NoMeasurement => {
+                "The measurement could not be read. Try another model.".to_owned()
+            }
+            RefError::WriteTarget { .. } | RefError::RemoveTarget { .. } | RefError::NoTarget => {
+                "The target sound could not be set up. Try again.".to_owned()
+            }
+        },
+    }
+}
+
+const fn is_busy(stage: &TuneStage) -> bool {
+    match stage {
+        TuneStage::Searching { .. } | TuneStage::Downloading { .. } | TuneStage::Fitting { .. } => {
+            true
+        }
+        TuneStage::Idle | TuneStage::Done { .. } | TuneStage::Failed(_) => false,
+    }
+}
+
+impl Simple {
+    pub(super) fn for_me(
+        &self,
+        sound: Sound,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = cx.theme();
+        div()
+            .flex()
+            .flex_col()
+            .gap(t.space.card_gap)
+            .child(self.hero(sound, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(t.space.card_gap)
+                    .child(self.listening_card(sound, window, cx))
+                    .child(self.test_card(sound, window, cx)),
+            )
+            .child(Self::import_banner(cx))
+    }
+
+    // ── Hero ─────────────────────────────────────────────────────────────────
+
+    fn hero(&self, sound: Sound, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let t = cx.theme();
+        let session = self.app.read(cx);
+        let state = session.model.state();
+        let test = session.listening_test().map(ListeningTest::progress);
+        let bands = state.map_or(0, |s| s.bands.iter().filter(|b| b.enabled).count());
+        let note = HeroNote::of(sound, test, self.tuned_for(cx), bands);
+        let points = match (&self.before_test, state) {
+            (Some(before), _) if note == HeroNote::Testing => before.clone(),
+            (_, Some(state)) => curve(&state.bands, state.sample_rate),
+            (_, None) => Vec::new(),
+        };
+        let series = if sound == Sound::Ready {
+            Series::new(points).fill(PlotFill::ToBottom, t.accent_tint(Tint::CurveFill))
+        } else {
+            Series::new(points).color(t.text_muted).dashed()
+        };
+        let plot = MiniPlot::new("hero-curve")
+            .label("What your EQ is doing right now")
+            .series(series)
+            .guides([100.0, 1000.0, 10_000.0].map(curve_x))
+            .mark(curve_x(60.0), "bass")
+            .mark(curve_x(800.0), "mids")
+            .mark(curve_x(8000.0), "treble")
+            .h(t.size.simple_hero_plot)
+            .border_0()
+            .rounded_none()
+            .rounded_t(t.radius.card - t.size.border);
+        let (glyph, color) = match note {
+            HeroNote::Offline => (Icon::Warning, t.warn),
+            HeroNote::Testing | HeroNote::TestResult => (Icon::Ear, t.accent),
+            HeroNote::SwitchedOff => (Icon::Power, t.text_muted),
+            HeroNote::Tuned(_) => (Icon::CheckCircleFill, t.boost),
+            HeroNote::Custom(_) | HeroNote::Flat => (Icon::Faders, t.text_muted),
+        };
+        let stress = match note {
+            HeroNote::Tuned(model) => model,
+            HeroNote::Offline
+            | HeroNote::Testing
+            | HeroNote::TestResult
+            | HeroNote::SwitchedOff
+            | HeroNote::Custom(_)
+            | HeroNote::Flat => "",
+        };
+        let footer = div()
+            .debug_selector(|| "hero-note".into())
+            .flex()
+            .items_center()
+            .gap(t.space.s14)
+            .px(t.space.card_x)
+            .py(t.space.s11)
+            .border_t(t.size.border)
+            .border_color(t.border)
+            .child(icon(glyph).size(t.size.icon_md).color(color))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_spec(t.role(TextRole::RowTitle))
+                    .text_color(t.neutral.s300)
+                    .child(stressed(note.text(), &[stress], t.accent_ramp.s200)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_spec(t.role(TextRole::Caption))
+                    .child("what your EQ is doing right now"),
+            );
+        Card::new().flush().child(plot).child(footer)
+    }
+
+    // ── What are you listening on? ───────────────────────────────────────────
+
+    fn listening_card(
+        &self,
+        sound: Sound,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = cx.theme();
+        let kind = |id: &'static str, label: &'static str, glyph: Icon, kind: ListeningOn| {
+            let pill = Pill::new(id, label, self.listening_on == kind)
+                .icon(glyph)
+                .size(ControlSize::H30)
+                .on_change(cx.listener(move |this, _: &bool, _, cx| {
+                    this.listening_on = kind;
+                    this.suggesting = None;
+                    cx.notify();
+                }));
+            div().debug_selector(move || id.to_owned()).child(pill)
+        };
+        let body = match self.listening_on {
+            ListeningOn::Headphones => self.headphones(sound, window, cx).into_any_element(),
+            ListeningOn::Speakers => div()
+                .debug_selector(|| "speakers-help".into())
+                .text_spec(t.role(TextRole::Help))
+                .child(stressed(
+                    "Every room is different, so speakers cannot be looked up. Take the \
+                     listening test: it tunes to your speakers, your room and your ears at once."
+                        .to_owned(),
+                    &["listening test"],
+                    t.accent_ramp.s200,
+                ))
+                .into_any_element(),
+        };
+        Card::new()
+            .body_gap(t.space.s12)
+            .flex_1()
+            .min_w(t.size.simple_card_min_w)
+            .child(card_head(
+                Icon::Headphones,
+                t.accent,
+                "What are you listening on?",
+                None,
+                t,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap(t.space.s8)
+                    .child(kind(
+                        "on-headphones",
+                        "Headphones",
+                        Icon::Headphones,
+                        ListeningOn::Headphones,
+                    ))
+                    .child(kind(
+                        "on-speakers",
+                        "Speakers",
+                        Icon::SpeakerHifi,
+                        ListeningOn::Speakers,
+                    )),
+            )
+            .child(body)
+    }
+
+    fn headphones(
+        &self,
+        sound: Sound,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = cx.theme();
+        let session = self.app.read(cx);
+        let stage = session.reference().tune_stage();
+        let testing = session.listening_test().is_some();
+        let text = self.search.read(cx).text();
+        let matched = self
+            .tuned_for(cx)
+            .is_some_and(|model| model == text.as_ref());
+        let locked = sound == Sound::Offline || testing || is_busy(stage);
+        let view = cx.weak_entity();
+        let field = TextInput::new(&self.search)
+            .size(ControlSize::H34)
+            .leading_icon(Icon::MagnifyingGlass)
+            .placeholder("Type your headphone model")
+            .label("Headphone model")
+            .select_on_focus()
+            .when(matched, |field| {
+                field.trailing(Tag::new("matched").tone(TagTone::Boost))
+            })
+            .when(locked, TextInput::disabled)
+            .on_change(cx.listener(Self::search_changed))
+            .on_submit(cx.listener(Self::search_submitted))
+            .on_blur(cx.listener(|this, _: &SharedString, _, cx| this.close_list(cx)))
+            .on_cancel(move |_, cx| {
+                let _gone = view.update(cx, Self::close_list);
+            });
+        let list = self
+            .suggesting
+            .filter(|_| !locked && self.search.read(cx).focus_handle().is_focused(window))
+            .and_then(|row| self.suggestion_list(row, text.trim(), cx));
+        let below = if testing {
+            div()
+                .text_spec(t.role(TextRole::Help))
+                .child("Finish or stop the listening test first.")
+                .into_any_element()
+        } else {
+            match stage {
+                TuneStage::Idle | TuneStage::Done { .. } => self.search_help(cx),
+                TuneStage::Searching { query } => {
+                    Self::tune_progress(1, format!("Looking for “{query}”…"), cx)
+                }
+                TuneStage::Downloading { model } => {
+                    Self::tune_progress(2, format!("Downloading the measurement of {model}…"), cx)
+                }
+                TuneStage::Fitting { model } => {
+                    Self::tune_progress(3, format!("Shaping the sound for {model}…"), cx)
+                }
+                TuneStage::Failed(error) => Self::tune_failure(error, cx),
+            }
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(t.space.s10)
+            .child(
+                div()
+                    .debug_selector(|| "headphone-search".into())
+                    .relative()
+                    .on_key_down(cx.listener(Self::search_key))
+                    .child(field)
+                    .children(list),
+            )
+            .child(below)
+    }
+
+    fn search_help(&self, cx: &Context<Self>) -> AnyElement {
+        let t = cx.theme();
+        let reference = self.app.read(cx).reference();
+        let models = reference.catalogue().map_or(0, |c| c.models.len());
+        if models == 0 && reference.is_downloading() {
+            return div()
+                .debug_selector(|| "catalogue-loading".into())
+                .flex()
+                .items_center()
+                .gap(t.space.s8)
+                .text_spec(t.role(TextRole::Help))
+                .child(Spinner::new())
+                .child("Loading the headphone list…")
+                .into_any_element();
+        }
+        let library = if models == 0 {
+            "an online library".to_owned()
+        } else {
+            format!("a library of {} headphones", format::grouped(models as u64))
+        };
+        div()
+            .debug_selector(|| "search-help".into())
+            .text_spec(t.role(TextRole::Help))
+            .child(format!(
+                "Type your model and pick it from the list. We fetch its measurement from \
+                 {library} and tune the sound for you. Nothing else to do."
+            ))
+            .into_any_element()
+    }
+
+    fn tune_progress(step: u8, text: String, cx: &Context<Self>) -> AnyElement {
+        let t = cx.theme();
+        div()
+            .debug_selector(|| "tune-progress".into())
+            .flex()
+            .flex_col()
+            .gap(t.space.s8)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t.space.s8)
+                    .child(Spinner::new())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_spec(t.role(TextRole::RowTitle))
+                            .child(text),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_spec(t.role(TextRole::MonoMeter))
+                            .child(format!("{step} / {TUNE_STEPS}")),
+                    )
+                    .child(
+                        Button::new("tune-cancel", "Cancel")
+                            .ghost()
+                            .size(ControlSize::H26)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.app
+                                    .update(cx, |session| session.reference_mut().cancel_tune());
+                            })),
+                    ),
+            )
+            .child(ProgressBar::new(
+                (f32::from(step) - 0.5) / f32::from(TUNE_STEPS),
+            ))
+            .into_any_element()
+    }
+
+    fn tune_failure(error: &TuneError, cx: &Context<Self>) -> AnyElement {
+        let t = cx.theme();
+        div()
+            .debug_selector(|| "tune-failed".into())
+            .flex()
+            .items_center()
+            .gap(t.space.s8)
+            .child(icon(Icon::Warning).size(t.size.icon_md).color(t.warn))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_spec(t.role(TextRole::Help))
+                    .text_color(t.text)
+                    .child(tune_error_text(error)),
+            )
+            .child(
+                Button::new("tune-retry", "Try again")
+                    .size(ControlSize::H26)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let text = this.search.read(cx).text();
+                        this.search_submitted(&text, window, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// The catalogue's best matches for what is typed.
+    fn suggestions(&self, query: &str, cx: &Context<Self>) -> Vec<ModelEntry> {
+        if query.chars().count() < SUGGESTIONS_MIN_CHARS {
+            return Vec::new();
+        }
+        self.app
+            .read(cx)
+            .reference()
+            .search_models(query, SUGGESTIONS)
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    /// The floating list under the search field, with `row` highlighted.
+    fn suggestion_list(&self, row: usize, query: &str, cx: &Context<Self>) -> Option<AnyElement> {
+        if query.chars().count() < SUGGESTIONS_MIN_CHARS {
+            return None;
+        }
+        let t = cx.theme();
+        let found = self.suggestions(query, cx);
+        let row = row.min(found.len().saturating_sub(1));
+        let reference = self.app.read(cx).reference();
+        let rows: Vec<AnyElement> = if found.is_empty() {
+            let loading = reference.is_downloading()
+                && reference.catalogue().is_none_or(|c| c.models.is_empty());
+            let line = div()
+                .flex()
+                .items_center()
+                .gap(t.space.s8)
+                .h(t.height.menu_row)
+                .px(t.space.s10)
+                .text_spec(t.role(TextRole::Help));
+            vec![if loading {
+                line.child(Spinner::new())
+                    .child("Loading the headphone list…")
+                    .into_any_element()
+            } else {
+                line.child("No headphone with that name. Check the spelling.")
+                    .into_any_element()
+            }]
+        } else {
+            found
+                .into_iter()
+                .enumerate()
+                .map(|(index, model)| {
+                    let (name, source) = (model.display.clone(), model.source.clone());
+                    div()
+                        .id(("suggestion", index))
+                        .debug_selector(move || format!("suggestion-{index}"))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(t.space.s12)
+                        .h(t.height.menu_row)
+                        .px(t.space.s10)
+                        .rounded(t.radius.field)
+                        .cursor_pointer()
+                        .when(index == row, |line| line.bg(t.accent_tint(Tint::Active)))
+                        .hover(|style| style.bg(t.accent_tint(Tint::Hover)))
+                        .role(Role::ListBoxOption)
+                        .aria_label(name.clone())
+                        // The press: by the click's release the field has lost focus and the
+                        // list is gone.
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                                this.pick(&model, cx);
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_spec(t.role(TextRole::RowTitle))
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_spec(t.role(TextRole::Caption))
+                                .child(source),
+                        )
+                        .into_any_element()
+                })
+                .collect()
+        };
+        let list = div()
+            .debug_selector(|| "suggestions".into())
+            .absolute()
+            .top(relative(1.0))
+            .left_0()
+            .right_0()
+            .mt(t.space.s4)
+            .occlude()
+            .flex()
+            .flex_col()
+            .p(t.space.s4)
+            .rounded(t.radius.control)
+            .bg(t.popover)
+            .border(t.size.border)
+            .border_color(t.border_strong)
+            .shadow(t.shadow_popover())
+            .children(rows);
+        Some(deferred(list).with_priority(1).into_any_element())
+    }
+
+    fn close_list(&mut self, cx: &mut Context<Self>) {
+        self.suggesting = None;
+        cx.notify();
+    }
+
+    fn search_changed(&mut self, _: &SharedString, _: &mut Window, cx: &mut Context<Self>) {
+        self.suggesting = Some(0);
+        self.app.update(cx, |session| {
+            if matches!(session.reference().tune_stage(), TuneStage::Failed(_)) {
+                session.reference_mut().cancel_tune();
+            }
+            if session.reference().catalogue().is_none() {
+                let asked = session.reference_mut().ensure_catalogue();
+                session.report(asked);
+            }
+        });
+        cx.notify();
+    }
+
+    /// Up and Down move through the open list; the field leaves them alone.
+    fn search_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.suggesting else {
+            return;
+        };
+        let shown = self
+            .suggestions(self.search.read(cx).text().trim(), cx)
+            .len();
+        self.suggesting = Some(match event.keystroke.key.as_str() {
+            "down" => (row + 1).min(shown.saturating_sub(1)),
+            "up" => row.saturating_sub(1),
+            _ => return,
+        });
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Enter: the highlighted row, or the best match of the typed name.
+    fn search_submitted(&mut self, text: &SharedString, _: &mut Window, cx: &mut Context<Self>) {
+        let query = text.trim();
+        if query.is_empty() {
+            return;
+        }
+        let picked = self.suggesting.and_then(|row| {
+            let mut found = self.suggestions(query, cx);
+            let row = row.min(found.len().saturating_sub(1));
+            (row < found.len()).then(|| found.swap_remove(row))
+        });
+        if let Some(model) = picked {
+            self.pick(&model, cx);
+        } else {
+            self.suggesting = None;
+            self.app
+                .update(cx, |session| session.reference_mut().tune_by_name(query));
+            cx.notify();
+        }
+    }
+
+    fn pick(&mut self, model: &ModelEntry, cx: &mut Context<Self>) {
+        self.suggesting = None;
+        self.search
+            .update(cx, |search, cx| search.set_text(model.display.clone(), cx));
+        self.app
+            .update(cx, |session| session.reference_mut().tune_with(model));
+        cx.notify();
+    }
+
+    // ── Listening test ───────────────────────────────────────────────────────
+
+    fn test_card(
+        &self,
+        sound: Sound,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = cx.theme();
+        let session = self.app.read(cx);
+        let card = Card::new()
+            .body_gap(t.space.s12)
+            .flex_1()
+            .min_w(t.size.simple_card_min_w);
+        match session.listening_test() {
+            None => self.test_idle(card, sound, cx),
+            Some(test) => match test.progress() {
+                TestProgress::Round { round, total } => {
+                    self.test_round(card, round, total, sound, window, cx)
+                }
+                TestProgress::Finished => self.test_result(card, &test.summary(), sound, cx),
+            },
+        }
+    }
+
+    fn test_idle(&self, card: Card, sound: Sound, cx: &Context<Self>) -> Card {
+        let t = cx.theme();
+        let blocked = if is_busy(self.app.read(cx).reference().tune_stage()) {
+            Some("Wait for the headphone tune to finish")
+        } else {
+            match sound {
+                Sound::Ready => None,
+                // The test would switch it on and leave it on.
+                Sound::SwitchedOff => Some("Switch the equalizer on first"),
+                Sound::Offline => Some("Not connected to the sound engine"),
+            }
+        };
+        let start = Button::new("test-start", "Start the test")
+            .primary()
+            .size(ControlSize::H34)
+            .icon(Icon::Play)
+            .full_width()
+            .when_some(blocked, |button, why| button.tooltip(why).disabled())
+            .on_click(cx.listener(|this, _, window, cx| this.start_test(window, cx)));
+        let about = div()
+            .flex_none()
+            .text_spec(t.role(TextRole::Caption))
+            .child("about 2 min");
+        card.child(card_head(
+            Icon::Ear,
+            t.accent,
+            "Listening test",
+            Some(about),
+            t,
+        ))
+        .child(div().flex_1().text_spec(t.role(TextRole::Help)).child(
+            "Your music keeps playing while we flip between two subtle tunings. Pick the one \
+                 you like: after a few rounds the EQ is shaped to your taste. Works for any \
+                 headphones or speakers.",
+        ))
+        .child(div().debug_selector(|| "test-start".into()).child(start))
+    }
+
+    fn test_round(
+        &self,
+        card: Card,
+        round: usize,
+        total: usize,
+        sound: Sound,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Card {
+        let t = cx.theme();
+        // What is pressed while the connection is away would be lost.
+        let away = sound == Sound::Offline;
+        let count = div()
+            .flex_none()
+            .text_spec(t.role(TextRole::MonoMeter))
+            .child(format!("{round} / {total}"));
+        let same = Button::new("test-same", "Sound the same")
+            .size(ControlSize::H26)
+            .tooltip("Key: S")
+            .when(away, Button::disabled)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.answer(Choice::SoundTheSame, window, cx);
+            }));
+        let stop = Button::new("test-stop", "Stop")
+            .ghost()
+            .size(ControlSize::H26)
+            .when(away, Button::disabled)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.app.update(cx, Session::stop_listening_test);
+            }));
+        card.child(card_head(
+            Icon::Ear,
+            t.accent,
+            "Which sounds better?",
+            Some(count),
+            t,
+        ))
+        .child(
+            div()
+                .flex()
+                .gap(t.space.s10)
+                .on_key_down(cx.listener(Self::answer_key))
+                .child(self.answer_card(Variant::A, sound, window, cx))
+                .child(self.answer_card(Variant::B, sound, window, cx)),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(t.space.s10)
+                .child(
+                    ProgressBar::new((round.saturating_sub(1)) as f32 / total.max(1) as f32)
+                        .flex_1(),
+                )
+                .child(div().debug_selector(|| "test-same".into()).child(same))
+                .child(div().debug_selector(|| "test-stop".into()).child(stop)),
+        )
+        .child(
+            div()
+                .text_spec(t.role(TextRole::Help))
+                .child("A and B play equally loud, so you compare the tone and not the volume."),
+        )
+        .child(
+            div()
+                .text_spec(t.role(TextRole::Caption))
+                .child("Keys: A and B to listen · Enter to choose · S if they sound the same"),
+        )
+    }
+
+    /// One of the two answers: it plays while pointed at or focused, a click chooses it.
+    fn answer_card(
+        &self,
+        variant: Variant,
+        sound: Sound,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = cx.theme();
+        let away = sound == Sound::Offline;
+        let (id, letter, choice) = match variant {
+            Variant::A => ("answer-a", "A", Choice::PreferA),
+            Variant::B => ("answer-b", "B", Choice::PreferB),
+        };
+        let playing = self.app.read(cx).playing() == Some(variant);
+        let focus = self.answer_focus(variant);
+        let (border, fill, hover_fill, letter_color) = if playing {
+            (
+                t.accent_ramp.s700,
+                t.accent_tint(Tint::Spectrum),
+                t.accent_tint(Tint::Pressed),
+                t.accent_ramp.s200,
+            )
+        } else {
+            (
+                t.border,
+                t.accent.alpha(0.0),
+                t.accent_tint(Tint::Spectrum),
+                t.neutral.s200,
+            )
+        };
+        let hover_border = t.accent;
+        div()
+            .id(id)
+            .debug_selector(move || id.to_owned())
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .gap(t.space.s2)
+            .h(t.size.simple_answer_card)
+            .rounded(t.radius.card)
+            .border(t.size.border)
+            .border_color(border)
+            .bg(fill)
+            .map(|card| {
+                if away {
+                    card.opacity(t.disabled_opacity)
+                } else {
+                    card.cursor_pointer()
+                        .hover(|style| style.border_color(hover_border).bg(hover_fill))
+                }
+            })
+            .track_focus(focus)
+            .role(Role::Button)
+            .aria_label(format!("Tuning {letter}"))
+            .on_hover(cx.listener(move |this, pointed: &bool, _, cx| {
+                if *pointed {
+                    this.point_at(variant, cx);
+                } else if this.pointed == Some(variant) {
+                    this.pointed = None;
+                }
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.answer(choice, window, cx);
+            }))
+            .child(
+                div()
+                    .text_spec(t.role(TextRole::AbLetter))
+                    .text_color(letter_color)
+                    .child(letter),
+            )
+            .child(
+                div()
+                    .text_spec(t.role(TextRole::Caption))
+                    .child(if playing {
+                        "playing now"
+                    } else {
+                        "point here to hear"
+                    }),
+            )
+            .children(kit::focus_ring(focus, t.radius.card, window, cx))
+    }
+
+    /// Left and Right move between the two answers.
+    fn answer_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let variant = match event.keystroke.key.as_str() {
+            "left" => Variant::A,
+            "right" => Variant::B,
+            _ => return,
+        };
+        window.focus(self.answer_focus(variant), cx);
+        cx.stop_propagation();
+    }
+
+    fn test_result(
+        &self,
+        card: Card,
+        summary: &TestSummary,
+        sound: Sound,
+        cx: &Context<Self>,
+    ) -> Card {
+        let t = cx.theme();
+        let away = sound == Sound::Offline;
+        let changed = !summary.changes.is_empty();
+        let stress: Vec<&str> = summary.changes.iter().map(String::as_str).collect();
+        let stop = || {
+            cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.app.update(cx, Session::stop_listening_test);
+            })
+        };
+        let keep = if changed {
+            Button::new("test-use", "Use it")
+                .icon(Icon::Check)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.app.update(cx, Session::apply_listening_test);
+                }))
+        } else {
+            Button::new("test-use", "Done").on_click(stop())
+        };
+        let redo = Button::new("test-redo", "Redo")
+            .size(ControlSize::H32)
+            .when(away, Button::disabled)
+            .on_click(cx.listener(|this, _, window, cx| this.redo_test(window, cx)));
+        let discard = changed.then(|| {
+            div().debug_selector(|| "test-discard".into()).child(
+                Button::new("test-discard", "Discard")
+                    .ghost()
+                    .size(ControlSize::H32)
+                    .when(away, Button::disabled)
+                    .on_click(stop()),
+            )
+        });
+        card.child(card_head(
+            Icon::CheckCircleFill,
+            t.boost,
+            "Your ear profile is ready",
+            None,
+            t,
+        ))
+        .child(
+            div()
+                .debug_selector(|| "test-summary".into())
+                .track_focus(&self.result)
+                .flex()
+                .flex_col()
+                .flex_1()
+                .gap(t.space.s4)
+                .child(
+                    div()
+                        .text_spec(t.role(TextRole::RowTitle))
+                        .text_color(t.neutral.s400)
+                        .child(stressed(
+                            summary.to_string(),
+                            &stress,
+                            t.accent_ramp.s200,
+                        )),
+                )
+                .when(changed, |text| {
+                    text.child(
+                        div()
+                            .text_spec(t.role(TextRole::Help))
+                            .child("You are hearing it now. Discard goes back to the sound from before the test."),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(t.space.s8)
+                .child(
+                    div()
+                        .debug_selector(|| "test-use".into())
+                        .flex_1()
+                        .child(
+                            keep.primary()
+                                .size(ControlSize::H32)
+                                .full_width()
+                                .when(away, Button::disabled),
+                        ),
+                )
+                .child(div().debug_selector(|| "test-redo".into()).child(redo))
+                .children(discard),
+        )
+    }
+
+    // ── Import ───────────────────────────────────────────────────────────────
+
+    fn import_banner(cx: &Context<Self>) -> impl IntoElement + use<> {
+        let t = cx.theme();
+        Card::new().child(
+            div()
+                .flex()
+                .items_center()
+                .gap(t.space.s12)
+                .child(icon(Icon::Bookmarks).size(t.size.icon_lg).color(t.accent))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_spec(t.role(TextRole::RowTitle))
+                        .child("Have a preset from FxSound, EqualizerAPO or AutoEq?"),
+                )
+                .child(
+                    div().debug_selector(|| "import-preset".into()).child(
+                        Button::new("import-preset", "Import it")
+                            .trailing_icon(Icon::ArrowRight)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.app.update(cx, |session| session.go_to(Page::Presets));
+                            })),
+                    ),
+                ),
+        )
+    }
+}
