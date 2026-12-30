@@ -217,6 +217,8 @@ pub(crate) enum SelectStyle {
     Pill,
     /// 28 high, accent outline, mono text: the band type box.
     Mono,
+    /// The same box with a neutral outline: secondary band settings.
+    MonoQuiet,
 }
 
 struct SelectState {
@@ -378,6 +380,14 @@ fn trigger(
             t.accent_ramp.s200,
             t.size.icon_xs,
         ),
+        SelectStyle::MonoQuiet => (
+            t.size.icon_button,
+            t.space.s9,
+            TextRole::MonoControl,
+            t.border,
+            t.neutral.s200,
+            t.size.icon_xs,
+        ),
     };
     let hover = t.accent_ramp.s700;
     div()
@@ -430,7 +440,7 @@ impl RenderOnce for Select {
         let radius = match self.style {
             SelectStyle::Field => t.radius.control,
             SelectStyle::Pill => t.size.icon_button / 2.0,
-            SelectStyle::Mono => t.radius.field,
+            SelectStyle::Mono | SelectStyle::MonoQuiet => t.radius.field,
         };
         let current = self.entries.iter().find_map(|entry| match entry {
             Entry::Item(index, item) if Some(*index) == selected => Some(item.label.clone()),

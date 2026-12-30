@@ -7,7 +7,7 @@ use gpui::{
 
 use super::{OnClick, focus_handle, focus_ring, with_tooltip};
 use crate::icons::{Icon, icon};
-use crate::theme::{ActiveTheme, ControlSize, TextStyleExt, Tint, Tokens};
+use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint, Tokens};
 
 /// How loud a button is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -87,6 +87,7 @@ pub(crate) struct Button {
     size: ControlSize,
     leading: Option<Icon>,
     trailing: Option<Icon>,
+    mono: Option<Hsla>,
     full_width: bool,
     disabled: bool,
     tooltip: Option<SharedString>,
@@ -102,6 +103,7 @@ impl Button {
             size: ControlSize::default(),
             leading: None,
             trailing: None,
+            mono: None,
             full_width: false,
             disabled: false,
             tooltip: None,
@@ -147,6 +149,13 @@ impl Button {
     #[must_use]
     pub(crate) const fn trailing_icon(mut self, icon: Icon) -> Self {
         self.trailing = Some(icon);
+        self
+    }
+
+    /// Shows the label as a value: mono text in `color`, for a button that opens a setting.
+    #[must_use]
+    pub(crate) const fn mono(mut self, color: Hsla) -> Self {
+        self.mono = Some(color);
         self
     }
 
@@ -199,8 +208,12 @@ impl RenderOnce for Button {
             .border(t.size.border)
             .border_color(paint.border)
             .bg(paint.fill)
-            .text_spec(t.role(self.size.text()))
-            .text_color(paint.text)
+            .text_spec(t.role(if self.mono.is_some() {
+                TextRole::MonoControl
+            } else {
+                self.size.text()
+            }))
+            .text_color(self.mono.unwrap_or(paint.text))
             .whitespace_nowrap()
             .role(Role::Button)
             .aria_label(self.label.clone())

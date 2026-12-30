@@ -102,6 +102,7 @@ pub(crate) struct NumberField {
     min_width: Option<Pixels>,
     label: Option<SharedString>,
     disabled: bool,
+    focus: Option<FocusHandle>,
     gesture: Gesture,
 }
 
@@ -119,6 +120,7 @@ impl NumberField {
             min_width: None,
             label: None,
             disabled: false,
+            focus: None,
             gesture: Gesture {
                 value,
                 on_begin: None,
@@ -186,6 +188,13 @@ impl NumberField {
     #[must_use]
     pub(crate) const fn disabled(mut self) -> Self {
         self.disabled = true;
+        self
+    }
+
+    /// Uses the caller's focus handle, to focus the field in code.
+    #[must_use]
+    pub(crate) fn focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
         self
     }
 
@@ -332,7 +341,9 @@ fn pointer_layer(
 
 impl RenderOnce for NumberField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focus = focus_handle(&self.id, window, cx);
+        let focus = self
+            .focus
+            .unwrap_or_else(|| focus_handle(&self.id, window, cx));
         let state = window.use_keyed_state(self.id.clone(), cx, |window, cx| NumberState {
             input: cx.new(|cx| TextInputState::new(window, cx)),
             editing: false,
