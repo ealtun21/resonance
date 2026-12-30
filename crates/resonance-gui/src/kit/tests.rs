@@ -1930,6 +1930,33 @@ fn a_mouse_press_brings_the_keyboard_along(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn keys_and_the_wheel_leave_a_value_beyond_the_range_unless_they_lead_back(
+    cx: &mut TestAppContext,
+) {
+    let (host, cx) = pair(cx, 0.0, ValueRange::new(-8.0, 8.0, 0.5), Fill::FromZero);
+    for control in ["slider", "number"] {
+        let at = center(cx, control);
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.simulate_click(at, Modifiers::none());
+        set_value(cx, &host, 12.0);
+        cx.simulate_keystrokes("up right shift-up pageup end");
+        wheel(cx, at, NOTCH);
+        host.read_with(cx, |host, _| {
+            let gesture = &host.state.gesture;
+            assert_eq!(
+                (gesture.begins, &gesture.changes),
+                (0, &vec![]),
+                "{control}"
+            );
+        });
+        cx.simulate_keystrokes("down down");
+        host.read_with(cx, |host, _| {
+            assert_eq!(host.state.gesture.changes, vec![8.0, 7.5], "{control}");
+        });
+    }
+}
+
+#[gpui::test]
 fn key_combinations_are_not_for_the_control(cx: &mut TestAppContext) {
     let (host, cx) = pair(cx, 50.0, PERCENT, Fill::FromMin);
     for control in ["slider", "number"] {
