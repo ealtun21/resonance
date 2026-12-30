@@ -710,6 +710,11 @@ impl Simple {
         let t = cx.theme();
         // What is pressed while the connection is away would be lost.
         let away = sound == Sound::Offline;
+        let enter = match self.enter_takes(window, cx) {
+            Some(Variant::A) => "Enter chooses A",
+            Some(Variant::B) => "Enter chooses B",
+            None => "Enter to choose",
+        };
         let count = div()
             .flex_none()
             .text_spec(t.role(TextRole::MonoMeter))
@@ -760,11 +765,17 @@ impl Simple {
                 .text_spec(t.role(TextRole::Help))
                 .child("A and B play equally loud, so you compare the tone and not the volume."),
         )
-        .child(
-            div()
-                .text_spec(t.role(TextRole::Caption))
-                .child("Keys: A and B to listen · Enter to choose · S if they sound the same"),
-        )
+        .child(div().text_spec(t.role(TextRole::Caption)).child(format!(
+            "Keys: A and B to listen · {enter} · S if they sound the same"
+        )))
+    }
+
+    /// The answer Enter chooses now: the one that plays, while it has the focus.
+    fn enter_takes(&self, window: &Window, cx: &Context<Self>) -> Option<Variant> {
+        self.app
+            .read(cx)
+            .playing()
+            .filter(|&variant| self.answer_focus(variant).is_focused(window))
     }
 
     /// One of the two answers: it plays while pointed at or focused, a click chooses it.
@@ -783,7 +794,7 @@ impl Simple {
         };
         let playing = self.app.read(cx).playing() == Some(variant);
         let focus = self.answer_focus(variant);
-        let takes_enter = playing && focus.is_focused(window);
+        let takes_enter = self.enter_takes(window, cx) == Some(variant);
         let (border, fill, hover_fill, letter_color) = if playing {
             (
                 t.accent_ramp.s700,
@@ -847,9 +858,7 @@ impl Simple {
                     .when(takes_enter, |line| {
                         line.debug_selector(|| "enter-takes".into())
                     })
-                    .child(if takes_enter {
-                        "playing now · Enter chooses it"
-                    } else if playing {
+                    .child(if playing {
                         "playing now"
                     } else {
                         "point here to hear"
