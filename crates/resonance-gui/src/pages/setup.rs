@@ -117,17 +117,17 @@ fn daemon_line(
     (lamp, text)
 }
 
-/// DSP load, on its own so that a meter frame redraws only this.
+/// DSP load, drawn from its own copy: reading the meters in a draw redraws the window on every frame.
 struct Load {
     app: AppHandle,
+    shown: String,
 }
 
 impl Render for Load {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let load = self.app.meters().read(cx).frame.meters.dsp_load;
         let connected = self.app.model(cx).state().is_some();
         let text = if connected {
-            format::load(load).trim_start().to_owned()
+            self.shown.clone()
         } else {
             "—".into()
         };
@@ -162,8 +162,19 @@ impl Setup {
         })
         .detach();
         let load = cx.new(|cx| {
-            cx.observe(app.meters(), |_, _, cx| cx.notify()).detach();
-            Load { app: app.clone() }
+            cx.observe(app.meters(), |this: &mut Load, meters, cx| {
+                let load = meters.read(cx).frame.meters.dsp_load;
+                let text = format::load(load).trim_start().to_owned();
+                if text != this.shown {
+                    this.shown = text;
+                    cx.notify();
+                }
+            })
+            .detach();
+            Load {
+                app: app.clone(),
+                shown: String::new(),
+            }
         });
         Self {
             app,
