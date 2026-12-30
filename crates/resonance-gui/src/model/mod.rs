@@ -367,8 +367,12 @@ impl Model {
     /// Expire timed things. Call about every 100 ms, as no event may arrive while offline.
     pub(crate) fn tick(&mut self) -> Changes {
         let now = self.now();
-        if self.status.as_ref().is_some_and(|(_, until)| now >= *until) {
-            self.status = None;
+        // An error stays until the next message. Offline, the lost connection is the news.
+        let stays = self.connection.is_connected();
+        let over = |(status, until): &mut (Status, Instant)| {
+            now >= *until && !(stays && status.kind == StatusKind::Error)
+        };
+        if self.status.take_if(over).is_some() {
             self.changes |= Changes::STATUS;
         }
         if self.clip_until.is_some_and(|until| now >= until) {
@@ -484,6 +488,10 @@ impl Model {
             }));
             if self.start_failure().is_some() {
                 self.service_failure = None;
+            }
+            let solved = |(status, _): &mut (Status, Instant)| status.text == NOT_CONNECTED;
+            if self.status.take_if(solved).is_some() {
+                self.changes |= Changes::STATUS;
             }
             self.changes |= Changes::CONNECTION;
             // Which sound plays after the loss is anyone's guess.
@@ -646,7 +654,7 @@ impl Model {
 
     // ── Status line ──────────────────────────────────────────────────────────
 
-    /// Show a message for four seconds.
+    /// Show a message for four seconds; an error stays until the next one.
     pub(crate) fn say(&mut self, text: impl Into<String>) {
         self.set_status(StatusKind::Info, text.into());
     }

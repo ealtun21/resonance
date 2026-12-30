@@ -117,6 +117,11 @@ impl StatusBar {
         }
     }
 
+    /// Whether a toast shows the error now.
+    pub(super) const fn leaves_to_toast(&self) -> bool {
+        self.toasted.is_some()
+    }
+
     /// Leave `error` to the toast that shows it, for as long as a toast stays.
     pub(super) fn leave_to_toast(&mut self, error: String, cx: &mut Context<Self>) {
         let lifetime = cx.theme().motion.toast;
@@ -227,7 +232,8 @@ impl Render for StatusBar {
         });
         let message = match (news, model.connection()) {
             (Some(status), _) => Some((
-                status.text.clone(),
+                // One line of room: the rest of a long error was in the toast.
+                status.text.lines().next().unwrap_or_default().to_owned(),
                 match status.kind {
                     StatusKind::Info => t.neutral.s200,
                     StatusKind::Error => t.cut,

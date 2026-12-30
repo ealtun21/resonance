@@ -955,6 +955,22 @@ fn what_the_list_of_changes_leaves_out_is_unsaved_too() {
 }
 
 #[test]
+fn an_error_stays_until_the_next_message() {
+    let mut rig = Rig::new();
+    rig.model.say_error("Could not do it");
+    rig.wait(60_000);
+    rig.model.tick();
+    assert_eq!(rig.text(), "Could not do it");
+    // Offline the lost connection is the news.
+    rig.daemon(DaemonEvent::Reconnecting);
+    assert_eq!(rig.text(), "");
+    rig.model.set_preamp(-3.0);
+    assert_eq!(rig.text(), NOT_CONNECTED);
+    rig.poll();
+    assert_eq!(rig.text(), "");
+}
+
+#[test]
 fn messages_name_a_file_without_its_folder() {
     let mut rig = Rig::new();
     rig.model.set_preamp(-3.0);
