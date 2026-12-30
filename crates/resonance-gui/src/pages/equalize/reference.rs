@@ -1,31 +1,642 @@
-//! The reference controls in the head of the graph card. Placeholder until the
-//! `reference` package lands.
+//! The reference controls in the head of the graph card: the overlay switch, the target,
+//! the measurement, the view options and Auto-EQ. What does not fit the head moves into
+//! an overflow menu.
 
-use gpui::{Context, IntoElement, Render, Window, div, prelude::*};
+use gpui::{
+    AnyElement, App, AppContext, AvailableSpace, Context, Entity, IntoElement, Pixels, Render,
+    SharedString, Window, canvas, div, prelude::*, size,
+};
+use resonance_reference::reference::Channel;
 
 use crate::app::AppHandle;
-use crate::kit::Tag;
+use crate::dialogs;
+use crate::dialogs::customize::Customizer;
+use crate::icons::Icon;
+use crate::kit::{
+    Align, Button, Dialog, DialogAction, IconButton, Kicker, Menu, MenuItem, Pill, Popover,
+    PopoverState, Select, SelectItem, SelectStyle, TextInput, TextInputState, dialog,
+};
+use crate::model::browser::Purpose;
 use crate::model::event::Changes;
+use crate::model::reference::{RefError, RefOption};
+use crate::model::session::Session;
+use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt};
+
+const OFF_HINT: &str = "overlay a target + measurement to EQ by eye";
+/// Characters of a measurement name the head shows.
+const NAME_CHARS: usize = 20;
+
+/// A control that moves into the overflow menu when the head is too narrow. The switch,
+/// the target and the measurement always stay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Control {
+    Customize,
+    Manage,
+    Channel,
+    Raw,
+    Bounds,
+    Normalize,
+    AutoEq,
+}
+
+impl Control {
+    /// In display order.
+    const ALL: [Self; 7] = [
+        Self::Customize,
+        Self::Manage,
+        Self::Channel,
+        Self::Raw,
+        Self::Bounds,
+        Self::Normalize,
+        Self::AutoEq,
+    ];
+
+    /// The lowest leaves the head first.
+    const fn rank(self) -> u8 {
+        match self {
+            Self::Normalize => 0,
+            Self::Bounds => 1,
+            Self::Raw => 2,
+            Self::Channel => 3,
+            Self::Manage => 4,
+            Self::Customize => 5,
+            Self::AutoEq => 6,
+        }
+    }
+
+    const fn selector(self) -> &'static str {
+        match self {
+            Self::Customize => "ref-customize",
+            Self::Manage => "ref-manage",
+            Self::Channel => "ref-channel",
+            Self::Raw => "ref-raw",
+            Self::Bounds => "ref-bounds",
+            Self::Normalize => "ref-normalize",
+            Self::AutoEq => "ref-auto-eq",
+        }
+    }
+}
+
+/// The controls that stay in the head, given each one's width with its gap, the width
+/// the others need, and that of the overflow button.
+fn fit(
+    controls: &[(Control, Pixels)],
+    fixed: Pixels,
+    overflow: Pixels,
+    available: Pixels,
+) -> Vec<Control> {
+    let mut kept = controls.to_vec();
+    loop {
+        let more = if kept.len() < controls.len() {
+            overflow
+        } else {
+            Pixels::ZERO
+        };
+        let used = kept
+            .iter()
+            .fold(fixed + more, |sum, (_, width)| sum + *width);
+        let last = kept
+            .iter()
+            .map(|(control, _)| *control)
+            .min_by_key(|control| control.rank());
+        match last {
+            Some(last) if used > available => kept.retain(|(control, _)| *control != last),
+            Some(_) | None => return kept.into_iter().map(|(control, _)| control).collect(),
+        }
+    }
+}
+
+/// What the Auto-EQ button can do now.
+enum AutoEq {
+    Ready,
+    Running,
+    Blocked(RefError),
+}
+
+impl AutoEq {
+    fn of(session: &Session) -> Self {
+        let reference = session.reference();
+        if reference.is_fitting() {
+            Self::Running
+        } else if reference.measurement_name().is_none() {
+            Self::Blocked(RefError::NoMeasurement)
+        } else if !reference.can_auto_eq() {
+            Self::Blocked(RefError::NoTarget)
+        } else if session.model.state().is_none() {
+            Self::Blocked(RefError::NotConnected)
+        } else {
+            Self::Ready
+        }
+    }
+}
+
+fn short_name(name: &str) -> String {
+    match name.char_indices().nth(NAME_CHARS) {
+        Some((end, _)) => format!("{}…", name.get(..end).unwrap_or(name).trim_end()),
+        None => name.to_owned(),
+    }
+}
+
+const fn channel_label(channel: Channel) -> &'static str {
+    match channel {
+        Channel::Avg => "L+R",
+        Channel::Left => "L",
+        Channel::Right => "R",
+    }
+}
+
+fn stop_auto_eq(session: &mut Session) {
+    session.reference_mut().cancel_auto_eq();
+    session.model.say("Auto-EQ: stopped");
+}
+
+/// A handler that makes one change to the session.
+fn change(
+    app: &AppHandle,
+    change: impl Fn(&mut Session) + 'static,
+) -> impl Fn(&mut Window, &mut App) + 'static {
+    let app = app.clone();
+    move |_, cx| app.update(cx, &change)
+}
+
+/// A handler that opens a dialog.
+fn show(
+    app: &AppHandle,
+    open: impl Fn(&AppHandle, &mut Window, &mut App) + 'static,
+) -> impl Fn(&mut Window, &mut App) + 'static {
+    let app = app.clone();
+    move |window, cx| open(&app, window, cx)
+}
+
+fn marked(selector: &'static str, element: impl IntoElement) -> AnyElement {
+    div()
+        .flex()
+        .flex_none()
+        .debug_selector(|| selector.into())
+        .child(element)
+        .into_any_element()
+}
+
+fn width_of(mut element: AnyElement, window: &mut Window, cx: &mut App) -> Pixels {
+    let free = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+    element.layout_as_root(free, window, cx).width
+}
 
 pub(crate) struct ReferenceBar {
     app: AppHandle,
+    customizer: Entity<Customizer>,
+    customizing: Entity<PopoverState>,
 }
 
 impl ReferenceBar {
-    pub(crate) fn new(app: AppHandle, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        app.redraw_on(Changes::REFERENCE, cx);
-        Self { app }
+    pub(crate) fn new(app: AppHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        app.redraw_on(Changes::REFERENCE | Changes::CONNECTION, cx);
+        let customizing = cx.new(PopoverState::new);
+        cx.observe(&customizing, |_, _, cx| cx.notify()).detach();
+        Self {
+            customizer: cx.new(|cx| Customizer::new(app.clone(), window, cx)),
+            customizing,
+            app,
+        }
+    }
+
+    fn is_on(&self, option: RefOption, cx: &App) -> bool {
+        self.app.read(cx).reference().is_on(option)
+    }
+
+    fn switch(
+        &self,
+        option: RefOption,
+        label: &'static str,
+        tooltip: &'static str,
+        cx: &App,
+    ) -> Pill {
+        let toggle = change(&self.app, move |session| {
+            session.reference_mut().toggle(option);
+        });
+        Pill::new(label, label, self.is_on(option, cx))
+            .tooltip(tooltip)
+            .on_change(move |_, window, cx| toggle(window, cx))
+    }
+
+    fn master(&self, cx: &App) -> AnyElement {
+        let tooltip = if self.is_on(RefOption::Enabled, cx) {
+            "turn off the reference overlay"
+        } else {
+            OFF_HINT
+        };
+        let pill = self
+            .switch(RefOption::Enabled, "Reference", tooltip, cx)
+            .icon(Icon::Waveform);
+        marked("ref-master", pill)
+    }
+
+    fn target(&self, cx: &App) -> AnyElement {
+        let t = cx.theme();
+        let reference = self.app.read(cx).reference();
+        let options = reference.target_options();
+        let selected = options
+            .iter()
+            .position(|(_, target)| target == reference.selected_target());
+        let library = reference.library();
+        let is_added = |label: &str| {
+            library
+                .iter()
+                .any(|entry| entry.label == label && !entry.builtin)
+        };
+        let first_added = options.iter().position(|(label, _)| is_added(label));
+        let mut select = Select::new("target", selected)
+            .kind(SelectStyle::Pill)
+            .label("Target curve")
+            .prefix("Target · ")
+            .placeholder(reference.target_label())
+            .searchable()
+            .min_w_0()
+            .max_w(t.size.menu_min_w + t.size.vtrack_h / 2.0);
+        for (index, (label, _)) in options.iter().enumerate() {
+            if Some(index) == first_added {
+                select = select.section("Added");
+            } else if index == 1 {
+                select = select.section("Built in");
+            }
+            select = select.item(SelectItem::new(label.clone()));
+        }
+        let app = self.app.clone();
+        let select = select.on_change(move |index, _, cx| {
+            if let Some((_, target)) = options.get(*index) {
+                app.update(cx, |session| {
+                    session.reference_mut().select_target(target.clone());
+                });
+            }
+        });
+        div()
+            .flex()
+            .min_w_0()
+            .debug_selector(|| "ref-target".into())
+            .child(select)
+            .into_any_element()
+    }
+
+    fn measurement(&self, cx: &App) -> AnyElement {
+        let name = self.app.read(cx).reference().measurement_name();
+        let (label, tooltip) = match name {
+            Some(name) => (
+                short_name(name),
+                format!("{name}: measurement to overlay, click to pick another"),
+            ),
+            None => (
+                "Load measurement…".to_owned(),
+                "Pick a headphone/IEM measurement from squig.link to overlay".to_owned(),
+            ),
+        };
+        let chip = Pill::new("chip", label, false)
+            .icon(Icon::Headphones)
+            .trailing_icon(Icon::CaretDown)
+            .tooltip(tooltip);
+        let app = &self.app;
+        let menu = Menu::new("measurement", chip)
+            .item(
+                MenuItem::new("Browse squig.link…")
+                    .icon(Icon::Globe)
+                    .on_click(show(app, dialogs::squig::open)),
+            )
+            .item(
+                MenuItem::new("Load from file…")
+                    .icon(Icon::FolderOpen)
+                    .on_click(show(app, |app, window, cx| {
+                        dialogs::file_browser::open(app, Purpose::LoadMeasurement, window, cx);
+                    })),
+            )
+            .when(name.is_some(), |menu| {
+                menu.separator()
+                    .item(
+                        MenuItem::new("Save as target")
+                            .icon(Icon::Target)
+                            .on_click(change(app, save_as_target)),
+                    )
+                    .item(
+                        MenuItem::new("Capture EQ'd result as target…")
+                            .icon(Icon::FloppyDisk)
+                            .on_click(show(app, open_capture)),
+                    )
+                    .separator()
+                    .item(
+                        MenuItem::new("Clear measurement")
+                            .icon(Icon::X)
+                            .on_click(change(app, Session::clear_measurement)),
+                    )
+            });
+        marked("ref-measurement", menu)
+    }
+
+    /// `control` without the popover it may open: what its width is measured on.
+    fn face(&self, control: Control, cx: &App) -> AnyElement {
+        let session = self.app.read(cx);
+        match control {
+            Control::Customize => Pill::new(
+                "customize",
+                "Customize",
+                self.customizing.read(cx).is_open(),
+            )
+            .icon(Icon::SlidersHorizontal)
+            .tooltip(
+                "Shape the selected target: tilt + bass / ear-gain / treble shelves \
+                 (stacks on any target)",
+            )
+            .into_any_element(),
+            Control::Manage => {
+                let open = show(&self.app, dialogs::manage_targets::open);
+                IconButton::new(
+                    "manage",
+                    Icon::DownloadSimple,
+                    "Manage targets: add curves or measurements from squig.link, or remove them",
+                )
+                .bordered()
+                .round()
+                .on_click(move |_, window, cx| open(window, cx))
+                .into_any_element()
+            }
+            Control::Channel => {
+                let cycle = change(&self.app, |session| session.reference_mut().cycle_channel());
+                Pill::new(
+                    "channel",
+                    channel_label(session.reference().channel()),
+                    false,
+                )
+                .tooltip("Measurement channel: cycle L+R average / Left / Right")
+                .on_change(move |_, window, cx| cycle(window, cx))
+                .into_any_element()
+            }
+            Control::Raw => self
+                .switch(
+                    RefOption::Raw,
+                    "Raw",
+                    "Also draw the raw (un-EQ'd) measurement",
+                    cx,
+                )
+                .into_any_element(),
+            Control::Bounds => self
+                .switch(
+                    RefOption::Bounds,
+                    "Bounds",
+                    "Shade the listener-preference tolerance band around the target (tight in \
+                     the mids, wider in bass/treble): keep the result inside it",
+                    cx,
+                )
+                .into_any_element(),
+            Control::Normalize => self
+                .switch(
+                    RefOption::Normalize,
+                    "Normalize",
+                    "Flatten the target to 0 dB; show the EQ'd result as deviation",
+                    cx,
+                )
+                .into_any_element(),
+            Control::AutoEq => self.auto_eq(cx),
+        }
+    }
+
+    fn auto_eq(&self, cx: &App) -> AnyElement {
+        let button = |label: &'static str| Button::new("auto-eq", label).primary().pill();
+        match AutoEq::of(self.app.read(cx)) {
+            AutoEq::Ready => {
+                let start = change(&self.app, Session::auto_eq);
+                button("Auto-EQ")
+                    .icon(Icon::MagicWand)
+                    .tooltip(
+                        "Fit EQ bands so the EQ'd measurement matches the target (peqdb AutoEQ)",
+                    )
+                    .on_click(move |_, window, cx| start(window, cx))
+                    .into_any_element()
+            }
+            AutoEq::Running => {
+                let stop = change(&self.app, stop_auto_eq);
+                button("Auto-EQ")
+                    .busy()
+                    .tooltip("Fitting the bands. Click to stop")
+                    .on_click(move |_, window, cx| stop(window, cx))
+                    .into_any_element()
+            }
+            AutoEq::Blocked(reason) => button("Auto-EQ")
+                .icon(Icon::MagicWand)
+                .disabled()
+                .tooltip(format!("Auto-EQ: {reason}"))
+                .into_any_element(),
+        }
+    }
+
+    fn inline(&self, control: Control, cx: &App) -> AnyElement {
+        let face = self.face(control, cx);
+        let element = match control {
+            Control::Customize => {
+                let customizer = self.customizer.clone();
+                Popover::new("customizer", face)
+                    .state(&self.customizing)
+                    .align(Align::Center)
+                    .content(move |_, cx| {
+                        let t = cx.theme();
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(t.space.s8)
+                            .w(t.size.dialog_w)
+                            .p(t.space.s14)
+                            .child(Kicker::new("Customize target"))
+                            .child(customizer)
+                    })
+                    .into_any_element()
+            }
+            Control::Manage
+            | Control::Channel
+            | Control::Raw
+            | Control::Bounds
+            | Control::Normalize
+            | Control::AutoEq => face,
+        };
+        marked(control.selector(), element)
+    }
+
+    fn menu_item(&self, control: Control, cx: &App) -> MenuItem {
+        let app = &self.app;
+        let option = |option, label: &'static str| {
+            let shown = self.is_on(option, cx);
+            MenuItem::new(label)
+                .icon(if shown { Icon::Check } else { Icon::Minus })
+                .on_click(change(app, move |session| {
+                    session.reference_mut().toggle(option);
+                }))
+        };
+        match control {
+            Control::Customize => MenuItem::new("Customize target…")
+                .icon(Icon::SlidersHorizontal)
+                .on_click(show(app, dialogs::customize::open)),
+            Control::Manage => MenuItem::new("Manage targets…")
+                .icon(Icon::DownloadSimple)
+                .on_click(show(app, dialogs::manage_targets::open)),
+            Control::Channel => MenuItem::new(format!(
+                "Channel: {}",
+                channel_label(app.read(cx).reference().channel())
+            ))
+            .icon(Icon::ArrowsClockwise)
+            .on_click(change(app, |session| {
+                session.reference_mut().cycle_channel();
+            })),
+            Control::Raw => option(RefOption::Raw, "Show raw measurement"),
+            Control::Bounds => option(RefOption::Bounds, "Preference bounds"),
+            Control::Normalize => option(RefOption::Normalize, "Normalize to target"),
+            Control::AutoEq => match AutoEq::of(app.read(cx)) {
+                AutoEq::Ready => MenuItem::new("Auto-EQ")
+                    .icon(Icon::MagicWand)
+                    .on_click(change(app, Session::auto_eq)),
+                AutoEq::Running => MenuItem::new("Auto-EQ… (stop)")
+                    .icon(Icon::X)
+                    .on_click(change(app, stop_auto_eq)),
+                AutoEq::Blocked(reason) => MenuItem::new(format!("Auto-EQ ({reason})"))
+                    .icon(Icon::MagicWand)
+                    .disabled(),
+            },
+        }
+    }
+
+    /// The row for a head with `available` free width.
+    fn row(&self, available: Pixels, window: &mut Window, cx: &mut App) -> AnyElement {
+        let t = cx.theme().clone();
+        let gap = t.space.s6;
+        let row = div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(gap)
+            .w(available)
+            .h(t.size.icon_button);
+        if !self.is_on(RefOption::Enabled, cx) {
+            return row
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_spec(t.role(TextRole::Caption))
+                        .child(OFF_HINT),
+                )
+                .child(self.master(cx))
+                .into_any_element();
+        }
+        let reference = self.app.read(cx).reference();
+        let (measured, stereo) = (
+            reference.measurement_name().is_some(),
+            reference.is_stereo(),
+        );
+        let present: Vec<Control> = Control::ALL
+            .into_iter()
+            .filter(|control| match control {
+                Control::Customize | Control::Manage | Control::AutoEq => true,
+                Control::Raw | Control::Bounds | Control::Normalize => measured,
+                Control::Channel => stereo,
+            })
+            .collect();
+        let mut fixed = Pixels::ZERO;
+        for element in [self.master(cx), self.target(cx), self.measurement(cx)] {
+            fixed += width_of(element, window, cx) + gap;
+        }
+        let mut widths = Vec::with_capacity(present.len());
+        for &control in &present {
+            let face = self.face(control, cx);
+            widths.push((control, width_of(face, window, cx) + gap));
+        }
+        // One gap too many was counted: there is none after the last control.
+        let kept = fit(&widths, fixed - gap, t.size.icon_button + gap, available);
+        let inline = |control: Control| kept.contains(&control).then(|| self.inline(control, cx));
+        let collapsed: Vec<Control> = present
+            .into_iter()
+            .filter(|control| !kept.contains(control))
+            .collect();
+        let overflow = (!collapsed.is_empty()).then(|| {
+            let button = IconButton::new("more", Icon::DotsThree, "More reference controls")
+                .bordered()
+                .round();
+            let menu = collapsed.iter().fold(
+                Menu::new("overflow", button).align(Align::End),
+                |menu, control| menu.item(self.menu_item(*control, cx)),
+            );
+            marked("ref-overflow", menu)
+        });
+        row.child(self.master(cx))
+            .child(self.target(cx))
+            .children(inline(Control::Customize))
+            .children(inline(Control::Manage))
+            .child(self.measurement(cx))
+            .children(inline(Control::Channel))
+            .children(inline(Control::Raw))
+            .children(inline(Control::Bounds))
+            .children(inline(Control::Normalize))
+            .children(inline(Control::AutoEq))
+            .children(overflow)
+            .into_any_element()
     }
 }
 
 impl Render for ReferenceBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let measurement = self.app.read(cx).reference().measurement_name();
+        let this = cx.entity();
+        // The row is built once the free width is known, so it always fits it.
+        let row = canvas(
+            move |bounds, window, cx| {
+                let mut row = this.update(cx, |this, cx| this.row(bounds.size.width, window, cx));
+                row.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+                row
+            },
+            |_, mut row, window, cx| row.paint(window, cx),
+        )
+        .size_full();
         div()
             .debug_selector(|| "equalize-reference".into())
-            .child(Tag::new(format!(
-                "Reference: not built yet · {}",
-                measurement.unwrap_or("no measurement")
-            )))
+            .flex_1()
+            .min_w_0()
+            .h(cx.theme().size.icon_button)
+            .child(row)
+    }
+}
+
+/// Add the measurement as shown to the library and select it.
+fn save_as_target(session: &mut Session) {
+    let saved = session.reference_mut().measurement_to_target();
+    if let Some(name) = session.report(saved) {
+        session.model.say(format!("added target: {name}"));
+    }
+}
+
+/// Ask for a name, then save measurement plus EQ as a target.
+fn open_capture(app: &AppHandle, window: &mut Window, cx: &mut App) {
+    let suggested: SharedString = app.read(cx).reference().capture_name().into();
+    let name = cx.new(|cx| TextInputState::new(window, cx).with_text(suggested));
+    let content = cx.new(|_| CaptureName(name.clone()));
+    let save = {
+        let (app, name) = (app.clone(), name.clone());
+        move |_: &mut Window, cx: &mut App| {
+            let name = name.read(cx).text();
+            app.update(cx, |session| session.capture_result(&name));
+        }
+    };
+    let dialog = Dialog::new("Capture EQ'd result")
+        .message("Save the current EQ'd result (measurement + EQ) as a target.")
+        .content(content)
+        .action(DialogAction::cancel("Cancel"))
+        .action(DialogAction::confirm("Save").on_click(save));
+    dialog::open(dialog, window, cx);
+    name.update(cx, |name, cx| {
+        name.select_all(cx);
+        name.focus(window, cx);
+    });
+}
+
+struct CaptureName(Entity<TextInputState>);
+
+impl Render for CaptureName {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        TextInput::new(&self.0)
+            .placeholder("target name…")
+            .label("Target name")
+            .size(ControlSize::H30)
+            .w_full()
     }
 }
