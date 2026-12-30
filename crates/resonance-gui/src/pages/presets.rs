@@ -995,10 +995,13 @@ impl Presets {
             )
             .child(
                 div()
+                    .id("name")
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_w_0()
+                    // The name is cut off in a narrow row.
+                    .map(|name| kit::with_tooltip(name, Some(label.clone().into()), cx))
                     .child(
                         div()
                             .flex()
@@ -1009,6 +1012,9 @@ impl Presets {
                                     .min_w_0()
                                     .truncate()
                                     .text_spec(t.role(TextRole::RowTitle))
+                                    .when(presence == DevicePresence::Absent, |name| {
+                                        name.text_color(t.text_muted)
+                                    })
                                     .child(label.clone()),
                             )
                             .children(live.then(|| Tag::new("LIVE").tone(TagTone::Boost))),
