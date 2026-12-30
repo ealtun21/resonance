@@ -2,7 +2,7 @@
 //! part a step is about and a card that explains it.
 
 use gpui::{
-    Animation, AnimationExt, Bounds, ClickEvent, Context, Div, Empty, Entity, FocusHandle,
+    Animation, AnimationExt, App, Bounds, ClickEvent, Context, Div, Empty, Entity, FocusHandle,
     IntoElement, KeyDownEvent, Pixels, Render, Role, Size, Window, canvas, div, point, prelude::*,
     size,
 };
@@ -229,6 +229,12 @@ fn spotlight(hole: Bounds<Pixels>, t: &Tokens) -> [Div; 6] {
             .border(t.size.focus_ring)
             .border_color(t.accent),
     ]
+}
+
+/// Whether the window is tall enough for the card next to what it points at. The way in on the
+/// graph goes away at the same height.
+pub(crate) fn has_room(window: &Window, cx: &App) -> bool {
+    window.viewport_size().height >= cx.theme().size.dialog_tall_h
 }
 
 /// Whether the tour still starts by itself the first time the page shows.

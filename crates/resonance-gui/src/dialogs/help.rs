@@ -146,8 +146,13 @@ const REFERENCE: &[(&str, &str)] = &[
     ("L+R, L, R", "which measurement channel is shown"),
 ];
 
-/// Open the help dialog.
-pub(crate) fn open(app: &AppHandle, window: &mut Window, cx: &mut App) {
+/// Open the help dialog. `take_tour` runs once it is closed again.
+pub(crate) fn open(
+    app: &AppHandle,
+    take_tour: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
     if !cx.has_global::<Bound>() {
         cx.set_global(Bound);
         // Deeper than the app's own F1 and ?, so here they close instead of opening again.
@@ -161,6 +166,7 @@ pub(crate) fn open(app: &AppHandle, window: &mut Window, cx: &mut App) {
     let dialog = Dialog::new("Controls & shortcuts")
         .width(cx.theme().size.help_w)
         .content(content)
+        .action(DialogAction::new("Take the tour").on_click(take_tour))
         .action(DialogAction::cancel("Close"));
     dialog::open(dialog, window, cx);
     window.focus(&focus, cx);
@@ -387,7 +393,7 @@ mod tests {
     fn escape_and_the_help_keys_close_it(cx: &mut TestAppContext) {
         let (app, _page, cx) = testing::open(cx, Session::sample(), |_, _, _| Page);
         for key in ["escape", "f1", "?"] {
-            cx.update(|window, cx| open(&app, window, cx));
+            cx.update(|window, cx| open(&app, |_, _| {}, window, cx));
             cx.run_until_parked();
             assert!(shown(cx, "dialog-help"), "not open before {key}");
             cx.simulate_keystrokes(key);

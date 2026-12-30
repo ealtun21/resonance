@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gpui::{
     AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, KeyDownEvent,
     KeyUpEvent, Keystroke, Modifiers, MouseButton, Render, TestAppContext, VisualTestContext,
-    Window, actions, div, point, prelude::*,
+    Window, actions, div, point, prelude::*, px, size,
 };
 
 use super::{Opened, Shell};
@@ -293,6 +293,39 @@ fn f1_and_the_question_mark_open_and_close_the_help(cx: &mut TestAppContext) {
     assert!(shown(cx, "save-field") && !shown(cx, "dialog-help"));
     cx.simulate_keystrokes("f1");
     assert!(shown(cx, "dialog-help"));
+}
+
+#[gpui::test]
+fn the_help_starts_the_tour_or_says_what_is_in_the_way(cx: &mut TestAppContext) {
+    let (app, shell, cx) = shell(cx, Session::sample());
+    let toasts =
+        |cx: &mut VisualTestContext| cx.read(|cx| shell.read(cx).dialogs.read(cx).toasts());
+    let take_tour = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("f1 tab");
+        press(cx, "enter");
+        cx.run_until_parked();
+        assert!(!shown(cx, "dialog-help"));
+    };
+    cx.simulate_resize(size(px(720.0), px(480.0)));
+    click(cx, "rail-presets");
+    take_tour(cx);
+    assert!(shown(cx, "page-presets") && toasts(cx) == 1);
+
+    cx.simulate_resize(size(px(1400.0), px(900.0)));
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open(Opened::Customize, window, cx);
+    });
+    take_tour(cx);
+    assert!(shown(cx, "page-presets") && toasts(cx) == 2);
+    cx.simulate_keystrokes("escape");
+
+    // From another page and in Simple mode.
+    assert_eq!(cx.read(|cx| app.read(cx).mode()), UiMode::Simple);
+    take_tour(cx);
+    assert!(shown(cx, "tour-card") && toasts(cx) == 2);
+    cx.simulate_keystrokes("escape");
+    assert!(!shown(cx, "tour-card"));
+    assert!(page_has_focus(&shell, Page::Equalize, cx));
 }
 
 #[gpui::test]
