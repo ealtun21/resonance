@@ -2,10 +2,10 @@
 //! bar, spinner, empty state, form row and field.
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement, StyleRefinement, Styled, Transformation, Window, div,
-    linear_color_stop, linear_gradient, percentage, prelude::FluentBuilder, svg,
+    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement,
+    StyleRefinement, Styled, TimedTransformation, Transformation, Window, div, linear_color_stop,
+    linear_gradient, prelude::FluentBuilder, svg,
 };
 
 use super::{OnClick, focus_handle, focus_ring};
@@ -662,11 +662,11 @@ impl RenderOnce for Spinner {
             .flex_none()
             .size(self.size.unwrap_or(t.size.icon_md))
             .text_color(t.accent)
-            .with_animation(
-                "spin",
-                Animation::new(t.motion.spinner_turn).repeat(),
-                |ring, turn| ring.with_transformation(Transformation::rotate(percentage(turn))),
-            )
+            // Turned by the window in the finished frame: no redraw of the view.
+            .with_timed_transformation(TimedTransformation::rotation(
+                t.motion.spinner_turn,
+                Transformation::default(),
+            ))
     }
 }
 
