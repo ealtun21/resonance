@@ -232,7 +232,7 @@ impl Render for Customizer {
             .flex_1()
             .min_w_0()
             .on_submit(cx.listener(|this, _, _, cx| this.save(cx)));
-        let save = Button::new("save", "Save as…")
+        let save = Button::new("save", "Save")
             .primary()
             .icon(Icon::FloppyDisk)
             .tooltip("Bake the customized curve into the target library")
