@@ -1,39 +1,287 @@
-//! The strip of band chips under the graph card. Placeholder until the `bands` package lands.
+//! The strip of band chips under the graph card: every band at a glance.
 
-use gpui::{Context, IntoElement, Render, Window, div, prelude::*};
+use gpui::{
+    App, Context, FocusHandle, IntoElement, KeyBinding, Pixels, Render, ScrollEvent, ScrollHandle,
+    Window, actions, canvas, div, point, prelude::*,
+};
+use resonance_ipc::BandState;
 
+use super::band_editor::{focus_frequency, uses_gain};
 use crate::app::AppHandle;
-use crate::kit::Tag;
+use crate::icons::Icon;
+use crate::kit::{Chip, ScrollArea};
+use crate::model::Model;
 use crate::model::event::Changes;
+use crate::model::format;
 use crate::theme::ActiveTheme;
+
+actions!(
+    band_strip,
+    [SelectPrevious, SelectNext, RemoveSelected, EditFrequency]
+);
+
+const CONTEXT: &str = "BandStrip";
+
+/// `PK 285Hz`
+fn chip_label(band: &BandState) -> String {
+    format!(
+        "{} {}",
+        band.band_type.abbrev(),
+        format::freq_compact(band.freq)
+    )
+}
 
 pub(crate) struct BandStrip {
     app: AppHandle,
+    /// One per chip. Only the selected chip is a tab stop; the arrows move between them.
+    chips: Vec<FocusHandle>,
+    scroll: ScrollHandle,
+    /// The selection and band count the strip last scrolled to.
+    revealed: Option<(usize, usize)>,
 }
 
 impl BandStrip {
     pub(crate) fn new(app: AppHandle, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         app.redraw_on(Changes::STATE, cx);
-        Self { app }
+        let context = Some(CONTEXT);
+        cx.bind_keys([
+            KeyBinding::new("left", SelectPrevious, context),
+            KeyBinding::new("up", SelectPrevious, context),
+            KeyBinding::new("right", SelectNext, context),
+            KeyBinding::new("down", SelectNext, context),
+            KeyBinding::new("delete", RemoveSelected, context),
+            KeyBinding::new("enter", EditFrequency, context),
+            KeyBinding::new("f2", EditFrequency, context),
+        ]);
+        Self {
+            app,
+            chips: Vec::new(),
+            scroll: ScrollHandle::new(),
+            revealed: None,
+        }
+    }
+
+    /// Changes the selection from its index, and keeps the keyboard on the selected chip.
+    fn act(
+        &self,
+        change: impl FnOnce(&mut Model, usize),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((index, _)) = self.app.model(cx).selected_band() else {
+            return;
+        };
+        self.app
+            .update(cx, |session| change(&mut session.model, index));
+        let selected = self.app.model(cx).selected_band().map(|(index, _)| index);
+        if let Some(chip) = selected.and_then(|index| self.chips.get(index)).cloned() {
+            window.focus(&chip, cx);
+        }
+    }
+
+    /// The strip only runs sideways, so the plain wheel does too.
+    fn wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let turn = event.delta.pixel_delta(window.line_height());
+        if event.modifiers.shift || turn.y.abs() <= turn.x.abs() {
+            return;
+        }
+        let at = self.scroll.offset();
+        let x = (at.x + turn.y).clamp(-self.scroll.max_offset().x, Pixels::ZERO);
+        self.scroll.set_offset(point(x, at.y));
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn chip(&self, index: usize, band: &BandState, cx: &App) -> Chip {
+        let model = self.app.model(cx);
+        let selected = model
+            .selected_band()
+            .is_some_and(|(selected, _)| selected == index);
+        let audition = model.audition().is_some_and(|heard| heard.band == index);
+        let app = self.app.clone();
+        Chip::new(("band", index), chip_label(band))
+            .index(index + 1)
+            .when(uses_gain(band.band_type), |chip| {
+                chip.value(
+                    format::signed(band.gain_db, 1),
+                    cx.theme().sign_color(band.gain_db),
+                )
+            })
+            .when(audition, |chip| chip.icon(Icon::Ear))
+            .when(selected, Chip::selected)
+            .when_some(self.chips.get(index), Chip::focus)
+            .on_click(move |_, _, cx| app.update(cx, |session| session.model.select_band(index)))
     }
 }
 
 impl Render for BandStrip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let bands = self
-            .app
-            .model(cx)
-            .state()
-            .map_or(0, |state| state.bands.len());
+        let model = self.app.model(cx);
+        let selected = model.selected_band().map(|(index, _)| index);
+        let bands = model.state().map_or_default(|state| state.bands.clone());
+        self.chips.resize_with(bands.len(), || cx.focus_handle());
+        self.chips = std::mem::take(&mut self.chips)
+            .into_iter()
+            .enumerate()
+            .map(|(index, chip)| chip.tab_stop(Some(index) == selected))
+            .collect();
+        let wanted = selected.map(|index| (index, bands.len()));
+        let reveal = std::mem::replace(&mut self.revealed, wanted) != wanted;
+
         let t = cx.theme();
+        let chips = bands.iter().enumerate().map(|(index, band)| {
+            div()
+                .debug_selector(move || format!("band-chip-{index}"))
+                .relative()
+                .flex_none()
+                .when(!band.enabled, |chip| chip.opacity(t.disabled_opacity))
+                .child(self.chip(index, band, cx))
+                .when(reveal && Some(index) == selected, |chip| {
+                    chip.child(
+                        canvas(
+                            |bounds, window, _| window.request_autoscroll(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                })
+        });
+        // The scroll area clips: it reaches into the page margin so that focus rings and
+        // the scrollbar have room, and the chips still line up with the card.
+        let (room, below) = (t.space.s5, t.space.s10);
         div()
             .debug_selector(|| "equalize-band-strip".into())
-            .flex()
-            .items_center()
-            .h(t.height.head)
-            .px(t.space.s2)
-            .child(Tag::new(format!(
-                "Band chips: not built yet · {bands} bands"
-            )))
+            .key_context(CONTEXT)
+            .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
+                this.act(
+                    |model, index| model.select_band(index.saturating_sub(1)),
+                    window,
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
+                this.act(|model, index| model.select_band(index + 1), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RemoveSelected, window, cx| {
+                this.act(Model::remove_band, window, cx);
+            }))
+            .on_action(|_: &EditFrequency, window, cx| focus_frequency(window, cx))
+            .on_scroll(cx.listener(Self::wheel))
+            .h(t.height.input)
+            .child(
+                ScrollArea::new("band-chips")
+                    .horizontal()
+                    .track(&self.scroll)
+                    .m(-room)
+                    .child(
+                        div()
+                            .flex()
+                            .gap(t.space.s8)
+                            .p(room)
+                            .pb(below)
+                            .children(chips),
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+    use resonance_ipc::BandType;
+
+    use super::super::band_editor::BandEditor;
+    use super::*;
+    use crate::model::demo;
+    use crate::model::session::Session;
+    use crate::testing::{self, bounds, click, press};
+
+    fn selected(app: &AppHandle, cx: &mut VisualTestContext) -> Option<usize> {
+        cx.read(|cx| app.model(cx).selected_band().map(|(index, _)| index))
+    }
+
+    fn count(app: &AppHandle, cx: &mut VisualTestContext) -> usize {
+        cx.read(|cx| app.model(cx).state().map_or(0, |state| state.bands.len()))
+    }
+
+    #[test]
+    fn chips_name_type_and_frequency() {
+        let mut band = demo::state().bands.remove(1);
+        band.freq = 285.0;
+        assert_eq!(chip_label(&band), "PK 285Hz");
+        band.freq = 14_216.0;
+        band.band_type = BandType::HighShelf;
+        assert_eq!(chip_label(&band), "HS 14.2kHz");
+    }
+
+    #[gpui::test]
+    fn a_click_selects_and_the_keys_move_and_remove(cx: &mut TestAppContext) {
+        let (app, _strip, cx) = testing::open(cx, Session::sample(), BandStrip::new);
+        let bands = count(&app, cx);
+        click(cx, "band-chip-2");
+        cx.run_until_parked();
+        assert_eq!(selected(&app, cx), Some(2));
+
+        for (key, now) in [("right", 3), ("left", 2), ("up", 1), ("down", 2)] {
+            press(cx, key);
+            cx.run_until_parked();
+            assert_eq!(selected(&app, cx), Some(now), "{key}");
+        }
+        press(cx, "delete");
+        cx.run_until_parked();
+        assert_eq!((count(&app, cx), selected(&app, cx)), (bands - 1, Some(2)));
+
+        // Delete at the end selects the new last band, down to none.
+        for left in (0..bands - 1).rev() {
+            press(cx, "delete");
+            cx.run_until_parked();
+            assert_eq!(count(&app, cx), left);
+        }
+        assert_eq!(selected(&app, cx), None);
+    }
+
+    #[gpui::test]
+    fn the_strip_scrolls_to_a_band_selected_elsewhere(cx: &mut TestAppContext) {
+        let (app, _strip, cx) = testing::open(cx, Session::sample(), BandStrip::new);
+        cx.update(|_, cx| {
+            app.update(cx, |session| {
+                for _ in 0..20 {
+                    session.model.add_default_band();
+                }
+            });
+        });
+        cx.run_until_parked();
+        let width = cx.update(|window, _| window.viewport_size().width);
+        assert!(bounds(cx, "band-chip-25").right() <= width);
+        cx.update(|_, cx| app.update(cx, |session| session.model.select_band(0)));
+        cx.run_until_parked();
+        assert!(bounds(cx, "band-chip-0").left() >= Pixels::ZERO);
+    }
+
+    #[gpui::test]
+    fn enter_moves_to_the_frequency_field(cx: &mut TestAppContext) {
+        struct Both(gpui::Entity<BandEditor>, gpui::Entity<BandStrip>);
+        impl Render for Both {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().child(self.0.clone()).child(self.1.clone())
+            }
+        }
+        let (app, _both, cx) = testing::open(cx, Session::sample(), |app, window, cx| {
+            Both(
+                cx.new(|cx| BandEditor::new(app.clone(), window, cx)),
+                cx.new(|cx| BandStrip::new(app, window, cx)),
+            )
+        });
+        click(cx, "band-chip-1");
+        press(cx, "enter");
+        cx.run_until_parked();
+        // Enter again starts typing.
+        press(cx, "enter");
+        cx.simulate_input("440");
+        press(cx, "enter");
+        cx.run_until_parked();
+        let freq = cx.read(|cx| app.model(cx).state().expect("connected").bands[1].freq);
+        assert!((freq - 440.0).abs() < 1e-9, "{freq}");
     }
 }
