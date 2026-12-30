@@ -519,9 +519,11 @@ fn overlay_compares_shapes_and_morphs() {
         assert!(absolute.peak_db() >= absolute.bounds[0].high_db.abs());
 
         m.toggle(RefOption::Normalize);
+        assert!(m.is_morphing());
         assert!(m.advance_morph(Duration::from_millis(175)));
         near(m.morph(), 0.5, 1e-9);
         assert!(!m.advance_morph(Duration::from_secs(1)));
+        assert!(!m.is_morphing());
         let normal = m.overlay(&input, ViewRange::FULL, 241).unwrap();
         assert!(normal.target.unwrap().iter().all(|p| p.1.abs() < 1e-9));
         near(normal.target_opacity, 0.0, 1e-9);
