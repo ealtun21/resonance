@@ -4,6 +4,7 @@
 
 use super::browser::Purpose;
 use super::event::{AppEvent, Changes};
+use super::format;
 use super::library::{Action, ProfileEvent};
 use super::pending::Pending;
 use super::prefs::{Page, UiMode, ZoomStep};
@@ -17,9 +18,10 @@ use super::tone::{
 use super::undo::{Dial, Edit, Label, Snapshot};
 use super::{Connection, Hold, Model};
 use async_channel::Sender as EventSender;
-use resonance_ipc::{Command, DaemonState};
+use resonance_ipc::{BandState, Command, DaemonState};
 use resonance_reference::reference::MeasurementBundle;
 use serde::de::DeserializeOwned;
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -542,12 +544,50 @@ impl Session {
         let Some(state) = self.model.state() else {
             return;
         };
-        let Some(command) = tone::set_slot(state, slot, db, phase) else {
+        // Within a gesture the preamp follows the slider back up, but not beyond its start.
+        let start = self
+            .model
+            .history
+            .gesture_start()
+            .map_or(state.preamp_db, |before| before.preamp_db);
+        if let Some(command) = tone::set_slot(state, slot, db, phase) {
+            self.send_tone(slot, command, start);
+        }
+        if phase == EditPhase::Commit
+            && let Some(note) = self.lowered_from(start)
+        {
+            self.model.say(note);
+        }
+    }
+
+    /// Send a slider edit with the preamp that keeps it from clipping: `preamp_db` or less.
+    fn send_tone(&mut self, slot: ToneSlot, command: Command, preamp_db: f64) {
+        let Some(state) = self.model.state() else {
             return;
         };
+        let current = state.preamp_db;
+        let fitting = |bands: &[BandState]| {
+            tone::clear_of_clipping(preamp_db, bands, state.sample_rate, state.channels)
+        };
+        let edit = Edit::Dial(Dial::Tone(slot));
         // Shown at once, so the next edit of a drag starts from this one.
-        let bands = match &command {
-            Command::ApplyState { bands, .. } => Some(bands.clone()),
+        match command {
+            Command::ApplyState {
+                enabled,
+                bands,
+                effects,
+                ..
+            } => {
+                let preamp_db = fitting(&bands);
+                let expected = [Pending::Preamp(preamp_db), Pending::Bands(bands.clone())];
+                let command = Command::ApplyState {
+                    preamp_db,
+                    enabled,
+                    bands,
+                    effects,
+                };
+                self.model.edit_with(edit, command, expected);
+            }
             Command::SetBand {
                 index,
                 freq,
@@ -555,25 +595,45 @@ impl Session {
                 q,
             } => {
                 let mut bands = state.bands.clone();
-                if let Some(band) = bands.get_mut(*index) {
-                    (band.freq, band.gain_db, band.q) = (*freq, *gain_db, *q);
+                if let Some(band) = bands.get_mut(index) {
+                    (band.freq, band.gain_db, band.q) = (freq, gain_db, q);
                 }
-                Some(bands)
+                let db = fitting(&bands);
+                let preamp = (Command::SetPreamp { db }, Pending::Preamp(db));
+                let band = (command, Pending::Bands(bands));
+                // The quieter order; only the first one is recorded, so both are one step.
+                let (first, second) = match db.total_cmp(&current) {
+                    Ordering::Less => (preamp, Some(band)),
+                    Ordering::Equal => (band, None),
+                    Ordering::Greater => (band, Some(preamp)),
+                };
+                self.model.edit_with(edit, first.0, [first.1]);
+                if let Some((command, expected)) = second {
+                    self.model.send_with(command, [expected]);
+                }
             }
-            _ => None,
-        };
-        self.model.edit_with(
-            Edit::Dial(Dial::Tone(slot)),
-            command,
-            bands.map(Pending::Bands),
-        );
+            other => self.model.edit(edit, other),
+        }
+    }
+
+    /// What to say when the preamp is lower now than `before_db`.
+    fn lowered_from(&self, before_db: f64) -> Option<String> {
+        let db = self.model.state()?.preamp_db;
+        (db < before_db)
+            .then(|| format!("Preamp lowered to {} to avoid clipping", format::gain(db)))
     }
 
     /// Set all eight sliders to a starting point, as one undo step.
     pub(crate) fn use_starting_point(&mut self, point: StartingPoint) {
-        if let Some(command) = self.model.state().map(|state| point.command(state)) {
-            // The status line already reports a refusal.
-            let _shown = self.replace_chain(point.label().into(), command);
+        let Some(state) = self.model.state() else {
+            return;
+        };
+        let (before_db, command) = (state.preamp_db, point.command(state));
+        // The status line already reports a refusal.
+        if self.replace_chain(point.label().into(), command) == Action::Started
+            && let Some(note) = self.lowered_from(before_db)
+        {
+            self.model.say(note);
         }
     }
 
@@ -610,6 +670,7 @@ impl Session {
         let Some(test) = audible.as_ref().map(ListeningTest::start) else {
             return;
         };
+        let quieter = test.shared_preamp() < before.preamp_db;
         self.test = Some(TestRun {
             test,
             before,
@@ -617,6 +678,10 @@ impl Session {
         });
         self.model.hold = Hold::Test;
         self.play_variant(Variant::A);
+        if quieter {
+            self.model
+                .say("Preamp lowered during the test to avoid clipping");
+        }
     }
 
     /// Make a variant of the current round audible. Not an undo step.
@@ -671,10 +736,14 @@ impl Session {
             Ok(result) if result != run.before => {
                 // Not `restore`: that would undo to the last variant played.
                 self.model.history.announce(Some("listening test".into()));
+                let before_db = run.before.preamp_db;
                 self.model.history.record_alone(run.before);
                 self.model.apply_snapshot(result);
-                self.model
-                    .say("Your listening test result is now part of your sound");
+                let kept = "Your listening test result is now part of your sound";
+                self.model.say(match self.lowered_from(before_db) {
+                    Some(note) => format!("{kept}. {note}"),
+                    None => kept.to_owned(),
+                });
             }
             Ok(_) | Err(_) => self.model.play(run.before),
         }

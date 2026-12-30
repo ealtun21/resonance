@@ -1,7 +1,7 @@
 //! Simple mode: eight named tone sliders, each backed by one EQ band, and the A/B listening test
 //! that sets them.
 
-use crate::curve::Response;
+use crate::curve::{Response, ViewRange};
 use resonance_ipc::{
     BandScope, BandState, BandType, ChannelMask, Command, DaemonState, EffectsState,
 };
@@ -14,6 +14,9 @@ pub(crate) const TONE_LIMIT_DB: f64 = 8.0;
 const FREQ_TOLERANCE_HZ: f64 = 0.5;
 const Q_TOLERANCE: f64 = 0.005;
 const SAME_DB: f64 = 1e-9;
+/// A peak this far above full scale is a rounding error and no reason to turn the preamp down.
+const PEAK_TOLERANCE_DB: f64 = 0.01;
+const PEAK_POINTS: usize = 256;
 
 // ── Slots and values ───────────────────────────────────────────────────────
 
@@ -192,6 +195,46 @@ fn write_slot(mut bands: Vec<BandState>, slot: ToneSlot, value: f64) -> Vec<Band
         .collect()
 }
 
+// ── Headroom ───────────────────────────────────────────────────────────────
+
+/// `preamp_db`, or as much less (in 0.1 dB steps) as keeps the loudest point of `bands` at full
+/// scale. Never more than `preamp_db`.
+// shortcut: the static curve only, without band dynamics and the effects after the equalizer;
+// count those in when they are heard to clip.
+pub(crate) fn clear_of_clipping(
+    preamp_db: f64,
+    bands: &[BandState],
+    sample_rate: f64,
+    channels: usize,
+) -> f64 {
+    let everywhere = bands.iter().all(|band| band.channels == ChannelMask::ALL);
+    let channels = if everywhere { 1 } else { channels.max(1) };
+    // A cut in the middle does not make room for what is only at the sides.
+    let scopes: &[BandScope] = if bands.iter().all(|band| band.scope == BandScope::Stereo) {
+        &[BandScope::Stereo]
+    } else {
+        &[BandScope::Mid, BandScope::Side]
+    };
+    let peak = (0..channels)
+        .flat_map(|channel| scopes.iter().map(move |&scope| (channel, scope)))
+        .flat_map(|(channel, scope)| {
+            let heard: Vec<_> = bands
+                .iter()
+                .filter(|band| band.scope == BandScope::Stereo || band.scope == scope)
+                .cloned()
+                .collect();
+            Response::of_channel(&heard, channel, sample_rate).trace(ViewRange::FULL, PEAK_POINTS)
+        })
+        .map(|(_, db)| db)
+        .fold(f64::NEG_INFINITY, f64::max);
+    if preamp_db + peak <= PEAK_TOLERANCE_DB {
+        preamp_db
+    } else {
+        // `+ 0.0` turns a negative zero into a plain one.
+        -((peak - PEAK_TOLERANCE_DB) * 10.0).ceil() / 10.0 + 0.0
+    }
+}
+
 // ── Slider edits ───────────────────────────────────────────────────────────
 
 /// Which of the slider's two buttons was pressed.
@@ -317,7 +360,18 @@ impl StartingPoint {
 
     /// Set all eight sliders at once: one command, one undo step.
     pub(crate) fn command(self, state: &DaemonState) -> Command {
-        apply(state, self.values().write(&state.bands))
+        let bands = self.values().write(&state.bands);
+        Command::ApplyState {
+            preamp_db: clear_of_clipping(
+                state.preamp_db,
+                &bands,
+                state.sample_rate,
+                state.channels,
+            ),
+            enabled: state.enabled,
+            bands,
+            effects: state.effects.clone(),
+        }
     }
 }
 
@@ -417,9 +471,9 @@ impl ChainSnapshot {
         }
     }
 
-    fn command(&self, bands: Vec<BandState>, attenuation_db: f64) -> Command {
+    fn command(&self, bands: Vec<BandState>, preamp_db: f64) -> Command {
         Command::ApplyState {
-            preamp_db: self.preamp_db - attenuation_db,
+            preamp_db,
             enabled: self.enabled,
             bands,
             effects: self.effects.clone(),
@@ -435,6 +489,7 @@ impl ChainSnapshot {
 pub(crate) struct ListeningTest {
     before: ChainSnapshot,
     sample_rate: f64,
+    channels: usize,
     start: ToneValues,
     values: ToneValues,
     round: usize,
@@ -445,6 +500,8 @@ pub(crate) struct ListeningTest {
 
 impl ListeningTest {
     pub(crate) const ROUNDS: usize = 2 * Dimension::ROUNDS.len();
+    const FIRST_STEP_DB: f64 = 3.0;
+    const SECOND_STEP_DB: f64 = 1.5;
 
     pub(crate) fn start(state: &DaemonState) -> Self {
         let seed = std::hash::RandomState::new().build_hasher().finish();
@@ -455,6 +512,7 @@ impl ListeningTest {
         Self::begin(
             ChainSnapshot::of(state),
             state.sample_rate,
+            state.channels,
             SplitMix64(seed),
         )
     }
@@ -462,7 +520,7 @@ impl ListeningTest {
     /// Start over from the state before this test.
     #[must_use]
     pub(crate) fn redo(self) -> Self {
-        Self::begin(self.before, self.sample_rate, self.rng)
+        Self::begin(self.before, self.sample_rate, self.channels, self.rng)
     }
 
     /// Carry the answers over to a chain that was edited meanwhile: the sliders they moved keep
@@ -470,6 +528,7 @@ impl ListeningTest {
     pub(crate) fn rebase(&mut self, state: &DaemonState) {
         self.before = ChainSnapshot::of(state);
         self.sample_rate = state.sample_rate;
+        self.channels = state.channels;
         let now = ToneValues::read(&state.bands);
         for slot in ToneSlot::ALL {
             if (self.values.get(slot) - self.start.get(slot)).abs() < SAME_DB {
@@ -479,11 +538,17 @@ impl ListeningTest {
         }
     }
 
-    fn begin(before: ChainSnapshot, sample_rate: f64, mut rng: SplitMix64) -> Self {
+    fn begin(
+        before: ChainSnapshot,
+        sample_rate: f64,
+        channels: usize,
+        mut rng: SplitMix64,
+    ) -> Self {
         let start = ToneValues::read(&before.bands);
         Self {
             before,
             sample_rate,
+            channels,
             start,
             values: start,
             round: 0,
@@ -511,7 +576,14 @@ impl ListeningTest {
             .cycle()
             .nth(self.round)
             .filter(|_| self.round < Self::ROUNDS)?;
-        Some((dimension, if first_pass { 3.0 } else { 1.5 }))
+        Some((
+            dimension,
+            if first_pass {
+                Self::FIRST_STEP_DB
+            } else {
+                Self::SECOND_STEP_DB
+            },
+        ))
     }
 
     fn variant_values(&self, variant: Variant) -> ToneValues {
@@ -529,18 +601,47 @@ impl ListeningTest {
     /// The whole chain with this variant's tone. Once finished, both variants are the result.
     ///
     /// For the UI to say: "A and B play equally loud, so you compare the tone and not the volume."
-    /// The louder variant is turned down to the quieter one with the preamp, in 0.1 dB steps; the
-    /// preamp never goes above its value at the start, so the test cannot add clipping.
+    /// Both variants of every round start from [`Self::shared_preamp`]; the louder one is turned
+    /// down from there to the quieter one, in 0.1 dB steps.
     pub(crate) fn variant_state(&self, variant: Variant) -> Command {
         let other = match variant {
             Variant::A => Variant::B,
             Variant::B => Variant::A,
         };
         let bands = self.bands_with(&self.variant_values(variant));
+        if self.progress() == TestProgress::Finished {
+            return self.keep(bands);
+        }
         let other = self.bands_with(&self.variant_values(other));
         let excess = self.loudness(&bands) - self.loudness(&other);
+        let attenuation = (excess.max(0.0) * 10.0).round() / 10.0;
         self.before
-            .command(bands, (excess.max(0.0) * 10.0).round() / 10.0)
+            .command(bands, self.shared_preamp() - attenuation)
+    }
+
+    /// One preamp for the whole test, low enough for the loudest tone its answers can lead to.
+    pub(crate) fn shared_preamp(&self) -> f64 {
+        let mut loudest = self.start;
+        for &slot in Dimension::ROUNDS.iter().flat_map(|d| d.slots()) {
+            let start = self.start.get(slot);
+            let raised = start.max(-TONE_LIMIT_DB) + Self::FIRST_STEP_DB + Self::SECOND_STEP_DB;
+            loudest.set(slot, raised.min(TONE_LIMIT_DB).max(start));
+        }
+        self.fitting_preamp(&self.bands_with(&loudest))
+    }
+
+    fn fitting_preamp(&self, bands: &[BandState]) -> f64 {
+        clear_of_clipping(
+            self.before.preamp_db,
+            bands,
+            self.sample_rate,
+            self.channels,
+        )
+    }
+
+    fn keep(&self, bands: Vec<BandState>) -> Command {
+        let preamp_db = self.fitting_preamp(&bands);
+        self.before.command(bands, preamp_db)
     }
 
     fn loudness(&self, bands: &[BandState]) -> f64 {
@@ -603,9 +704,9 @@ impl ListeningTest {
         TestSummary { lead, changes }
     }
 
-    /// Keep the result, with the preamp from before the test.
+    /// Keep the result, with the preamp from before the test unless that would clip.
     pub(crate) fn apply(&self) -> Command {
-        self.before.command(self.bands_with(&self.result()), 0.0)
+        self.keep(self.bands_with(&self.result()))
     }
 
     fn bands_with(&self, values: &ToneValues) -> Vec<BandState> {
@@ -1015,7 +1116,7 @@ mod tests {
         let mut s = before.clone();
         run(&mut s, test.apply());
         assert_values(values(&s), expected);
-        assert!((s.preamp_db - before.preamp_db).abs() < 1e-12);
+        assert!(s.preamp_db < before.preamp_db && fits(&s));
         assert_eq!(s.effects, before.effects);
 
         let again = test.redo();
@@ -1027,6 +1128,8 @@ mod tests {
     fn variants_play_equally_loud_without_raising_the_preamp() {
         let before = state(vec![own_band(200.0, 6.0), ToneSlot::Bass.band(1.0)]);
         let mut test = ListeningTest::with_seed(&before, 5);
+        let shared = test.shared_preamp();
+        assert!(shared < before.preamp_db);
         for round in 0..ListeningTest::ROUNDS {
             let [(preamp_a, level_a), (preamp_b, level_b)] = [Variant::A, Variant::B].map(|v| {
                 let mut s = before.clone();
@@ -1038,15 +1141,95 @@ mod tests {
                 assert!((level_a - level_b).abs() > 1.0, "bass is clearly louder");
             }
             assert!((preamp_b - preamp_a - (level_a - level_b)).abs() <= 0.1);
-            // The quieter one plays at the starting preamp, the louder one below it.
-            assert!((preamp_a.max(preamp_b) - before.preamp_db).abs() < 1e-12);
+            // The quieter one plays at the preamp all rounds share, the louder one below it.
+            assert!((preamp_a.max(preamp_b) - shared).abs() < 1e-12);
             test.choose(Choice::PreferA);
         }
+        let kept = clear_of_clipping(
+            before.preamp_db,
+            &test.bands_with(&test.result()),
+            before.sample_rate,
+            before.channels,
+        );
         for cmd in [test.variant_state(Variant::A), test.apply()] {
             let mut s = before.clone();
             s.preamp_db = -20.0;
             run(&mut s, cmd);
-            assert!((s.preamp_db - before.preamp_db).abs() < 1e-12);
+            assert!((s.preamp_db - kept).abs() < 1e-12);
+        }
+    }
+
+    /// Whether the loudest point stays at or below full scale, measured on a finer grid than
+    /// the rule uses.
+    fn fits(s: &DaemonState) -> bool {
+        (0..s.channels).all(|channel| {
+            Response::of_channel(&s.bands, channel, s.sample_rate)
+                .trace(ViewRange::FULL, 3000)
+                .into_iter()
+                .all(|(_, db)| db + s.preamp_db <= 0.02)
+        })
+    }
+
+    #[test]
+    fn the_preamp_goes_down_to_the_peak_and_never_up() {
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} is not {b}");
+        let voice = [ToneSlot::Voice.band(3.0)];
+        near(clear_of_clipping(0.0, &voice, 48_000.0, 2), -3.0);
+        near(clear_of_clipping(-3.0, &voice, 48_000.0, 2), -3.0);
+        near(clear_of_clipping(-9.0, &voice, 48_000.0, 2), -9.0);
+        let cut = [ToneSlot::Voice.band(-3.0)];
+        near(clear_of_clipping(0.0, &cut, 48_000.0, 2), 0.0);
+        near(clear_of_clipping(4.0, &[], 48_000.0, 2), 0.0);
+        // Bands on different channels do not add up, wherever the louder one is.
+        let on = |channel, gain_db| BandState {
+            channels: ChannelMask::single(channel),
+            ..own_band(1000.0, gain_db)
+        };
+        let apart = [on(0, 3.0), on(1, 5.0)];
+        near(clear_of_clipping(0.0, &apart, 48_000.0, 2), -5.0);
+        // Neither do bands on the middle and the sides.
+        let mid_cut = BandState {
+            scope: BandScope::Mid,
+            ..own_band(1000.0, -3.0)
+        };
+        let scoped = [own_band(1000.0, 4.0), mid_cut];
+        near(clear_of_clipping(0.0, &scoped, 48_000.0, 2), -4.0);
+    }
+
+    #[test]
+    fn starting_points_do_not_clip() {
+        for point in StartingPoint::ALL {
+            let mut s = state(vec![own_band(100.0, 4.0)]);
+            s.preamp_db = 0.0;
+            let cmd = point.command(&s);
+            run(&mut s, cmd);
+            assert!(fits(&s) && s.preamp_db <= -3.9, "{point:?}");
+        }
+    }
+
+    #[test]
+    fn no_answers_make_the_test_clip() {
+        for seed in 0..12 {
+            let mut before = state(vec![own_band(4700.0, 6.0), ToneSlot::Bass.band(6.0)]);
+            before.preamp_db = -6.0;
+            let mut test = ListeningTest::with_seed(&before, seed);
+            let shared = test.shared_preamp();
+            for round in 0..=ListeningTest::ROUNDS {
+                for variant in [Variant::A, Variant::B] {
+                    let mut s = before.clone();
+                    run(&mut s, test.variant_state(variant));
+                    assert!(fits(&s), "seed {seed}, round {round}");
+                }
+                assert!((test.shared_preamp() - shared).abs() < 1e-12);
+                // Always the raised one: the loudest way through the test.
+                test.choose(match test.raised {
+                    Variant::A => Choice::PreferA,
+                    Variant::B => Choice::PreferB,
+                });
+            }
+            let mut s = before.clone();
+            run(&mut s, test.apply());
+            assert!(fits(&s) && s.preamp_db < before.preamp_db);
         }
     }
 
