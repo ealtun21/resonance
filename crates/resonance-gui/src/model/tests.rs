@@ -785,6 +785,8 @@ fn an_import_loads_under_the_name_the_daemon_chose() {
 #[test]
 fn an_import_never_takes_the_name_of_a_saved_profile() {
     let mut rig = Rig::new();
+    rig.model.profiles.push("Rumble copy".into());
+    rig.model.profiles.push("Rumble".into());
     let mut import = |path: &str| {
         assert_eq!(rig.model.import_preset(path.into()), Action::Started);
         match rig.requests().pop() {
@@ -800,6 +802,7 @@ fn an_import_never_takes_the_name_of_a_saved_profile() {
         import("/x/Late Night.fac").as_deref(),
         Some("Late Night copy")
     );
+    assert_eq!(import("/x/Rumble.fac").as_deref(), Some("Rumble copy 2"));
 }
 
 #[test]
