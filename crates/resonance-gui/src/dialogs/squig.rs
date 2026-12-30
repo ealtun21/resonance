@@ -8,7 +8,7 @@ use gpui::{
     KeyDownEvent, Pixels, Render, Role, ScrollStrategy, SharedString, UniformListScrollHandle,
     Window, div, prelude::*,
 };
-use resonance_reference::download::{ModelEntry, TargetEntry};
+use resonance_reference::download::{ModelEntry, SourceMeta, TargetEntry};
 
 use crate::app::AppHandle;
 use crate::icons::{Icon, icon};
@@ -332,6 +332,13 @@ pub(super) fn no_results(
         .into_any_element()
 }
 
+/// The enabled sources first, each half by name: they are the ones in sight.
+fn ordered(sources: &[SourceMeta]) -> Vec<&SourceMeta> {
+    let mut sources: Vec<_> = sources.iter().collect();
+    sources.sort_by_cached_key(|source| (!source.enabled, source.name.to_lowercase()));
+    sources
+}
+
 /// The squig.link sites to search, each switched on or off.
 pub(super) fn sources_footer(app: &AppHandle, cx: &App) -> impl IntoElement + use<> {
     let t = cx.theme();
@@ -350,7 +357,7 @@ pub(super) fn sources_footer(app: &AppHandle, cx: &App) -> impl IntoElement + us
                 report(&app, cx, |reference| reference.select_sources(selection));
             })
     };
-    let chips = sources.iter().map(|source| {
+    let chips = ordered(sources).into_iter().map(|source| {
         let (app, id) = (app.clone(), source.id.clone());
         let label = if source.enabled && !source.loaded {
             format!("{}…", source.name)
@@ -649,7 +656,7 @@ pub(super) mod tests {
         Catalog, DlCmd, DlEvent, Fetched, ModelEntry, SourceMeta, TargetEntry,
     };
 
-    use super::{counted, open};
+    use super::{counted, open, ordered};
     use crate::app::AppHandle;
     use crate::model::event::AppEvent;
     use crate::model::reference::RefEvent;
@@ -723,6 +730,27 @@ pub(super) mod tests {
     fn counts_agree_with_their_noun() {
         assert_eq!(counted(1, "target curve"), "1 target curve");
         assert_eq!(counted(0, "measurement"), "0 measurements");
+    }
+
+    #[test]
+    fn enabled_sources_come_first_and_the_rest_by_name() {
+        let source = |name: &str, enabled| SourceMeta {
+            id: name.to_owned(),
+            name: name.to_owned(),
+            enabled,
+            loaded: enabled,
+        };
+        let sources = [
+            source("zed", false),
+            source("Bee", true),
+            source("Arc", false),
+            source("aden", true),
+        ];
+        let names: Vec<_> = ordered(&sources)
+            .iter()
+            .map(|source| source.name.as_str())
+            .collect();
+        assert_eq!(names, ["aden", "Bee", "Arc", "zed"]);
     }
 
     #[gpui::test]
