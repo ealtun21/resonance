@@ -1272,7 +1272,7 @@ impl Plot {
                 move |bounds, window, cx| {
                     let area = plot_area(bounds, cx.theme());
                     plot.update(cx, |this, _| {
-                        (this.area, this.origin) = (area, bounds.origin)
+                        (this.area, this.origin) = (area, bounds.origin);
                     });
                     window.insert_hitbox(bounds, HitboxBehavior::Normal)
                 }
