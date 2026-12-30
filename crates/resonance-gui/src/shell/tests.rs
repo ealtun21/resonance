@@ -494,3 +494,26 @@ impl Render for Vanishing {
         })
     }
 }
+
+#[gpui::test]
+fn undo_is_not_for_a_text_field(cx: &mut TestAppContext) {
+    let (app, _shell, cx) = shell(cx, Session::sample());
+    let on = |cx: &mut VisualTestContext| {
+        cx.read(|cx| app.model(cx).state().is_some_and(|state| state.enabled))
+    };
+    let was = on(cx);
+    click(cx, "power");
+    click(cx, "rail-presets");
+    click(cx, "save-current");
+    assert!(shown(cx, "save-field"));
+    cx.simulate_keystrokes(with_modifier!("z"));
+    assert_eq!(on(cx), !was, "undo ran while typing");
+
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes(with_modifier!("z"));
+    assert_eq!(on(cx), was);
+    click(cx, "save-current");
+    cx.simulate_keystrokes(with_modifier!("y"));
+    cx.simulate_keystrokes(with_modifier!("shift-z"));
+    assert_eq!(on(cx), was, "redo ran while typing");
+}
