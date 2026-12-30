@@ -1,3 +1,5 @@
+mod curve;
+
 use gpui::{App, Context, Window, WindowOptions, div, prelude::*, rgb};
 
 struct Hello;
