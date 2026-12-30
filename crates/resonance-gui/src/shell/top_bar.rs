@@ -238,12 +238,14 @@ impl Shell {
         let id = ElementId::from("power");
         let focus = kit::focus_handle(&id, window, cx);
         let t = cx.theme();
-        let state = self.app.model(cx).state();
-        let on = state.is_some_and(|state| state.enabled);
-        let (label, color, hint) = if on {
-            ("ON", t.boost, "Sound processing is on")
-        } else {
-            ("OFF", t.cut, "Sound processing is off")
+        let model = self.app.model(cx);
+        let live = model.connection().is_connected();
+        let on = live && model.state().is_some_and(|state| state.enabled);
+        let (label, color, hint) = match (live, on) {
+            (true, true) => ("ON", t.boost, "Sound processing is on"),
+            (true, false) => ("OFF", t.cut, "Sound processing is off"),
+            // Without the daemon nothing is processed, and nobody switched it off.
+            (false, _) => ("OFF", t.neutral.s500, NOT_CONNECTED),
         };
         let dot = div()
             .flex_none()
@@ -278,8 +280,9 @@ impl Shell {
                     .keeps(Squeeze::PowerWord)
                     .then(|| div().min_w(t.size.icon_button).child(label)),
             );
-        if state.is_none() {
-            return button.opacity(t.disabled_opacity);
+        if !live {
+            let button = button.opacity(t.disabled_opacity);
+            return kit::with_tooltip(button, Some(hint.into()), cx);
         }
         let button = button
             .track_focus(&focus)
@@ -296,6 +299,7 @@ impl Shell {
     fn preamp(&self, squeeze: Squeeze, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
         let state = self.app.model(cx).state();
+        let live = self.app.model(cx).connection().is_connected();
         let db = state.map_or(0.0, |state| state.preamp_db);
         let range = ValueRange::new(*PREAMP_DB.start(), *PREAMP_DB.end(), PREAMP_STEP_DB)
             // The smallest step is the smallest one shown.
@@ -322,7 +326,7 @@ impl Shell {
                 .fill(Fill::FromZero)
                 .default_value(0.0)
                 .label("Preamp")
-                .when(state.is_none(), Slider::disabled)
+                .when(!live, Slider::disabled)
                 .on_begin(begin())
                 .on_change(change())
                 .on_end(end())
@@ -331,7 +335,7 @@ impl Shell {
         let field = NumberField::new("preamp-value", db, range)
             .format(format::gain)
             .label("Preamp")
-            .when(state.is_none(), NumberField::disabled)
+            .when(!live, NumberField::disabled)
             .on_begin(begin())
             .on_change(change())
             .on_end(end());
@@ -356,6 +360,7 @@ impl Shell {
     fn device(&self, squeeze: Squeeze, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         const AUTOMATIC: &str = "Automatic (follow system)";
         let t = cx.theme();
+        let live = self.app.model(cx).connection().is_connected();
         let state = self.app.model(cx).state();
         let sinks = state.map_or(&[][..], |state| &state.available_sinks);
         let pinned = state.and_then(|state| state.preferred_output.as_ref());
@@ -379,7 +384,13 @@ impl Shell {
             } else {
                 Icon::SpeakerHigh
             })
-            .placeholder(unplugged.unwrap_or_else(|| "No output device".to_owned()))
+            .placeholder(unplugged.unwrap_or_else(|| {
+                if live {
+                    "No output device".to_owned()
+                } else {
+                    "Not connected".to_owned()
+                }
+            }))
             .when(following.is_some(), |select| select.prefix("Auto · "))
             .when(!named, Select::icon_only)
             .item(following.unwrap_or_else(|| SelectItem::new(AUTOMATIC)))
@@ -388,7 +399,7 @@ impl Shell {
                     .iter()
                     .filter_map(|node| state.map(|state| state.sink_label(node))),
             )
-            .when(state.is_none(), Select::disabled)
+            .when(!live, Select::disabled)
             .on_change(cx.listener(move |this, index: &usize, window, cx| {
                 this.app.update(cx, |session| match index.checked_sub(1) {
                     None => session.model.follow_default_output(),
@@ -526,6 +537,9 @@ impl Shell {
                 t.neutral.s200
             } else {
                 t.text_muted
+            })
+            .when(!model.connection().is_connected(), |trigger| {
+                trigger.opacity(t.disabled_opacity)
             })
             .role(Role::Button)
             .aria_label(SharedString::from(hint.clone()))

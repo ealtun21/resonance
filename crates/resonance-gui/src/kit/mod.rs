@@ -73,7 +73,7 @@ pub(crate) use list::{Accordion, ListRow, VirtualList};
 pub(crate) use menu::{Menu, MenuItem};
 pub(crate) use number::{NumberField, Sign, format_number, parse_number};
 pub(crate) use plot::{MiniPlot, PlotFill, Series};
-pub(crate) use popover::{Align, Popover, PopoverState, Side};
+pub(crate) use popover::{Align, Popover, PopoverState, Side, dismiss};
 pub(crate) use scroll::ScrollArea;
 pub(crate) use select::{Select, SelectItem, SelectStyle};
 pub(crate) use slider::{Fill, Slider, SliderStyle, VSlider, ValueRange};

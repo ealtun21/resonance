@@ -97,6 +97,8 @@ const RAIL: [(Page, Icon, &str); 4] = [
 /// What the page area shows.
 enum Body {
     Page(Page),
+    /// The page as it was when the daemon went away, out of reach.
+    Reconnecting(Page),
     Connecting,
     Disconnected,
 }
@@ -180,8 +182,8 @@ impl Shell {
                 cx.notify();
             }
             // The page area may have changed hands.
-            if changes.contains(Changes::CONNECTION) && this.focus.is_focused(window) {
-                this.focus_page(window, cx);
+            if changes.contains(Changes::CONNECTION) {
+                this.connection_changed(window, cx);
             }
             // The system leaves its buttons where they were put for the old bar height.
             #[cfg(target_os = "macos")]
@@ -249,11 +251,12 @@ impl Shell {
     fn body(&self, cx: &App) -> Body {
         let session = self.app.read(cx);
         match (session.model.connection(), session.page()) {
-            (Connection::Connected(_) | Connection::Reconnecting(_), page)
             // Setup has the daemon controls: it works without a daemon.
-            | (Connection::Connecting | Connection::Disconnected, page @ Page::Setup) => {
-                Body::Page(page)
-            }
+            (Connection::Connected(_), page) | (_, page @ Page::Setup) => Body::Page(page),
+            (
+                Connection::Reconnecting(_),
+                page @ (Page::Equalize | Page::Effects | Page::Mixer | Page::Presets),
+            ) => Body::Reconnecting(page),
             (
                 Connection::Connecting,
                 Page::Equalize | Page::Effects | Page::Mixer | Page::Presets,
@@ -290,12 +293,32 @@ impl Shell {
 
     fn body_focus(&self, cx: &App) -> FocusHandle {
         match self.body(cx) {
-            Body::Page(Page::Equalize) => self.equalize.focus_handle(cx),
-            Body::Page(Page::Effects) => self.effects.focus_handle(cx),
-            Body::Page(Page::Mixer) => self.mixer.focus_handle(cx),
-            Body::Page(Page::Presets) => self.presets.focus_handle(cx),
-            Body::Page(Page::Setup) => self.setup.focus_handle(cx),
-            Body::Connecting | Body::Disconnected => self.focus.clone(),
+            Body::Page(page) => self.page_focus(page, cx),
+            Body::Reconnecting(_) | Body::Connecting | Body::Disconnected => self.focus.clone(),
+        }
+    }
+
+    fn page_focus(&self, page: Page, cx: &App) -> FocusHandle {
+        match page {
+            Page::Equalize => self.equalize.focus_handle(cx),
+            Page::Effects => self.effects.focus_handle(cx),
+            Page::Mixer => self.mixer.focus_handle(cx),
+            Page::Presets => self.presets.focus_handle(cx),
+            Page::Setup => self.setup.focus_handle(cx),
+        }
+    }
+
+    fn connection_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lost = match self.body(cx) {
+            Body::Reconnecting(page) => {
+                // An open list lies above the cover of the page.
+                kit::dismiss(window, cx);
+                self.page_focus(page, cx).contains_focused(window, cx)
+            }
+            Body::Page(_) | Body::Connecting | Body::Disconnected => false,
+        };
+        if lost || self.focus.is_focused(window) {
+            self.focus_page(window, cx);
         }
     }
 
@@ -311,6 +334,13 @@ impl Shell {
         if start == TabStart::Window && self.body_focus(cx).is_focused(window) {
             window.blur(cx);
             step(window, cx);
+        } else if let Body::Reconnecting(page) = self.body(cx) {
+            // Past the controls under the cover; those on the rail are always there.
+            let covered = self.page_focus(page, cx);
+            step(window, cx);
+            while covered.contains_focused(window, cx) {
+                step(window, cx);
+            }
         } else {
             cx.propagate();
         }
@@ -559,6 +589,17 @@ impl Shell {
         let area = div().flex_1().min_w_0().min_h_0();
         match self.body(cx) {
             Body::Page(page) => area.child(self.page_view(page)),
+            Body::Reconnecting(page) => {
+                let t = cx.theme();
+                area.relative()
+                    .child(
+                        div()
+                            .size_full()
+                            .opacity(t.disabled_opacity)
+                            .child(self.page_view(page)),
+                    )
+                    .child(Self::reconnecting_cover(t))
+            }
             Body::Connecting => area
                 .flex()
                 .items_center()
