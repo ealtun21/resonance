@@ -81,10 +81,11 @@ built in.
 resonance-gui
 ```
 
-An egui desktop app: a full-width EQ graph with colour-coded frequency response,
-per-band gain bars, click/drag band editing, a prominent power toggle, resizable
-panels, per-channel EQ, the reference/Auto-EQ overlay, and several themes
-(Settings → gear icon).
+A desktop app with five pages (Equalize, Effects, Mixer, Presets, Setup) and two
+modes. **Simple** tunes the sound for your headphones by name, or by ear with
+eight tone sliders. **Advanced** is the full parametric EQ: a colour-coded
+frequency response with click/drag band editing, per-channel EQ and the
+reference/Auto-EQ overlay. Themes and the interface size are on the Setup page.
 
 ---
 
@@ -106,6 +107,9 @@ Press **F1** (or **?**) in the GUI to toggle the Controls & shortcuts overlay:
 | Box-select a range to zoom | Shift + left-drag |
 | Reset to 20 Hz–20 kHz | Click the reset ↺ |
 | Undo / redo | Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) |
+| Save the profile | Ctrl+S |
+| Switch page | Ctrl+1 … Ctrl+5 |
+| Interface size | Ctrl+Plus / Ctrl+Minus / Ctrl+0 |
 | Toggle help | F1 / ? |
 
 ---
