@@ -267,7 +267,7 @@ impl RenderOnce for Menu {
                             item.icon
                                 .map(|icon_name| icon(icon_name).size(t.size.icon_md).color(glyph)),
                         )
-                        .child(div().whitespace_nowrap().child(item.label));
+                        .child(div().flex_1().min_w_0().truncate().child(item.label));
                     let row = with_tooltip(row, item.tooltip, cx);
                     if item.disabled {
                         return row.opacity(t.disabled_opacity).into_any_element();
@@ -290,6 +290,8 @@ impl RenderOnce for Menu {
                 .flex()
                 .flex_col()
                 .min_w(t.size.menu_min_w)
+                // A name someone typed can be any length: the row cuts it.
+                .max_w(t.size.card_min_w)
                 .max_h(t.height.menu_max)
                 .p(t.space.s4)
                 .overflow_y_scroll()
