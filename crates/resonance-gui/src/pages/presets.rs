@@ -174,7 +174,13 @@ impl Presets {
         cx.notify();
     }
 
+    /// A name that cannot be used stays in the field, with what is wrong under it.
     fn commit_rename(&mut self, to: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(problem) = ProfileName::parse(to) {
+            self.app
+                .update(cx, |session| session.model.say_error(problem.to_string()));
+            return;
+        }
         if let Some(Rename { from, .. }) = self.rename.take() {
             window.focus(&self.focus, cx);
             if from != to {
@@ -555,7 +561,7 @@ impl Presets {
         let typed = rename.input.read(cx).text();
         let hint = match ProfileName::parse(&typed) {
             Ok(name) => cleaned_note(&typed, &name),
-            Err(_) => None,
+            Err(problem) => Some(problem.to_string()),
         }
         .unwrap_or_else(|| "Enter renames, Escape cancels".to_owned());
         let cancel = {
@@ -1320,7 +1326,7 @@ mod tests {
 
     #[gpui::test]
     fn a_name_that_is_too_long_is_said_under_the_field(cx: &mut TestAppContext) {
-        let (_app, page, cx) = testing::open(cx, Session::sample(), Presets::new);
+        let (app, page, cx) = testing::open(cx, Session::sample(), Presets::new);
         testing::click(cx, "save-current");
         assert!(!testing::shown(cx, "name-problem"));
         let type_long = |field: &Entity<TextInputState>, cx: &mut VisualTestContext| {
@@ -1343,6 +1349,17 @@ mod tests {
         let field = page.read_with(cx, |page, _| page.rename.as_ref().unwrap().input.clone());
         type_long(&field, cx);
         assert!(testing::shown(cx, "name-problem"));
+        // Enter leaves it there to be made shorter.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(testing::shown(cx, "rename-field") && testing::shown(cx, "name-problem"));
+        let problem = NameError::TooLong.to_string();
+        assert_eq!(said(&app, cx), Some(problem));
+        cx.update(|_, cx| field.update(cx, |field, cx| field.set_text("short", cx)));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(!testing::shown(cx, "rename-field"));
+        assert!(said(&app, cx).unwrap().starts_with("Demo mode"));
     }
 
     #[gpui::test]
