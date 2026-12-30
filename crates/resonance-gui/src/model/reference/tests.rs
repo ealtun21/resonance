@@ -49,6 +49,13 @@ fn rig() -> Rig {
     }
 }
 
+/// A rig that may change the target library. Only for [`isolated`] tests.
+fn saving_rig() -> Rig {
+    let mut rig = rig();
+    rig.model.store = Store::File(ReferenceModel::default_path());
+    rig
+}
+
 fn silent(path: PathBuf) -> (ReferenceModel, Option<StoreError>) {
     ReferenceModel::open(path, |_| {})
 }
@@ -389,7 +396,7 @@ fn profiles_carry_their_measurement() {
 #[test]
 fn customized_targets_are_saved_and_selected() {
     isolated("customized_targets_are_saved_and_selected", || {
-        let mut m = rig().model;
+        let mut m = saving_rig().model;
         assert!(matches!(m.save_customized("x"), Err(RefError::NoTarget)));
         assert!(m.customizer_preview(16).is_none());
         m.select_target(TargetSel::File("Diffuse Field".to_owned()));
@@ -414,9 +421,87 @@ fn customized_targets_are_saved_and_selected() {
 }
 
 #[test]
+fn a_new_target_never_replaces_another() {
+    isolated("a_new_target_never_replaces_another", || {
+        let mut m = saving_rig().model;
+        let mut save = |bass| {
+            m.select_target(TargetSel::File("Diffuse Field".to_owned()));
+            m.set_adjustment(Adjustment::Bass, bass);
+            let name = m.save_customized("").unwrap();
+            (name, m.state.base_curve().unwrap().interp(20.0))
+        };
+        let (first, low) = save(2.0);
+        let (second, high) = save(8.0);
+        assert_eq!(first, "Diffuse Field (custom)");
+        assert_eq!(second, "Diffuse Field (custom) 2");
+        near(high - low, 6.0, 0.3);
+        m.select_target(TargetSel::File(first));
+        near(m.state.base_curve().unwrap().interp(20.0), low, 0.01);
+
+        // Files that are not listed count too, and so does the name after cleaning.
+        let dir = resonance_ipc::paths::user_curve_dir();
+        std::fs::write(dir.join("a_b.txt"), "notes").unwrap();
+        assert_eq!(m.save_customized(" a/b ").unwrap(), "a_b 2");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a_b.txt")).unwrap(),
+            "notes"
+        );
+        assert_eq!(
+            m.save_customized("PEQdB Ultra").unwrap(),
+            "PEQdB Ultra (added)"
+        );
+        assert_eq!(
+            m.save_customized("PEQdB Ultra").unwrap(),
+            "PEQdB Ultra (added) 2"
+        );
+    });
+}
+
+#[test]
+fn a_demo_leaves_the_target_library_alone() {
+    isolated("a_demo_leaves_the_target_library_alone", || {
+        let mut owner = saving_rig().model;
+        owner.select_target(TargetSel::DiamondBeta);
+        let name = owner.save_customized("Mine").unwrap();
+        owner.remove_target("PEQdB Ultra").unwrap();
+        let count = owner.library().len();
+
+        let mut demo = rig().model;
+        demo.select_target(TargetSel::DiamondBeta);
+        assert!(demo.remove_target(&name).is_err());
+        assert!(demo.save_customized("Other").is_err());
+        assert_eq!(demo.target_label(), "PEQdB Diamond β");
+        demo.remove_target("PEQdB Diamond β").unwrap();
+        assert_eq!(
+            (demo.target_label().as_str(), demo.hidden_target_count()),
+            ("None", 2)
+        );
+        assert_eq!(rig().model.hidden_target_count(), 1);
+        demo.reset_library();
+        assert_eq!(demo.hidden_target_count(), 0);
+        assert_eq!(rig().model.library().len(), count);
+    });
+}
+
+#[test]
+fn only_files_of_a_sane_size_are_read() {
+    isolated("only_files_of_a_sane_size_are_read", || {
+        let mut m = saving_rig().model;
+        let path = std::env::temp_dir().join(format!("resonance-big-{}.txt", std::process::id()));
+        let mut body = "20,1\n1000,2\n20000,3\n".to_owned();
+        body.push_str(&"# padding\n".repeat(1_700_000));
+        std::fs::write(&path, body).unwrap();
+        let results = [m.load_measurement(&path), m.import_target(&path).map(drop)];
+        std::fs::remove_file(&path).unwrap();
+        assert!(results.iter().all(Result::is_err), "{results:?}");
+        assert!(m.load_measurement(&std::env::temp_dir()).is_err());
+    });
+}
+
+#[test]
 fn library_removes_and_resets() {
     isolated("library_removes_and_resets", || {
-        let mut m = rig().model;
+        let mut m = saving_rig().model;
         let count = m.library().len();
         m.select_target(TargetSel::Ultra);
         m.remove_target("PEQdB Ultra").unwrap();
@@ -453,7 +538,7 @@ fn capture_keeps_the_selection_and_uses_the_real_slope() {
     isolated(
         "capture_keeps_the_selection_and_uses_the_real_slope",
         || {
-            let mut m = rig().model;
+            let mut m = saving_rig().model;
             assert!(matches!(
                 m.capture_result(&[], 48_000.0, ""),
                 Err(RefError::NoMeasurement)
@@ -671,6 +756,25 @@ fn stale_and_unusable_fits_are_dropped() {
 }
 
 #[test]
+fn a_target_download_does_not_stop_a_fit() {
+    isolated("a_target_download_does_not_stop_a_fit", || {
+        let mut r = Rig::ready_to_fit();
+        r.model.store = Store::File(ReferenceModel::default_path());
+        r.model.fit = Some((FitId(4), FitFor::AutoEq));
+        r.model.fetch_measurement_as_target(&entry("A")).unwrap();
+        let [added, _] = r.job(DlEvent::FetchedTarget {
+            name: "A".to_owned(),
+            curve: line(1.0, 2.0),
+        });
+        assert!(matches!(added, Some(RefUpdate::TargetAdded { .. })));
+        assert!(r.model.is_fitting());
+        // A new selection asks a new question.
+        r.model.select_target(TargetSel::File("A".to_owned()));
+        assert!(!r.model.is_fitting());
+    });
+}
+
+#[test]
 fn only_the_latest_download_counts() {
     isolated("only_the_latest_download_counts", || {
         let mut r = rig();
@@ -694,7 +798,7 @@ fn only_the_latest_download_counts() {
 #[test]
 fn downloads_report_failures_and_added_targets() {
     isolated("downloads_report_failures_and_added_targets", || {
-        let mut r = rig();
+        let mut r = saving_rig();
         r.model.fetch_measurement(&entry("A")).unwrap();
         let [_, end] = r.job(DlEvent::Status("fetch failed: gone".to_owned()));
         assert!(
