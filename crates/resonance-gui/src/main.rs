@@ -1,3 +1,4 @@
+mod gallery;
 mod icons;
 mod kit;
 mod theme;
@@ -36,6 +37,10 @@ fn main() {
                 eprintln!("resonance-gui: loading the embedded fonts failed: {error:#}");
             }
             kit::init(cx);
+            if std::env::var_os("RESONANCE_KIT_GALLERY").is_some() {
+                gallery::open(cx);
+                return;
+            }
             cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Placeholder))
                 .detach_and_log_err(cx);
         });
