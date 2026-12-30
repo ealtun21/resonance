@@ -365,8 +365,13 @@ fn curves_of(
                 .extend(overlay.target.map(|p| series(SeriesKey::Target, p)));
             out.lines
                 .extend(overlay.measured.map(|p| series(SeriesKey::Measured, p)));
-            out.lines
-                .extend(overlay.results.into_iter().map(|(key, p)| series(key, p)));
+            out.lines.extend(
+                overlay
+                    .results
+                    .into_iter()
+                    .rev()
+                    .map(|(key, p)| series(key, p)),
+            );
             // With one result the EQ itself stays in view, as its nodes do.
             if channels == Channels::Combined {
                 out.lines.push((Line::Eq, combined));
@@ -375,7 +380,8 @@ fn curves_of(
         }
         (None, Channels::Combined) => out.lines.push((Line::Eq, combined)),
         (None, Channels::PerChannel { count, .. }) => {
-            for channel in 0..count {
+            // The first channel, in the accent, goes on top: a curve they share is drawn in it.
+            for channel in (0..count).rev() {
                 let points =
                     Response::of_channel(bands, channel, sample_rate).trace(view, EQ_POINTS);
                 out.peak = out.peak.max(peak_deviation(&points, &[], 0.0));
@@ -1333,6 +1339,15 @@ impl Plot {
         }
     }
 
+    /// Whether a curve that is drawn later runs exactly over this one, as those of channels
+    /// with the same bands do. Drawn as well, its soft edge would tint the one on top.
+    fn is_covered(&self, line: Line, cx: &App) -> bool {
+        let mut from = self.curves.lines.iter().skip_while(|(l, _)| *l != line);
+        from.next().is_some_and(|(_, points)| {
+            from.any(|(above, other)| other == points && !self.is_hidden(*above, cx))
+        })
+    }
+
     fn paint_curves(&self, t: &Tokens, window: &mut Window, cx: &App) {
         if let Some(ribbon) = &self.drawn.ribbon
             && self.shows_bounds(cx)
@@ -1340,7 +1355,7 @@ impl Plot {
             window.paint_path(ribbon.clone(), t.accent_tint(Tint::Bounds));
         }
         for (line, path) in &self.drawn.lines {
-            if self.is_hidden(*line, cx) {
+            if self.is_hidden(*line, cx) || self.is_covered(*line, cx) {
                 continue;
             }
             let color = line_color(*line, t);

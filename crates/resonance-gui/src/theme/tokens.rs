@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gpui::{BoxShadow, FontWeight, Hsla, Pixels, Styled, px, relative};
 
-use super::color::{Srgb, contrast_color, gain_color};
+use super::color::{Oklch, Srgb, contrast_color, gain_color};
 use super::fonts;
 use super::palette::{NOCTURNE, Palette, Ramp, Scheme};
 
@@ -481,6 +481,8 @@ pub(crate) struct Tokens {
     pub(crate) motion: Motion,
     /// Opacity of a disabled control.
     pub(crate) disabled_opacity: f32,
+    /// See [`Tokens::channel_color`].
+    channels: [Hsla; 8],
 }
 
 const RADII: Radii = Radii {
@@ -612,6 +614,41 @@ const WHITE: Srgb = Srgb::new(255, 255, 255);
 /// The switch knob is white; an accent paler than this contrast gets a dark one.
 const KNOB_FLOOR: f64 = 2.0;
 
+/// Eight colours that can be told apart: the accent, the highlight, then each time the hue
+/// and lightness farthest from all before it. The semantic colours of a theme can be too
+/// close to each other for that.
+fn channel_colors(scheme: Scheme, accent: Srgb, highlight: Srgb, card: Srgb) -> [Hsla; 8] {
+    const CHROMA: f64 = 0.16;
+    let lightness = match scheme {
+        Scheme::Dark => [0.84, 0.66],
+        Scheme::Light => [0.62, 0.44],
+    };
+    let candidates: Vec<Srgb> = lightness
+        .into_iter()
+        .flat_map(|l| (0..12).map(move |hue| Oklch::new(l, CHROMA, f64::from(hue) * 30.0)))
+        .map(Oklch::to_srgb)
+        .filter(|color| color.contrast(card) >= READABLE_FLOOR)
+        .collect();
+    let mut out = [
+        accent, highlight, accent, accent, accent, accent, accent, accent,
+    ];
+    for at in 2..out.len() {
+        let (taken, rest) = out.split_at_mut(at);
+        let room = |color: &Srgb| {
+            let lab = color.to_oklab();
+            taken
+                .iter()
+                .map(|other| lab.distance(other.to_oklab()))
+                .fold(f64::INFINITY, f64::min)
+        };
+        let best = candidates.iter().max_by(|a, b| room(a).total_cmp(&room(b)));
+        if let (Some(slot), Some(best)) = (rest.first_mut(), best) {
+            *slot = *best;
+        }
+    }
+    out.map(Hsla::from)
+}
+
 impl Tokens {
     /// Resolves a raw palette. Two things differ from the tables on purpose:
     /// light schemes get a white card on a slightly deeper background with a visible
@@ -677,6 +714,12 @@ impl Tokens {
             size: SIZES,
             motion: MOTION,
             disabled_opacity: 0.45,
+            channels: channel_colors(
+                palette.scheme,
+                palette.accent,
+                readable(palette.highlight),
+                card,
+            ),
         }
     }
 
@@ -722,20 +765,11 @@ impl Tokens {
         gain_color(db, self.accent, self.boost, self.cut)
     }
 
-    /// Series colour for channel `index` of a per-channel plot: accent, highlight, boost,
-    /// cut, two ramp tones, then a purple and a pink no theme has, repeating.
+    /// Series colour for channel `index` of a per-channel plot, repeating after eight.
     pub(crate) fn channel_color(&self, index: usize) -> Hsla {
-        let fixed = |color: Srgb| color.readable_on(self.card.into(), 3.0).into();
-        match index % 8 {
-            0 => self.accent,
-            1 => self.highlight,
-            2 => self.boost,
-            3 => self.cut,
-            4 => self.accent_ramp.s300,
-            5 => self.neutral.s400,
-            6 => fixed(Srgb::new(200, 130, 255)),
-            _ => fixed(Srgb::new(255, 120, 170)),
-        }
+        let [first, ..] = self.channels;
+        let index = index % self.channels.len();
+        self.channels.get(index).copied().unwrap_or(first)
     }
 
     /// The style of a text role.
@@ -1036,7 +1070,7 @@ mod tests {
             for (index, a) in colors.iter().enumerate() {
                 for b in colors.iter().skip(index + 1) {
                     let apart = a.to_oklab().distance(b.to_oklab());
-                    assert!(apart > 0.05, "{name}: {a:?} {b:?} {apart:.3}");
+                    assert!(apart > 0.14, "{name}: {a:?} {b:?} {apart:.3}");
                 }
             }
         }

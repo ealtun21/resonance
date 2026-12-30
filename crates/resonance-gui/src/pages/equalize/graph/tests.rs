@@ -211,7 +211,7 @@ fn one_curve_for_the_eq_or_one_per_channel() {
     session.set_mode(UiMode::Advanced);
     let split = curves(&session, ViewRange::FULL);
     let channel = |c| Line::Series(SeriesKey::Channel(c));
-    assert_eq!(lines(&split), [channel(0), channel(1)]);
+    assert_eq!(lines(&split), [channel(1), channel(0)]);
     assert_eq!(split.legend.len(), 2);
     // The fourth band is on the left channel only: the two curves differ.
     assert_ne!(split.lines[0].1, split.lines[1].1);
@@ -725,6 +725,34 @@ fn each_channel_has_a_legend_row(cx: &mut TestAppContext) {
     });
     assert_eq!(hidden, [false, true]);
     assert!(!shown(bench.cx, "legend-2"));
+}
+
+#[gpui::test]
+fn a_shared_curve_is_drawn_once_in_the_accent(cx: &mut TestAppContext) {
+    let mut session = Session::sample();
+    session.set_mode(UiMode::Advanced);
+    let mut state = demo::state();
+    for band in &mut state.bands {
+        band.channels = resonance_ipc::ChannelMask::ALL;
+    }
+    session.connect(state);
+    let bench = bench(cx, session);
+    let drawn = |bench: &Bench| {
+        bench.plot.read_with(bench.cx, |plot, cx| {
+            let lines = plot.curves.lines.iter().map(|(line, _)| *line);
+            lines
+                .filter(|line| !plot.is_hidden(*line, cx) && !plot.is_covered(*line, cx))
+                .collect::<Vec<_>>()
+        })
+    };
+    let channel = |c| Line::Series(SeriesKey::Channel(c));
+    assert_eq!(drawn(&bench), [channel(0)]);
+    bench.cx.update(|_, cx| {
+        assert_eq!(line_color(channel(0), cx.theme()), cx.theme().accent);
+    });
+    // With the first one hidden the other shows.
+    click(bench.cx, "legend-0");
+    assert_eq!(drawn(&bench), [channel(1)]);
 }
 
 #[gpui::test]

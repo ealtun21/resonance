@@ -186,7 +186,6 @@ impl Oklab {
     }
 
     /// Euclidean distance in `OKLab` (a perceptual colour difference).
-    #[cfg(test)]
     pub(crate) fn distance(self, other: Self) -> f64 {
         ((self.l - other.l).powi(2) + (self.a - other.a).powi(2) + (self.b - other.b).powi(2))
             .sqrt()
