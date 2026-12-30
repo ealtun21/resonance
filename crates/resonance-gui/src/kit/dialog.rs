@@ -34,6 +34,7 @@ pub(crate) struct DialogAction {
     keep_open: bool,
     tooltip: Option<SharedString>,
     handler: Option<Callback>,
+    disabled: Option<Rc<dyn Fn(&App) -> bool>>,
 }
 
 impl DialogAction {
@@ -46,6 +47,7 @@ impl DialogAction {
             keep_open: false,
             tooltip: None,
             handler: None,
+            disabled: None,
         }
     }
 
@@ -93,6 +95,18 @@ impl DialogAction {
     pub(crate) fn on_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.handler = Some(Rc::new(handler));
         self
+    }
+
+    /// Does nothing, and looks it, for as long as `check` holds. It is asked on every draw,
+    /// so what it reads has to redraw the window when it changes, as an entity does.
+    #[must_use]
+    pub(crate) fn disabled_when(mut self, check: impl Fn(&App) -> bool + 'static) -> Self {
+        self.disabled = Some(Rc::new(check));
+        self
+    }
+
+    fn is_disabled(&self, cx: &App) -> bool {
+        self.disabled.as_ref().is_some_and(|check| check(cx))
     }
 }
 
@@ -229,6 +243,16 @@ pub(crate) fn toast(message: impl Into<SharedString>, tone: ToastTone, cx: &mut 
     }
 }
 
+/// Takes away the errors still on screen: something newer replaced them.
+pub(crate) fn clear_error_toasts(cx: &mut App) {
+    if let Some(layer) = layer(cx) {
+        layer.update(cx, |layer, cx| {
+            layer.toasts.retain(|toast| toast.tone != ToastTone::Error);
+            cx.notify();
+        });
+    }
+}
+
 /// For `capture_key_down` of the window's root.
 pub(crate) fn key_pressed(event: &KeyDownEvent, _: &mut Window, cx: &mut App) {
     if event.keystroke.key != "enter" {
@@ -325,6 +349,9 @@ impl DialogLayer {
         else {
             return;
         };
+        if action.is_disabled(cx) {
+            return;
+        }
         let (handler, keep_open) = (action.handler.clone(), action.keep_open);
         if !keep_open {
             self.pop(window, cx);
@@ -409,6 +436,7 @@ impl DialogLayer {
                 .style(action.style)
                 .size(ControlSize::H30)
                 .when_some(action.tooltip.clone(), Button::tooltip)
+                .when(action.is_disabled(cx), Button::disabled)
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     // The rest of a double click was not meant for the dialog that is in
                     // front by now.
