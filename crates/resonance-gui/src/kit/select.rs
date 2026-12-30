@@ -236,6 +236,7 @@ pub(crate) struct Select {
     entries: Vec<Entry>,
     count: usize,
     placeholder: SharedString,
+    prefix: SharedString,
     label: Option<SharedString>,
     style: SelectStyle,
     leading: Option<Icon>,
@@ -254,6 +255,7 @@ impl Select {
             entries: Vec::new(),
             count: 0,
             placeholder: "Choose".into(),
+            prefix: SharedString::default(),
             label: None,
             style: SelectStyle::default(),
             leading: None,
@@ -289,6 +291,13 @@ impl Select {
     #[must_use]
     pub(crate) fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = placeholder.into();
+        self
+    }
+
+    /// Words before the current choice in the trigger: "Target · ".
+    #[must_use]
+    pub(crate) fn prefix(mut self, prefix: impl Into<SharedString>) -> Self {
+        self.prefix = prefix.into();
         self
     }
 
@@ -440,7 +449,7 @@ impl RenderOnce for Select {
         let shown = current.unwrap_or_else(|| self.placeholder.clone());
         let closed = trigger(
             self.style,
-            shown.clone(),
+            format!("{}{shown}", self.prefix).into(),
             chosen,
             self.leading,
             open,

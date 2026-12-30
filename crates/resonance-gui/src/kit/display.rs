@@ -257,6 +257,8 @@ impl RenderOnce for Card {
                         .flex()
                         .items_center()
                         .gap(t.space.s8)
+                        // Lets a control in the graph card head fit itself to the free width.
+                        .when(self.tall, |right| right.flex_1().min_w_0().justify_end())
                         .children(self.head_right),
                 )
         });
