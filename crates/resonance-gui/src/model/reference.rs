@@ -39,9 +39,9 @@ type Emit = Arc<dyn Fn(RefEvent) + Send + Sync>;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum StoreError {
-    #[error("reading {}", path.display())]
+    #[error("reading {}", file_name(path))]
     Read { path: PathBuf, source: io::Error },
-    #[error("{} is damaged", path.display())]
+    #[error("{} is damaged", file_name(path))]
     Damaged {
         path: PathBuf,
         source: serde_json::Error,
@@ -50,14 +50,14 @@ pub(crate) enum StoreError {
     Legacy(#[source] serde_json::Error),
     #[error("encoding the reference state")]
     Encode(#[source] serde_json::Error),
-    #[error("writing {}", path.display())]
+    #[error("writing {}", file_name(path))]
     Write { path: PathBuf, source: io::Error },
-    #[error("{} could not be read, so it is not overwritten", path.display())]
+    #[error("{} could not be read, so it is not overwritten", file_name(path))]
     Protected { path: PathBuf },
 }
 
 /// The whole path is too long for a message.
-fn file_name(path: &Path) -> std::path::Display<'_> {
+pub(super) fn file_name(path: &Path) -> std::path::Display<'_> {
     Path::new(path.file_name().unwrap_or(path.as_os_str())).display()
 }
 
@@ -198,6 +198,39 @@ enum Job {
     Target,
     /// Delivered, or no longer wanted.
     Settled,
+}
+
+impl Job {
+    const fn concerns(self, asker: Asker) -> bool {
+        match self {
+            Self::Catalogue | Self::Sources => true,
+            Self::Measurement | Self::TuneMeasurement => matches!(asker, Asker::Measurements),
+            Self::Target => matches!(asker, Asker::Targets),
+            Self::Settled => false,
+        }
+    }
+}
+
+/// The dialogs that download something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asker {
+    Measurements,
+    Targets,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DownloadOutcome {
+    /// Under way, or done.
+    Fine,
+    Failed,
+}
+
+/// What the downloader said, and about which job.
+#[derive(Debug)]
+pub(crate) struct DownloadStatus {
+    pub(crate) text: String,
+    pub(crate) outcome: DownloadOutcome,
+    job: Job,
 }
 
 // ── View options ───────────────────────────────────────────────────────────
@@ -391,7 +424,7 @@ pub(crate) struct ReferenceModel {
     downloads: Option<Sender<DlCmd>>,
     jobs: VecDeque<Job>,
     catalogue: Option<Catalog>,
-    status: String,
+    status: Option<DownloadStatus>,
     /// The last message of the job that is running.
     job_message: String,
     measurements_fetched: u64,
@@ -457,7 +490,7 @@ impl ReferenceModel {
             downloads: None,
             jobs: VecDeque::new(),
             catalogue: None,
-            status: String::new(),
+            status: None,
             job_message: String::new(),
             measurements_fetched: 0,
             fit: None,
@@ -1026,9 +1059,16 @@ impl ReferenceModel {
         self.jobs.iter().filter(|job| **job == Job::Target).count()
     }
 
-    /// The downloader's last message.
-    pub(crate) fn download_status(&self) -> &str {
-        &self.status
+    /// The downloader's last message, if it concerns `asker`.
+    pub(crate) fn download_status(&self, asker: Asker) -> Option<&DownloadStatus> {
+        self.status
+            .as_ref()
+            .filter(|status| status.job.concerns(asker))
+    }
+
+    /// The next dialog or search starts without the message of the last one.
+    pub(crate) fn forget_download_status(&mut self) {
+        self.status = None;
     }
 
     /// Request the catalogue unless it is there or on its way. Call it when a dialog opens.
@@ -1139,7 +1179,11 @@ impl ReferenceModel {
             }
             RefEvent::Download(DlEvent::Status(message)) => {
                 self.job_message.clone_from(&message);
-                self.status = message;
+                self.status = self.jobs.front().map(|&job| DownloadStatus {
+                    text: message,
+                    outcome: DownloadOutcome::Fine,
+                    job,
+                });
                 Some(RefUpdate::Changed)
             }
             RefEvent::Download(DlEvent::Busy(true)) => {
@@ -1183,6 +1227,9 @@ impl ReferenceModel {
         let detail = std::mem::take(&mut self.job_message);
         match self.jobs.pop_front()? {
             Job::Measurement | Job::Target => {
+                if let Some(status) = &mut self.status {
+                    status.outcome = DownloadOutcome::Failed;
+                }
                 Some(RefUpdate::Failed(RefError::Download { detail }))
             }
             Job::TuneMeasurement => {
