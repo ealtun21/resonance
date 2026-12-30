@@ -160,15 +160,16 @@ impl Render for StatusBar {
                 labelled("out", output, level),
                 labelled("dsp", load, load_color),
             ]);
-            if let Some(hint) = model.advanced_hint() {
-                left.push(
-                    div()
-                        .debug_selector(|| "adv-hint".into())
-                        .flex_none()
-                        .text_color(t.boost)
-                        .child(hint),
-                );
-            }
+        }
+        // In Simple mode too: it hides every one of these features.
+        if let Some(hint) = model.advanced_hint() {
+            left.push(
+                div()
+                    .debug_selector(|| "adv-hint".into())
+                    .flex_none()
+                    .text_color(t.boost)
+                    .child(hint),
+            );
         }
         let mut segments = Vec::with_capacity(left.len() * 2);
         for segment in left {

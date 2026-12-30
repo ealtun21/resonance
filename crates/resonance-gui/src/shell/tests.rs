@@ -372,6 +372,9 @@ fn the_window_size_is_remembered(cx: &mut TestAppContext) {
 fn simple_mode_has_no_history_buttons_and_no_levels(cx: &mut TestAppContext) {
     let (app, _shell, cx) = shell(cx, Session::sample());
     assert!(!shown(cx, "history") && shown(cx, "lamp"));
+    // What Simple mode hides but still shapes the sound is named there as well.
+    let hint = cx.read(|cx| app.model(cx).advanced_hint());
+    assert_eq!(shown(cx, "adv-hint"), hint.is_some());
     cx.update(|_, cx| app.update(cx, |session| session.set_mode(UiMode::Advanced)));
     cx.run_until_parked();
     assert!(shown(cx, "history"));
