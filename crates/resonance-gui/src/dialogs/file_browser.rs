@@ -591,10 +591,20 @@ impl FileBrowser {
             .border(t.size.border)
             .border_color(t.border)
             .rounded(t.radius.control);
-        let Some(file) = browser
+        let file = browser
             .selected()
-            .filter(|item| item.kind == ItemKind::File)
-        else {
+            .filter(|item| item.kind == ItemKind::File);
+        let lines = browser.preview().iter().map(|line| {
+            div()
+                .min_h(t.space.s8)
+                .text_spec(t.role(TextRole::MonoSmall))
+                .child(line.clone())
+        });
+        // A folder, the way up and an empty list have their own line.
+        if file.is_none() && !browser.preview().is_empty() {
+            return pane.p(t.space.s12).children(lines);
+        }
+        let Some(file) = file else {
             let hint = match self.purpose {
                 Purpose::LoadIr => "select a .wav to preview",
                 _ => "select a file to preview",
@@ -605,12 +615,6 @@ impl FileBrowser {
                 .child(EmptyState::new(Icon::File, "Preview").hint(hint));
         };
         let curve = browser.preview_curve();
-        let lines = browser.preview().iter().map(|line| {
-            div()
-                .min_h(t.space.s8)
-                .text_spec(t.role(TextRole::MonoSmall))
-                .child(line.clone())
-        });
         pane.child(
             div()
                 .flex()
