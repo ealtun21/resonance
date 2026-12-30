@@ -23,7 +23,6 @@ use crate::model::event::Changes;
 use crate::model::format;
 use crate::model::labels::{DevicePresence, bands_meta, device_sub_line, plural_s};
 use crate::model::library::{Action, other_slot, slot_name};
-use crate::model::prefs::UiMode;
 use crate::model::profiles::{Change, NameError, ProfileName, ProfileSummary, SavedProfile};
 use crate::model::{Model, SlotContent};
 use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint, Tokens};
@@ -1238,10 +1237,6 @@ impl Render for Presets {
         let t = cx.theme().clone();
         let cx: &Context<Self> = cx;
         let columns = super::card_columns(window, cx);
-        let devices = match self.app.read(cx).mode() {
-            UiMode::Simple => None,
-            UiMode::Advanced => Some(self.render_devices(cx)),
-        };
         div()
             .track_focus(&self.focus)
             .key_context("Presets")
@@ -1275,7 +1270,7 @@ impl Render for Presets {
                                 .child(self.render_preview(cx))
                                 .child(self.render_compare(cx))
                                 .child(self.render_activity(cx))
-                                .children(devices),
+                                .child(self.render_devices(cx)),
                         ),
                 ),
             )
@@ -1289,6 +1284,7 @@ mod tests {
     use super::*;
     use crate::model::demo;
     use crate::model::event::AppEvent;
+    use crate::model::prefs::UiMode;
     use crate::model::session::Session;
     use crate::model::worker::DaemonEvent;
     use crate::testing;
@@ -1298,12 +1294,12 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_device_card_is_for_advanced_mode(cx: &mut TestAppContext) {
+    fn both_modes_map_profiles_to_devices(cx: &mut TestAppContext) {
         let (app, _page, cx) = testing::open(cx, Session::sample(), Presets::new);
-        for (mode, there) in [(UiMode::Simple, false), (UiMode::Advanced, true)] {
+        for mode in [UiMode::Simple, UiMode::Advanced] {
             cx.update(|_, cx| app.update(cx, |session| session.set_mode(mode)));
             cx.run_until_parked();
-            assert_eq!(testing::shown(cx, "devices"), there);
+            assert!(testing::shown(cx, "devices"));
         }
     }
 
