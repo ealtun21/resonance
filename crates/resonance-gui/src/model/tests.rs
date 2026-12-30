@@ -1362,6 +1362,39 @@ fn the_impulse_response_dialog_opens_next_to_the_loaded_file() {
 }
 
 #[test]
+fn each_kind_of_dialog_opens_again_where_it_was_left() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    let mut rig = Rig::new();
+    let first = opens_in(&mut rig, Purpose::LoadMeasurement);
+    for (purpose, folder) in [
+        (Purpose::LoadMeasurement, dir.path().to_owned()),
+        (Purpose::LoadIr, dir.path().join("sub")),
+        (Purpose::Export(ExportSource::Live), dir.path().join("sub")),
+    ] {
+        opens_in(&mut rig, purpose);
+        // Not listed: that would create the real library folders.
+        rig.workers.files.try_iter().for_each(drop);
+        let dialog = rig.model.dialog_mut().unwrap();
+        dialog.browser.navigate(folder);
+        settle(&mut rig);
+        rig.model.close_dialog();
+    }
+    assert_eq!(opens_in(&mut rig, Purpose::LoadMeasurement), dir.path());
+    let sub = dir.path().join("sub");
+    assert_eq!(opens_in(&mut rig, Purpose::LoadIr), sub);
+    let saved = Purpose::Export(ExportSource::Saved("Late Night".into()));
+    assert_eq!(opens_in(&mut rig, saved), sub);
+    assert_eq!(opens_in(&mut rig, Purpose::ImportTarget), first);
+
+    // A loaded impulse response is the better guess.
+    rig.daemon.convolution = Some(impulse("/rooms/a.wav"));
+    rig.poll();
+    let rooms = PathBuf::from("/rooms");
+    assert_eq!(opens_in(&mut rig, Purpose::LoadIr), rooms);
+}
+
+#[test]
 fn a_picked_measurement_is_handed_over_not_sent() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("m.csv"), "").unwrap();

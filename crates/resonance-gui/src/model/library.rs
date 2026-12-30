@@ -7,6 +7,7 @@ use super::undo::{Origin, Snapshot};
 use super::worker::{AfterSave, CommandError, Op, OpOutput, Request, SlotStep};
 use super::{Changes, Connection, Hold, Model, SeenPreset, SlotContent};
 use resonance_ipc::{AbSlot, Command, DaemonState};
+use std::mem::discriminant;
 use std::path::{Path, PathBuf};
 
 /// What happened to a user action.
@@ -480,10 +481,11 @@ impl Model {
 
     /// Where a dialog starts, if not in its usual folder.
     fn folder_for(&self, purpose: &Purpose) -> Option<PathBuf> {
-        let loaded = self.shown()?.convolution;
+        let loaded = self.shown().and_then(|chain| chain.convolution);
         loaded
             .filter(|_| *purpose == Purpose::LoadIr)
             .and_then(|ir| Some(Path::new(&ir.path).parent()?.to_owned()))
+            .or_else(|| self.folders.get(&discriminant(purpose)).cloned())
     }
 
     pub(crate) const fn dialog(&self) -> Option<&FileDialog> {
@@ -496,7 +498,10 @@ impl Model {
     }
 
     pub(crate) fn close_dialog(&mut self) {
-        self.dialog = None;
+        if let Some(dialog) = self.dialog.take() {
+            let folder = dialog.browser.cwd().to_owned();
+            self.folders.insert(discriminant(dialog.purpose()), folder);
+        }
         self.changes |= Changes::FILES;
     }
 

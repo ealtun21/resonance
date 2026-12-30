@@ -34,6 +34,7 @@ use service::{ServiceAction, ServiceEvent, ServiceRequest, ServiceSnapshot};
 use startup::RunMode;
 use std::collections::HashMap;
 use std::io;
+use std::mem::Discriminant;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -209,6 +210,8 @@ pub(crate) struct Model {
     revision: u64,
 
     dialog: Option<FileDialog>,
+    /// Where each kind of file dialog was left in this run.
+    folders: HashMap<Discriminant<Purpose>, PathBuf>,
     picked: Option<(Purpose, PathBuf)>,
     status: Option<(Status, Instant)>,
 
@@ -292,6 +295,7 @@ impl Model {
             unsure: false,
             revision: 0,
             dialog: None,
+            folders: HashMap::new(),
             picked: None,
             status: None,
             prefs: loaded.prefs,
