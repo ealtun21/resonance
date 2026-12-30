@@ -8,13 +8,14 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, BorderStyle, Bounds, Context, Corners, CursorStyle, DispatchPhase, Div, ElementId, Entity,
-    FocusHandle, Font, Global, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Path, PathBuilder, Pixels, Point,
-    Render, Role, ScrollEvent, ShapedLine, SharedString, StyleRefinement, Task, TextAlign, TextRun,
-    Toggled, WeakEntity, Window, canvas, div, fill, font, point, prelude::*, quad, size,
+    App, BorderStyle, Bounds, ContentMask, Context, Corners, CursorStyle, DispatchPhase, Div,
+    ElementId, Entity, FocusHandle, Font, Global, Hitbox, HitboxBehavior, Hsla, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Path, PathBuilder,
+    Pixels, Point, Render, Role, ScrollEvent, ShapedLine, SharedString, StyleRefinement, Task,
+    TextAlign, TextRun, Toggled, WeakEntity, Window, canvas, div, fill, font, point, prelude::*,
+    quad, size,
 };
-use resonance_ipc::{BandState, BandType};
+use resonance_ipc::{BandState, BandType, DaemonState};
 
 use crate::app::AppHandle;
 use crate::curve::{
@@ -269,11 +270,34 @@ struct Curves {
 }
 
 fn curves(session: &Session, view: ViewRange) -> Curves {
-    let model = &session.model;
-    let Some(state) = model.state() else {
+    let Some(state) = session.model.state() else {
         return Curves::default();
     };
-    let (bands, sample_rate) = (state.bands.as_slice(), state.sample_rate);
+    let mut out = curves_of(session, state, &state.bands, view);
+    // A stop band has no floor to show: the axis fits what the bands with a gain do, and
+    // whatever rises above that. The slope of a filter runs off the bottom.
+    let (shaping, filters): (Vec<_>, Vec<_>) = state
+        .bands
+        .iter()
+        .cloned()
+        .partition(|band| uses_gain(band.band_type));
+    if filters.iter().any(|band| band.enabled) {
+        let points = out.lines.iter().flat_map(|(_, points)| points);
+        let top = points.map(|&(_, db)| db).fold(0.0, f64::max);
+        out.peak = curves_of(session, state, &shaping, view).peak.max(top);
+    }
+    out
+}
+
+/// The curves with `bands` in place of those of `state`.
+fn curves_of(
+    session: &Session,
+    state: &DaemonState,
+    bands: &[BandState],
+    view: ViewRange,
+) -> Curves {
+    let model = &session.model;
+    let sample_rate = state.sample_rate;
     let channels = if model.shows(AdvancedFeature::Channels) {
         Channels::PerChannel {
             count: state.channels,
@@ -1250,7 +1274,12 @@ impl Plot {
         self.drawn.update(self.revision, &frame, &self.curves, t);
         paint_regions(bounds, &frame, t, window, cx);
         paint_grid(bounds, &frame, &self.axis, t, window, cx);
-        self.paint_curves(t, window, cx);
+        // The slope of a pass filter leaves the plot; the frequency labels are under it.
+        let curves =
+            Bounds::from_corners(bounds.origin, point(bounds.right(), frame.area.bottom()));
+        window.with_content_mask(Some(ContentMask { bounds: curves }), |window| {
+            self.paint_curves(t, window, cx);
+        });
         if let Gesture::Range { from, to } = self.gesture {
             let picked = Bounds::from_corners(
                 point(frame.x(from.min(to)), bounds.top()),

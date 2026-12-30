@@ -246,6 +246,35 @@ fn the_reference_adds_its_curves_under_the_eq() {
     assert!(lines(&split).contains(&series(SeriesKey::ChannelResult(1))));
 }
 
+#[test]
+fn the_axis_ignores_the_depth_of_a_stop_band() {
+    let mut session = Session::sample();
+    for reference in [false, true] {
+        if reference {
+            session.reference_mut().apply_demo();
+        }
+        let before = curves(&session, ViewRange::FULL).peak;
+        session.model.add_band(BandType::HighPass, 254.0, 0.0, 0.7);
+        let index = session.model.selected_band().expect("the new band").0;
+        session.model.set_band_slope(index, 24);
+        let filtered = curves(&session, ViewRange::FULL);
+        // The slope is there, but the axis stays where the other bands need it.
+        let deepest = filtered.lines.iter().flat_map(|(_, points)| points);
+        assert!(deepest.map(|p| p.1).fold(0.0, f64::min) < -50.0);
+        assert!(
+            close(filtered.peak, before, 0.5),
+            "{} {before}",
+            filtered.peak
+        );
+
+        // A filter that rises at its corner does count.
+        session.model.set_band_slope(index, 12);
+        session.model.set_band_q(index, 20.0);
+        assert!(curves(&session, ViewRange::FULL).peak > before + 5.0);
+        session.model.remove_band(index);
+    }
+}
+
 // ── In a window ────────────────────────────────────────────────────────────
 
 struct Bench<'a> {
