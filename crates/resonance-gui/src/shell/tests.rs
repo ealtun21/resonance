@@ -4,14 +4,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, Modifiers,
-    MouseButton, Render, TestAppContext, VisualTestContext, Window, actions, div, point,
-    prelude::*,
+    AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, KeyDownEvent,
+    KeyUpEvent, Keystroke, Modifiers, MouseButton, Render, TestAppContext, VisualTestContext,
+    Window, actions, div, point, prelude::*,
 };
 
 use super::{Opened, Shell};
 use crate::app::AppHandle;
-use crate::kit::{Dialog, dialog};
+use crate::kit::{Dialog, DialogAction, dialog};
 use crate::model::browser::Purpose;
 use crate::model::demo;
 use crate::model::event::AppEvent;
@@ -301,7 +301,7 @@ fn save_asks_for_a_name_when_no_profile_is_loaded(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(with_modifier!("s"));
     assert!(shown(cx, "profile-name"));
     // Without a name the dialog stays, and says why above itself.
-    cx.simulate_keystrokes("enter");
+    press(cx, "enter");
     cx.run_until_parked();
     assert_eq!(dialogs(cx), 1);
     assert_eq!(cx.read(|cx| shell.read(cx).dialogs.read(cx).toasts()), 1);
@@ -516,4 +516,49 @@ fn undo_is_not_for_a_text_field(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(with_modifier!("y"));
     cx.simulate_keystrokes(with_modifier!("shift-z"));
     assert_eq!(on(cx), was, "redo ran while typing");
+}
+
+#[gpui::test]
+fn a_held_enter_never_answers_the_dialog_it_opened(cx: &mut TestAppContext) {
+    let (_app, shell, cx) = shell(cx, Session::sample());
+    let dialogs =
+        |cx: &mut VisualTestContext| cx.read(|cx| shell.read(cx).dialogs.read(cx).open_dialogs());
+    let saved = Rc::new(Cell::new(0));
+    cx.update(|_, cx| {
+        cx.bind_keys([KeyBinding::new("f9", Probe, None)]);
+        let saved = saved.clone();
+        cx.on_action(move |_: &Probe, cx| {
+            let saved = saved.clone();
+            cx.defer(move |cx| {
+                let window = cx.windows().first().copied().unwrap();
+                window
+                    .update(cx, |_, window, cx| {
+                        let save = DialogAction::confirm("Save")
+                            .on_click(move |_, _| saved.set(saved.get() + 1));
+                        dialog::open(Dialog::new("Save?").action(save), window, cx);
+                    })
+                    .unwrap();
+            });
+        });
+    });
+    // Enter goes down on the page, the dialog opens meanwhile, and the key repeats. X11
+    // reports a repeat as one more press.
+    cx.simulate_keystrokes("enter f9 enter enter");
+    assert_eq!((dialogs(cx), saved.get()), (1, 0));
+    // Let go and pressed again, it is an answer.
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").expect("keystroke"),
+    });
+    assert_eq!((dialogs(cx), saved.get()), (1, 0));
+    press(cx, "enter");
+    assert_eq!((dialogs(cx), saved.get()), (0, 1));
+
+    // Wayland marks a repeat.
+    cx.simulate_keystrokes("f9");
+    cx.simulate_event(KeyDownEvent {
+        keystroke: Keystroke::parse("enter").expect("keystroke"),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    assert_eq!((dialogs(cx), saved.get()), (1, 1));
 }

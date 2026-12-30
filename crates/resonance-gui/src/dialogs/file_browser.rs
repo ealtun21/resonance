@@ -1014,7 +1014,8 @@ mod tests {
         assert!(testing::shown(cx, "dialog-file-browser"));
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("tab tab");
+        testing::press(cx, "enter");
         cx.run_until_parked();
         assert!(!testing::shown(cx, "dialog-file-browser"));
         let said = cx.read(|cx| app.model(cx).status().map(|status| status.text.clone()));

@@ -904,10 +904,12 @@ fn dialog_traps_focus_and_answers_enter_and_escape(cx: &mut TestAppContext) {
     // The window behind the scrim is out of reach.
     click(cx, "behind");
     assert_eq!(counts(cx), (0, 0, 0));
-    // Enter is the default action.
-    cx.simulate_keystrokes("enter");
-    assert_eq!(counts(cx), (1, 0, 0));
-    assert_eq!(open(cx), 0);
+    // Enter deletes nothing until Tab has moved to the button.
+    press(cx, "enter");
+    assert_eq!((open(cx), counts(cx)), (1, (0, 0, 0)));
+    cx.simulate_keystrokes("tab tab");
+    press(cx, "enter");
+    assert_eq!((open(cx), counts(cx)), (0, (1, 0, 0)));
 
     // Focus went back to the button that opened it.
     press(cx, "enter");

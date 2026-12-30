@@ -550,6 +550,8 @@ impl Render for Shell {
         div()
             // A shortcut needs a context to be found in, also from inside a dialog.
             .key_context("Window")
+            .capture_key_down(dialog::key_pressed)
+            .capture_key_up(dialog::key_released)
             .relative()
             .size_full()
             .bg(bg)
