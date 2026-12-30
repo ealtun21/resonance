@@ -875,3 +875,8 @@ fn the_legend_stays_inside_a_low_plot(cx: &mut TestAppContext) {
         }));
     }
 }
+
+#[test]
+fn the_hint_line_tells_how_to_add_a_band() {
+    assert!(HINT.starts_with("Double-click to add a band"));
+}

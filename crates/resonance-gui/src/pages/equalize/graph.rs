@@ -53,7 +53,8 @@ const FALL_STEP: Duration = Duration::from_millis(40);
 /// A bar this close to its level has arrived.
 const SETTLED: f32 = 0.004;
 
-const HINT: &str = "Drag to move · right-drag for Q · scroll to zoom · double-right-click to lock";
+const HINT: &str = "Double-click to add a band · drag to move · right-drag for Q · scroll to zoom · \
+                    double-right-click to lock";
 const NO_BAND_HINT: &str = "Double-click the graph to add a band";
 
 // ── Geometry ───────────────────────────────────────────────────────────────
