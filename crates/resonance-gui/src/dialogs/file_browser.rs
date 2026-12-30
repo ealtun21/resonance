@@ -54,7 +54,9 @@ enum Library {
 impl Library {
     const fn of(purpose: &Purpose) -> Self {
         match purpose {
-            Purpose::LoadPreset | Purpose::LoadIr | Purpose::Export(_) => Self::Presets,
+            Purpose::LoadPreset | Purpose::LoadProfile | Purpose::LoadIr | Purpose::Export(_) => {
+                Self::Presets
+            }
             Purpose::LoadMeasurement | Purpose::ImportTarget => Self::Curves,
         }
     }
@@ -78,6 +80,7 @@ impl Library {
 const fn wanted_files(purpose: &Purpose) -> &'static str {
     match purpose {
         Purpose::LoadPreset => "No .fac, .txt or .toml files in this folder.",
+        Purpose::LoadProfile => "No .toml files in this folder.",
         Purpose::LoadIr => "No .wav files in this folder.",
         Purpose::LoadMeasurement | Purpose::ImportTarget | Purpose::Export(_) => {
             "This folder has no files yet."

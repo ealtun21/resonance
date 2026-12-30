@@ -495,7 +495,7 @@ impl Session {
             Purpose::LoadMeasurement => self.load_measurement(&path),
             Purpose::ImportTarget => self.import_target(&path),
             // The model loads these itself.
-            Purpose::LoadPreset | Purpose::LoadIr | Purpose::Export(_) => {}
+            Purpose::LoadPreset | Purpose::LoadProfile | Purpose::LoadIr | Purpose::Export(_) => {}
         }
     }
 

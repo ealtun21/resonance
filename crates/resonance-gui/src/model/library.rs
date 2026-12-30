@@ -471,6 +471,7 @@ impl Model {
                 self.current_profile().unwrap_or("resonance").to_owned()
             }
             Purpose::LoadPreset
+            | Purpose::LoadProfile
             | Purpose::LoadIr
             | Purpose::LoadMeasurement
             | Purpose::ImportTarget => String::new(),
@@ -564,7 +565,7 @@ impl Model {
     fn load_picked(&mut self, purpose: Purpose, path: PathBuf) -> Action {
         self.close_dialog();
         match purpose {
-            Purpose::LoadPreset => self.import_preset(path),
+            Purpose::LoadPreset | Purpose::LoadProfile => self.import_preset(path),
             Purpose::LoadIr => {
                 self.load_convolution(path);
                 Action::Started

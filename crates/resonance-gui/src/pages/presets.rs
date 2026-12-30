@@ -650,7 +650,7 @@ impl Presets {
                         )
                         .flex_1()
                         .min_w_0()
-                        .on_click(files(Purpose::LoadPreset)),
+                        .on_click(files(Purpose::LoadProfile)),
                     )
                     .child(
                         import_box(
@@ -965,7 +965,7 @@ impl Presets {
             })
             .child(dot)
             .child(
-                icon(device_icon(&node))
+                icon(device_icon(&node, &label))
                     .size(t.size.icon_lg)
                     .color(if live { t.accent } else { t.neutral.s500 }),
             )
@@ -1137,12 +1137,16 @@ fn profile_meta(saved: Option<&SavedProfile>, measured: bool) -> String {
     .join(" · ")
 }
 
-fn device_icon(node: &str) -> Icon {
+fn device_icon(node: &str, label: &str) -> Icon {
+    let label = label.to_lowercase();
+    if label.contains("headphone") || label.contains("headset") {
+        return Icon::Headphones;
+    }
     match device_transport(node) {
         "Bluetooth" => Icon::Bluetooth,
         "USB" => Icon::Usb,
         "HDMI" => Icon::Monitor,
-        _ => Icon::SpeakerHigh,
+        _ => Icon::SpeakerHifi,
     }
 }
 
@@ -1451,6 +1455,29 @@ mod tests {
         let name = testing::bounds(cx, "preview-name");
         assert!(name.size.width > gpui::px(100.0));
         assert!(name.right() < gpui::px(900.0 - 18.0), "{name:?}");
+    }
+
+    #[test]
+    fn a_device_has_the_icon_of_its_kind() {
+        let icon = |label| device_icon("alsa_output.pci", label);
+        assert_eq!(icon("My Headphones"), Icon::Headphones);
+        assert_eq!(icon("Speakers"), Icon::SpeakerHifi);
+        assert_eq!(device_icon("bluez.x", "Buds"), Icon::Bluetooth);
+    }
+
+    #[gpui::test]
+    fn each_import_box_opens_a_dialog_with_its_name(cx: &mut TestAppContext) {
+        let (app, _page, cx) = testing::open(cx, Session::sample(), Presets::new);
+        for (button, title) in [
+            ("load-preset", "Load preset"),
+            ("load-profile", "Load profile"),
+        ] {
+            testing::click(cx, button);
+            let shown = cx.read(|cx| app.model(cx).dialog().unwrap().purpose().title());
+            assert_eq!(shown, title);
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
     }
 
     #[gpui::test]

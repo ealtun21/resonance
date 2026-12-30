@@ -41,6 +41,8 @@ pub(crate) enum ExportSource {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Purpose {
     LoadPreset,
+    /// A preset too, but only a file in this program's own format.
+    LoadProfile,
     LoadIr,
     LoadMeasurement,
     ImportTarget,
@@ -51,6 +53,7 @@ impl Purpose {
     pub(crate) const fn title(&self) -> &'static str {
         match self {
             Self::LoadPreset => "Load preset",
+            Self::LoadProfile => "Load profile",
             Self::LoadIr => "Load impulse response",
             Self::LoadMeasurement => "Load measurement file",
             Self::ImportTarget => "Import target curve",
@@ -60,7 +63,7 @@ impl Purpose {
     }
 
     pub(crate) const fn has_preview(&self) -> bool {
-        matches!(self, Self::LoadPreset | Self::LoadIr)
+        matches!(self, Self::LoadPreset | Self::LoadProfile | Self::LoadIr)
     }
 
     pub(crate) const fn is_save(&self) -> bool {
@@ -78,6 +81,7 @@ impl Purpose {
     const fn filter(&self) -> Filter {
         match self {
             Self::LoadPreset => Filter::Only(PRESET_EXTS),
+            Self::LoadProfile => Filter::Only(&["toml"]),
             Self::LoadIr => Filter::Only(IR_EXTS),
             Self::LoadMeasurement | Self::ImportTarget | Self::Export(_) => Filter::Everything,
         }
@@ -85,7 +89,9 @@ impl Purpose {
 
     fn start(&self) -> (PathBuf, Missing) {
         match self {
-            Self::LoadPreset | Self::Export(_) => (paths::user_preset_dir(), Missing::Create),
+            Self::LoadPreset | Self::LoadProfile | Self::Export(_) => {
+                (paths::user_preset_dir(), Missing::Create)
+            }
             Self::LoadIr => (home_dir(), Missing::UseParent),
             Self::LoadMeasurement | Self::ImportTarget => {
                 (paths::user_curve_dir(), Missing::Create)
