@@ -1,20 +1,40 @@
-use gpui::{App, Context, Window, WindowOptions, div, prelude::*, rgb};
+mod icons;
+mod theme;
 
-struct Hello;
+use gpui::{App, Context, Window, WindowOptions, div, prelude::*};
 
-impl Render for Hello {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+use theme::{ActiveTheme, TextRole, TextStyleExt, Theme};
+
+struct Placeholder;
+
+impl Render for Placeholder {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme();
         div()
             .size_full()
-            .bg(rgb(0x0020_2020))
-            .text_color(rgb(0x00ff_ffff))
-            .child("hello")
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(t.space.s9)
+            .bg(t.bg)
+            .text_spec(t.role(TextRole::Wordmark))
+            .child(
+                icons::icon(icons::Icon::BrandWave)
+                    .size(t.size.icon_nav)
+                    .color(t.accent),
+            )
+            .child("Resonance")
     }
 }
 
 fn main() {
-    gpui_platform::application().run(|cx: &mut App| {
-        cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Hello))
-            .detach_and_log_err(cx);
-    });
+    gpui_platform::application()
+        .with_assets(icons::Assets)
+        .run(|cx: &mut App| {
+            if let Err(error) = theme::init(Theme::default(), cx) {
+                eprintln!("resonance-gui: loading the embedded fonts failed: {error:#}");
+            }
+            cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Placeholder))
+                .detach_and_log_err(cx);
+        });
 }
