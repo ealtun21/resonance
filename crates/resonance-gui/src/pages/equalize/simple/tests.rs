@@ -90,7 +90,8 @@ fn a_failed_tune_is_told_in_plain_words() {
     let no_match = TuneError::NoMatch {
         query: "hd 9000".into(),
     };
-    assert!(tune_error_text(&no_match).contains("“hd 9000”"));
+    let text = tune_error_text(&no_match);
+    assert!(text.contains("“hd 9000”") && text.contains("AutoEq / squig.link"));
     let download = TuneError::Download {
         model: "Sennheiser HD600".into(),
         detail: "fetch failed: 404".into(),

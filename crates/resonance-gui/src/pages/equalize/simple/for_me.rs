@@ -83,8 +83,9 @@ pub(super) fn tune_error_text(error: &TuneError) -> String {
             format!("The headphone list could not be loaded. {CHECK}")
         }
         TuneError::NoMatch { query } => format!(
-            "No headphone called “{query}” was found. Check the spelling, or pick one from \
-             the list as you type."
+            "“{query}” is not in the sources that are switched on. Check the spelling, or switch \
+             on more sources: under Presets > AutoEq / squig.link, or in the squig.link browser \
+             under Advanced > Reference."
         ),
         TuneError::Download { model, .. } => format!(
             "The measurement of {model} could not be fetched. Try again, or pick another \
@@ -497,7 +498,7 @@ impl Simple {
                     .child("Loading the headphone list…")
                     .into_any_element()
             } else {
-                line.child("No headphone with that name. Check the spelling.")
+                line.child("Not in this list. Press Enter to see where else to look.")
                     .into_any_element()
             }]
         } else {
