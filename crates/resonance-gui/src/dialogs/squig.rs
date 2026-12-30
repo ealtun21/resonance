@@ -424,6 +424,12 @@ pub(crate) struct SquigBrowser {
     fetched_before: u64,
 }
 
+/// What was searched for last: the browser opens with it again.
+#[derive(Clone)]
+struct LastQuery(String);
+
+impl gpui::Global for LastQuery {}
+
 impl SquigBrowser {
     pub(crate) fn new(app: AppHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         request_catalogue(&app, cx);
@@ -443,6 +449,12 @@ impl SquigBrowser {
             fetched_before: app.read(cx).reference().measurements_fetched(),
             app,
         };
+        if let Some(LastQuery(query)) = cx.try_global().cloned() {
+            browser.search.update(cx, |search, cx| {
+                search.set_text(query, cx);
+                search.select_all(cx);
+            });
+        }
         let items = browser.matching(cx);
         browser.results.refresh(items.into_iter());
         browser
@@ -497,6 +509,8 @@ impl SquigBrowser {
     }
 
     fn search_changed(&mut self, cx: &mut Context<Self>) {
+        let query = self.search.read(cx).text().to_string();
+        cx.set_global(LastQuery(query));
         let items = self.matching(cx);
         self.results.replace(items.into_iter());
         cx.notify();
@@ -725,6 +739,12 @@ pub(super) mod tests {
         assert_eq!(asked(&requests), ["fetch Sennheiser HD650"]);
         cx.simulate_input("zzz");
         assert!(testing::shown(cx, "no-results"));
+        cx.update(|window, cx| {
+            crate::kit::dialog::close(window, cx);
+            open(&app, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(testing::shown(cx, "no-results"), "the search is kept");
     }
 
     #[gpui::test]
