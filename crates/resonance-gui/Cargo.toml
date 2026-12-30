@@ -20,8 +20,10 @@ hound = { workspace = true }
 resonance-reference = { path = "../resonance-reference" }
 # AutoEQ fit (LGPL-3.0 — Rust port of peqdb/autoeq-c; see that crate).
 resonance-autoeq = { path = "../resonance-autoeq" }
-eframe = { workspace = true }
-egui = { workspace = true }
+# UI framework. Pinned exactly: gpui is pre-1.0 and its minor releases break API.
+# Linux needs only the two display-server features (text is cosmic-text, drawing is wgpu).
+gpui = { version = "=0.3.0", default-features = false, features = ["wayland", "x11"] }
+gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 postcard = { workspace = true }
@@ -29,24 +31,6 @@ toml = { workspace = true }
 anyhow = { workspace = true }
 # squig.link measurement downloader (background thread).
 ureq = { workspace = true }
-# PNG encoder, used only by the `--dump-iconset` build helper. The image
-# crate is already pulled in transitively by eframe; depending on its
-# `png` feature directly costs nothing in binary size.
-image = { version = "0.25", default-features = false, features = ["png"] }
-
-# macOS: reposition the native traffic-light buttons so they centre vertically in
-# our (taller, unified) toolbar. Reuses the objc2 stack winit already compiles —
-# no new crates are downloaded; we just enable the classes we message.
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = [
-    "NSApplication",
-    "NSResponder",
-    "NSWindow",
-    "NSView",
-    "NSControl",
-    "NSButton",
-] }
 
 [lints]
 workspace = true

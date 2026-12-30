@@ -101,11 +101,6 @@ tokio = { version = "1", default-features = false, features = [
 ratatui = "0.30"
 crossterm = "0.29"
 
-# GUI
-# `persistence` lets eframe save egui memory (panel sizes, etc.) between runs.
-eframe = { version = "0.34", features = ["persistence"] }
-egui = "0.34"
-
 # Audio / PipeWire (Linux backend; gated to cfg(target_os = "linux") in
 # `crates/resonance-daemon/Cargo.toml`).
 pipewire = "0.10"
