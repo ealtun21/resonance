@@ -22,7 +22,7 @@ use crate::model::actions::{
 use crate::model::event::Changes;
 use crate::model::format;
 use crate::model::labels::{AdvancedFeature, channel_tag};
-use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tokens};
+use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tokens, freq_color};
 
 const TYPES: [BandType; 8] = [
     BandType::Peaking,
@@ -346,6 +346,7 @@ impl BandEditor {
         let freq = NumberField::new(name("freq"), band.freq, freq_range(band.freq))
             .decimals(0)
             .format(format::freq)
+            .color(freq_color(band.freq))
             .drag_speed(2.0)
             .min_width(value_width(9, t))
             .label("Frequency")
@@ -854,5 +855,26 @@ mod tests {
             audition_icon(AuditionMode::Solo),
             audition_icon(AuditionMode::Listen)
         );
+    }
+
+    #[gpui::test]
+    fn the_frequency_is_tinted_by_its_pitch(cx: &mut TestAppContext) {
+        struct Underlined(Entity<BandEditor>);
+        impl Render for Underlined {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                // An underline has the colour of its text.
+                div().underline().child(self.0.clone())
+            }
+        }
+        let (app, _editor, cx) = testing::open(cx, Session::sample(), |app, window, cx| {
+            Underlined(cx.new(|cx| BandEditor::new(app, window, cx)))
+        });
+        for index in [0, 5] {
+            cx.update(|_, cx| app.update(cx, |session| session.model.select_band(index)));
+            cx.run_until_parked();
+            let tint = freq_color(band(&app, index, cx).freq);
+            let drawn = cx.update(|window, _| window.painted_underlines());
+            assert!(drawn.iter().any(|line| line.color == tint), "{index}");
+        }
     }
 }
