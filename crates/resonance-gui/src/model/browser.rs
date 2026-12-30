@@ -8,7 +8,7 @@ use super::profiles::{ProfileName, default_band, read_profile, with_causes};
 use crate::curve::{CurvePoint, Response, ViewRange};
 use async_channel::Sender as EventSender;
 use resonance_dsp::filter::FilterType;
-use resonance_ipc::{BandState, paths};
+use resonance_ipc::{BandState, FxEffectId, paths};
 use resonance_preset::{apo::parse_apo, fac::parse_fac, graphic::graphic_eq_summary};
 use std::collections::HashSet;
 use std::io::{self, Read};
@@ -760,17 +760,17 @@ fn preview_preset(preset: &resonance_preset::model::Preset) -> Vec<String> {
         "Effects".to_owned(),
     ];
     let fx = &preset.effects;
-    for (label, effect) in [
-        ("Fidelity", &fx.fidelity),
-        ("Ambience", &fx.ambience),
-        ("Surround", &fx.surround),
-        ("DynBoost", &fx.dynamic_boost),
-        ("Bass", &fx.bass),
+    for (label, id, effect) in [
+        ("Fidelity", FxEffectId::Fidelity, &fx.fidelity),
+        ("Ambience", FxEffectId::Ambience, &fx.ambience),
+        ("Surround", FxEffectId::Surround, &fx.surround),
+        ("DynBoost", FxEffectId::DynamicBoost, &fx.dynamic_boost),
+        ("Bass", FxEffectId::Bass, &fx.bass),
     ] {
         let mark = if effect.enabled { "on " } else { "off" };
         out.push(format!(
             " {mark} {label:<9} {:>5}",
-            format::percent(effect.intensity)
+            format::effect_amount(id, effect.intensity)
         ));
     }
     out.push(String::new());

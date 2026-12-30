@@ -261,7 +261,7 @@ impl Effects {
         let percent = div()
             .text_spec(t.role(TextRole::MonoControl))
             .text_color(if on { t.neutral.s400 } else { t.text_muted })
-            .child(amount_text(effect, amount));
+            .child(format::effect_amount(effect, amount));
         let accordion = Accordion::new("detail", format!("{} details", effect.label()), open)
             .head(help(description(effect), cx).flex_1().min_w_0())
             .on_toggle(cx.listener(move |this, open, _, cx| {
@@ -648,15 +648,6 @@ impl Render for Effects {
     }
 }
 
-/// Only a two-way effect carries a sign.
-fn amount_text(effect: FxEffectId, amount: f64) -> String {
-    if effect.is_bipolar() {
-        format::percent(amount)
-    } else {
-        format::volume(amount)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -749,17 +740,5 @@ mod tests {
         assert_eq!(state(&app, cx).dither_bits, None);
         set(cx, false);
         assert!(!shown(cx, "dither-16") && shown(cx, "ir-load"));
-    }
-
-    #[test]
-    fn only_two_way_effects_show_a_sign() {
-        use resonance_ipc::FxEffectId;
-
-        assert_eq!(super::amount_text(FxEffectId::Fidelity, 0.0), "0%");
-        assert_eq!(super::amount_text(FxEffectId::Bass, 0.5), "+50%");
-        assert_eq!(
-            super::amount_text(FxEffectId::Surround, -0.5),
-            "\u{2212}50%"
-        );
     }
 }

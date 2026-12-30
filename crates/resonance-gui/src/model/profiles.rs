@@ -348,8 +348,8 @@ pub(crate) fn diff(saved: &ProfileSummary, live: &DaemonState) -> Vec<Change> {
     for id in FxEffectId::ALL {
         out.edited(
             id.label(),
-            effect_text(saved.effects.get(id)),
-            effect_text(live.effects.get(id)),
+            effect_text(id, saved.effects.get(id)),
+            effect_text(id, live.effects.get(id)),
         );
     }
     out.edited("EQ phase", saved.phase.label(), live.phase.label());
@@ -492,8 +492,8 @@ fn dynamics_text(band: &BandState) -> String {
     )
 }
 
-fn effect_text((intensity, enabled): (f64, bool)) -> String {
-    let percent = format::percent(intensity);
+fn effect_text(effect: FxEffectId, (intensity, enabled): (f64, bool)) -> String {
+    let percent = format::effect_amount(effect, intensity);
     if enabled {
         percent
     } else {
