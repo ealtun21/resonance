@@ -1768,3 +1768,31 @@ fn a_right_click_does_not_end_a_left_drag(cx: &mut TestAppContext) {
         assert_eq!(ends(cx), (2, 2), "{control}");
     }
 }
+
+#[gpui::test]
+fn a_control_disabled_while_dragged_ends_its_gesture(cx: &mut TestAppContext) {
+    let (host, cx) = pair(cx, 50.0, PERCENT, Fill::FromMin);
+    for control in ["slider", "number"] {
+        set_value(cx, &host, 50.0);
+        let at = center(cx, control);
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        drag_to(cx, at + point(px(24.0), px(0.0)));
+        for disabled in [true, false] {
+            host.update(cx, |host, cx| {
+                host.state.disabled = disabled;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            host.read_with(cx, |host, _| {
+                let gesture = &host.state.gesture;
+                assert!(gesture.value > 50.0, "{control}");
+                assert_eq!(gesture.begins, 1, "{control}");
+                assert_eq!(gesture.ends, vec![gesture.value], "{control}");
+            });
+        }
+        // Usable again, but the old press is over.
+        drag_to(cx, at + point(px(48.0), px(0.0)));
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        host.read_with(cx, |host, _| assert_eq!(host.state.gesture.ends.len(), 1));
+    }
+}

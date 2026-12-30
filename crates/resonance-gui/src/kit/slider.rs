@@ -451,6 +451,13 @@ fn pointer_layer(
     .size_full()
 }
 
+/// Ends the drag of a slider that was disabled under the pointer: its release is not heard.
+fn end_drag(state: &Entity<SliderState>, gesture: Gesture, window: &Window, cx: &mut App) {
+    if let Some(drag) = state.update(cx, |state, _| state.drag.take()) {
+        window.defer(cx, move |window, cx| gesture.end(drag.last, window, cx));
+    }
+}
+
 /// Adds what both sliders share to their root: focus, keys, wheel, accessibility.
 fn slider_root(
     root: Stateful<Div>,
@@ -724,7 +731,9 @@ impl RenderOnce for Slider {
             .min_w(knob * 4.0)
             .child(rail);
         if self.disabled {
-            return root.opacity(t.disabled_opacity);
+            let root = root.opacity(t.disabled_opacity);
+            end_drag(&state, self.gesture, window, cx);
+            return root;
         }
         slider_root(
             root,
@@ -886,7 +895,9 @@ impl RenderOnce for VSlider {
             .h(t.size.vtrack_h + knob)
             .child(rail);
         if self.disabled {
-            return root.opacity(t.disabled_opacity);
+            let root = root.opacity(t.disabled_opacity);
+            end_drag(&state, self.gesture, window, cx);
+            return root;
         }
         slider_root(
             root,

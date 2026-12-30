@@ -406,7 +406,14 @@ impl RenderOnce for NumberField {
             .aria_max_numeric_value(range.max())
             .aria_numeric_value_step(range.step());
         if self.disabled {
-            return field.opacity(t.disabled_opacity).child(shown);
+            let field = field.opacity(t.disabled_opacity).child(shown);
+            // Disabled under the pointer: the release is not heard.
+            if let Some(drag) = state.update(cx, |state, _| state.drag.take())
+                && drag.moved
+            {
+                window.defer(cx, move |window, cx| gesture.end(drag.last, window, cx));
+            }
+            return field;
         }
         if editing {
             let parse = self.parse;
