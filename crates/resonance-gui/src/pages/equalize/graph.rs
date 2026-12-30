@@ -720,6 +720,9 @@ struct Plot {
     axis: DbAxis,
     /// Whether the axis has been put on the stop of real content yet.
     axis_placed: bool,
+    /// The peak the axis keeps to while a node is moved. A scale that followed the node
+    /// would move it under a still pointer, and so the scale again, up to the limit.
+    held_peak: Option<f64>,
     gesture: Gesture,
     hover: Option<usize>,
     eq_hidden: bool,
@@ -762,6 +765,7 @@ impl Plot {
             view: ViewRange::FULL,
             axis: DbAxis::default(),
             axis_placed: false,
+            held_peak: None,
             gesture: Gesture::Idle,
             hover: None,
             eq_hidden: false,
@@ -940,6 +944,7 @@ impl Plot {
                         return;
                     }
                     self.app.update(cx, |session| session.model.begin_gesture());
+                    self.held_peak = Some(self.curves.peak);
                 }
                 self.gesture = Gesture::Move {
                     band,
@@ -982,8 +987,7 @@ impl Plot {
         }
     }
 
-    /// Put the dragged band under the pointer. Also run while the dB axis glides, so
-    /// that the node stays there.
+    /// Put the dragged band under the pointer.
     fn follow_pointer(&mut self, cx: &mut Context<Self>) {
         let Gesture::Move {
             band,
@@ -1017,6 +1021,7 @@ impl Plot {
     }
 
     fn finish(&mut self, cx: &mut Context<Self>) {
+        self.held_peak = None;
         match std::mem::replace(&mut self.gesture, Gesture::Idle) {
             Gesture::Move {
                 phase: DragPhase::Editing,
@@ -1069,6 +1074,11 @@ impl Plot {
         }
     }
 
+    /// What the dB axis has to show.
+    fn axis_peak(&self) -> f64 {
+        self.held_peak.unwrap_or(self.curves.peak)
+    }
+
     /// Ask for the next step of the dB axis glide and the normalise morph while either
     /// has a way to go.
     fn keep_moving(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1090,8 +1100,7 @@ impl Plot {
             });
         }
         if self.axis.is_animating() {
-            self.axis.advance(self.curves.peak, dt);
-            self.follow_pointer(cx);
+            self.axis.advance(self.axis_peak(), dt);
         }
         cx.notify();
     }
@@ -1512,7 +1521,7 @@ impl Render for Plot {
             self.refresh(cx);
         }
         // Picks the stop for the content; the steps do the gliding.
-        self.axis.advance(self.curves.peak, Duration::ZERO);
+        self.axis.advance(self.axis_peak(), Duration::ZERO);
         self.keep_moving(window, cx);
         let t = cx.theme().clone();
         div()

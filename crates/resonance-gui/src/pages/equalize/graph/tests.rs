@@ -659,9 +659,17 @@ fn a_meter_frame_repaints_only_the_spectrum(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_node_stays_under_the_pointer_while_the_axis_glides(cx: &mut TestAppContext) {
+fn the_axis_waits_for_the_release_of_a_dragged_node(cx: &mut TestAppContext) {
     let mut bench = bench(cx, Session::sample());
     let range = |bench: &Bench| bench.plot.read_with(bench.cx, |plot, _| plot.axis.range());
+    // A long step of the glide, as the frames of a second would make.
+    let glide = |bench: &mut Bench| {
+        bench.plot.update(bench.cx, |plot, cx| {
+            plot.stepping = Instant::now().checked_sub(SNAP);
+            plot.step(cx);
+        });
+        bench.cx.run_until_parked();
+    };
     assert!(close(range(&bench), 18.0, 1e-9));
 
     // Up to the top of the plot: more than the axis shows with headroom.
@@ -672,18 +680,18 @@ fn the_node_stays_under_the_pointer_while_the_axis_glides(cx: &mut TestAppContex
     let raised = bench.band(3).gain_db;
     assert!(raised > 17.0, "{raised}");
 
-    // A long step of the glide: the axis is on its new stop, the band where the pointer is.
-    bench.plot.update(bench.cx, |plot, cx| {
-        plot.stepping = Instant::now().checked_sub(SNAP);
-        plot.step(cx);
-    });
-    bench.cx.run_until_parked();
-    assert!(close(range(&bench), 24.0, 1e-9), "{}", range(&bench));
-    let (_, gain) = bench.frame().value_at(top);
-    assert!(close(bench.band(3).gain_db, gain, 1e-6));
-    assert!(gain > raised + 4.0);
+    // Held there, nothing moves: a scale that grew would push the gain up on its own.
+    for _ in 0..5 {
+        glide(&mut bench);
+    }
+    assert!(close(range(&bench), 18.0, 1e-9), "{}", range(&bench));
+    assert!(close(bench.band(3).gain_db, raised, 1e-12));
 
+    // Let go, and the axis makes room.
     bench.up(top, MouseButton::Left);
+    glide(&mut bench);
+    assert!(close(range(&bench), 24.0, 1e-9), "{}", range(&bench));
+    assert!(close(bench.band(3).gain_db, raised, 1e-12));
     bench.undo();
     assert!(!bench.can_undo());
 }
