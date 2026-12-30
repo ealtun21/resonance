@@ -17,9 +17,9 @@ use crate::icons::{Icon, icon};
 use crate::kit::{self, DialogLayer, Spinner, ToastTone, chrome, dialog};
 use crate::model::browser::{ExportSource, Purpose};
 use crate::model::event::Changes;
-use crate::model::library::{Action, QuitDecision};
+use crate::model::library::QuitDecision;
 use crate::model::prefs::{Page, UiMode, WindowSize};
-use crate::model::{Connection, StatusKind};
+use crate::model::{Connection, Model, StatusKind};
 use crate::pages::effects::Effects;
 use crate::pages::equalize::Equalize;
 use crate::pages::mixer::Mixer;
@@ -311,11 +311,7 @@ impl Shell {
             return;
         };
         let action = self.app.update(cx, |session| {
-            match session.model.save_profile(&name) {
-                // Writing over the loaded profile is what saving means: no question.
-                Action::Confirm(overwrite) => session.model.confirm(overwrite),
-                done @ (Action::Started | Action::Refused) => done,
-            }
+            save::save_as(&mut session.model, &name, Model::save_profile)
         });
         confirm::resolve(&self.app, action, window, cx);
     }

@@ -375,6 +375,22 @@ impl Shell {
             (None, false) => "No profile loaded".to_owned(),
         };
         let hover = t.accent_ramp.s700;
+        // Always there, so that the bar does not shift with the first edit. The hint is
+        // on the dot alone: on the whole box it would lie over the open list.
+        let dot = div()
+            .id("unsaved")
+            .flex()
+            .flex_none()
+            .items_center()
+            .h_full()
+            .child(
+                div()
+                    .size(t.size.dot)
+                    .rounded(t.size.dot)
+                    .bg(if dirty { t.warn } else { t.neutral.s700 })
+                    .when(dirty, |dot| dot.debug_selector(|| "unsaved".into())),
+            );
+        let dot = kit::with_tooltip(dot, dirty.then(|| "Unsaved changes".into()), cx);
         let trigger = div()
             .id(id)
             .track_focus(&focus)
@@ -399,16 +415,8 @@ impl Shell {
                 t.text_muted
             })
             .role(Role::Button)
-            .aria_label(SharedString::from(hint.clone()))
-            // Always there, so that the bar does not shift with the first edit.
-            .child(
-                div()
-                    .flex_none()
-                    .size(t.size.dot)
-                    .rounded(t.size.dot)
-                    .bg(if dirty { t.warn } else { t.neutral.s700 })
-                    .when(dirty, |dot| dot.debug_selector(|| "unsaved".into())),
-            )
+            .aria_label(SharedString::from(hint))
+            .child(dot)
             .child(div().flex_1().min_w_0().truncate().child(name))
             .child(
                 icon(Icon::CaretDown)
@@ -416,7 +424,6 @@ impl Shell {
                     .color(t.neutral.s500),
             )
             .children(kit::focus_ring(&focus, t.radius.control, window, cx));
-        let trigger = kit::with_tooltip(trigger, Some(hint.into()), cx);
         let profiles = model.profiles().iter().map(|profile| {
             let glyph = if Some(profile.as_str()) == current {
                 Icon::BookmarkSimpleFill

@@ -23,6 +23,21 @@ impl Render for NameField {
     }
 }
 
+/// Save under `name` with `save`. Writing over the profile that is loaded is what saving
+/// means, so that goes without the question another existing name gets.
+pub(super) fn save_as(
+    model: &mut Model,
+    name: &str,
+    save: impl Fn(&mut Model, &str) -> Action,
+) -> Action {
+    match save(model, name) {
+        Action::Confirm(overwrite) if model.current_profile() == Some(name.trim()) => {
+            model.confirm(overwrite)
+        }
+        action @ (Action::Started | Action::Refused | Action::Confirm(_)) => action,
+    }
+}
+
 /// Show `dialog` with a name field holding `suggested`, ready to be typed over, and a
 /// button `label` that hands the name to `save`. A name the model refuses keeps the
 /// dialog open to be corrected.
@@ -41,7 +56,7 @@ fn ask(
         let (app, name) = (app.clone(), name.clone());
         move |window, cx| {
             let typed = name.read(cx).text();
-            let action = app.update(cx, |session| save(&mut session.model, &typed));
+            let action = app.update(cx, |session| save_as(&mut session.model, &typed, &save));
             if action != Action::Refused {
                 dialog::close(window, cx);
                 confirm::resolve(&app, action, window, cx);
