@@ -662,6 +662,19 @@ impl Session {
         session
     }
 
+    /// The commands sent to the daemon since the last call.
+    pub(crate) fn sent(&mut self) -> Vec<resonance_ipc::Command> {
+        let workers = self.workers.as_ref().expect("a session without threads");
+        workers
+            .requests
+            .try_iter()
+            .filter_map(|request| match request {
+                super::worker::Request::Send(command) => Some(command),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The daemon answers with `state`.
     pub(crate) fn connect(&mut self, state: resonance_ipc::DaemonState) {
         let event = super::worker::DaemonEvent::State(Box::new(state));
