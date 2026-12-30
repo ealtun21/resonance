@@ -117,10 +117,6 @@ pub(crate) const fn plural_s(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
-pub(crate) fn auto_load_meta(mapped: usize) -> String {
-    format!("auto-loads on {mapped} device{}", plural_s(mapped))
-}
-
 /// `10 bands · −6.9 dB`
 pub(crate) fn bands_meta(bands: usize, preamp_db: f64) -> String {
     format!(
@@ -220,8 +216,6 @@ mod tests {
 
     #[test]
     fn plural_and_meta_strings() {
-        assert_eq!(auto_load_meta(1), "auto-loads on 1 device");
-        assert_eq!(auto_load_meta(3), "auto-loads on 3 devices");
         assert_eq!(bands_meta(1, -6.9), "1 band · \u{2212}6.9 dB");
     }
 

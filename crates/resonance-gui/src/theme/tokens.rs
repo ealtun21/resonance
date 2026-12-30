@@ -269,8 +269,6 @@ pub(crate) struct Sizes {
 /// Durations and the easing curve.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Motion {
-    /// 150 ms: hover and press transitions.
-    pub(crate) hover: Duration,
     /// 350 ms: things that glide (tour ring, toast, dialog).
     pub(crate) glide: Duration,
     pub(crate) tooltip_delay: Duration,
@@ -595,7 +593,6 @@ const SIZES: Sizes = Sizes {
 };
 
 const MOTION: Motion = Motion {
-    hover: Duration::from_millis(150),
     glide: Duration::from_millis(350),
     tooltip_delay: Duration::from_millis(500),
     toast: Duration::from_secs(4),

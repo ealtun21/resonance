@@ -194,7 +194,7 @@ fn a_snapshot_reports_only_what_differs() {
     let mut rig = Rig::offline();
     let first = rig.poll();
     assert!(first.contains(Changes::CONNECTION | Changes::STATE | Changes::METERS));
-    assert_eq!(rig.requests(), [Request::RefreshPresets]);
+    assert_eq!(rig.requests(), []);
     assert_eq!(rig.poll(), Changes::NONE);
 
     rig.daemon.meters.out_peak = 0.9;
@@ -445,7 +445,7 @@ fn undo_and_redo_say_what_they_changed() {
             "Bass effect",
         ),
         (|m| m.load_convolution("/x.wav".into()), "impulse response"),
-        (|m| m.apply_eq(-4.0, Vec::new()), "Auto-EQ"),
+        (fit_nothing, "Auto-EQ"),
         (Model::reset_effects, "effects reset"),
         (
             |m| assert_eq!(m.load_profile("Late Night"), Action::Started),
@@ -579,11 +579,26 @@ fn plain_sends_are_neither_undoable_nor_unsaved() {
     assert!(state.sinks[1].muted);
 }
 
+/// The step an Auto-EQ result takes, here one that removes every band.
+fn fit_nothing(model: &mut Model) {
+    if let Some(current) = model.chain_snapshot() {
+        model.restore(
+            "Auto-EQ".into(),
+            Snapshot {
+                preamp_db: -4.0,
+                enabled: true,
+                bands: Vec::new(),
+                ..current
+            },
+        );
+    }
+}
+
 #[test]
 fn fitted_eq_is_one_step_and_an_identical_one_is_none() {
     let mut rig = Rig::new();
-    rig.model.apply_eq(-4.0, Vec::new());
-    rig.model.apply_eq(-4.0, Vec::new());
+    fit_nothing(&mut rig.model);
+    fit_nothing(&mut rig.model);
     assert_eq!(rig.commands().len(), 1);
     assert!(rig.bands().is_empty());
     rig.model.undo();
@@ -1724,7 +1739,6 @@ fn hidden_but_active_features_are_named() {
     assert_eq!(rig.model.advanced_hint().as_deref(), Some("adv: ir"));
     rig.model.update_prefs(|p| p.ui_mode = UiMode::Simple);
     assert_eq!(rig.model.advanced_hint().as_deref(), Some("adv: dither ir"));
-    assert_eq!(rig.model.latency_frames(), 128);
 }
 
 #[test]

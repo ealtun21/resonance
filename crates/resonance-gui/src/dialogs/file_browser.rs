@@ -733,7 +733,7 @@ impl FileBrowser {
                         div()
                             .flex_none()
                             .text_spec(t.role(TextRole::MonoSmall))
-                            .child(self.purpose.save_suffix()),
+                            .child(Purpose::SAVE_SUFFIX),
                     )
                     .on_change(cx.listener(|this, text: &SharedString, _, cx| {
                         this.change(cx, |dialog| dialog.filename = text.to_string());

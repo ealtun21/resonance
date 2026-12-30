@@ -190,12 +190,6 @@ fn adjustment_scales_have_the_true_zero() {
     near(Adjustment::Bass.zero_position(), 0.4, 1e-12);
     near(Adjustment::Ear.zero_position(), 0.5, 1e-12);
     near(Adjustment::Treble.zero_position(), 0.5, 1e-12);
-    for a in Adjustment::ALL {
-        for p in [0.0, 0.3, 1.0] {
-            near(a.position_of(a.value_at(p)), p, 1e-12);
-        }
-        near(a.value_at(7.0), a.range().1, 1e-12);
-    }
     assert_eq!(Adjustment::Tilt.format(-0.8), "\u{2212}0.80 dB/oct");
     assert_eq!(Adjustment::Bass.format(4.0), "+4.0 dB");
 }

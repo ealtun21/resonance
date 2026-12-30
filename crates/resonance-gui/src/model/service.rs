@@ -26,7 +26,6 @@ pub(crate) enum ServiceAction {
     EnableAutostart,
     /// Also stops the daemon.
     DisableAutostart,
-    Install,
     StartTray,
     StopTray,
     EnableTrayAutostart,
@@ -41,7 +40,6 @@ impl ServiceAction {
             Self::Restart => "Daemon restarted",
             Self::EnableAutostart => "Daemon starts at login",
             Self::DisableAutostart => "Daemon no longer starts at login",
-            Self::Install => "Daemon service installed",
             Self::StartTray => "Tray started",
             Self::StopTray => "Tray stopped",
             Self::EnableTrayAutostart => "Tray starts at login",
@@ -55,7 +53,6 @@ impl ServiceAction {
             Self::Stop => "Could not stop the daemon",
             Self::Restart => "Could not restart the daemon",
             Self::EnableAutostart | Self::DisableAutostart => "Could not change daemon autostart",
-            Self::Install => "Could not install the daemon service",
             Self::StartTray => "The tray could not start",
             Self::StopTray => "Could not stop the tray",
             Self::EnableTrayAutostart | Self::DisableTrayAutostart => {
@@ -75,8 +72,7 @@ impl ServiceAction {
             | Self::Stop
             | Self::Restart
             | Self::EnableAutostart
-            | Self::DisableAutostart
-            | Self::Install => false,
+            | Self::DisableAutostart => false,
         }
     }
 }
@@ -235,7 +231,6 @@ impl Backend for System {
             ServiceAction::Restart => service::restart(),
             ServiceAction::EnableAutostart => service::enable(),
             ServiceAction::DisableAutostart => service::disable(),
-            ServiceAction::Install => service::install(),
             ServiceAction::StartTray => start_tray(),
             ServiceAction::StopTray => stop_tray(),
             ServiceAction::EnableTrayAutostart => autostart::enable(),

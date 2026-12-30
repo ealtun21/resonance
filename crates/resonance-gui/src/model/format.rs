@@ -42,15 +42,6 @@ pub(crate) fn freq_compact(hz: f64) -> String {
     }
 }
 
-/// Graph axis labels: `50`, `1k`, `1.5k`, `20k`.
-pub(crate) fn freq_axis(hz: f64) -> String {
-    if hz < 1000.0 {
-        return format!("{hz:.0}");
-    }
-    let khz = (hz / 100.0).round() / 10.0;
-    format!("{khz}k")
-}
-
 /// `0.55`
 pub(crate) fn q(value: f64) -> String {
     format!("{value:.2}")
@@ -152,8 +143,6 @@ mod tests {
         assert_eq!(freq(999.7), "1.00 kHz");
         assert_eq!(freq_compact(285.0), "285Hz");
         assert_eq!(freq_compact(1000.0), "1.0kHz");
-        let axis = [20.0, 800.0, 1000.0, 1500.0, 20_000.0].map(freq_axis);
-        assert_eq!(axis, ["20", "800", "1k", "1.5k", "20k"]);
     }
 
     #[test]

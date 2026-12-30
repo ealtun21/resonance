@@ -18,14 +18,9 @@ use std::time::{Duration, SystemTime};
 
 use gpui::{App, Global, Hsla, Task, WindowAppearance};
 
-pub(crate) use color::{
-    GAIN_LIMIT_DB, Oklab, Oklch, Srgb, contrast_color, freq_color, gain_color, lerp_color,
-};
-pub(crate) use palette::{Palette, Ramp, Scheme};
-pub(crate) use tokens::{
-    ControlSize, Family, Heights, Motion, Radii, Sizes, Space, TextRole, TextSpec, TextStyleExt,
-    Tint, Tokens,
-};
+pub(crate) use color::{Srgb, freq_color, lerp_color};
+pub(crate) use palette::{Palette, Scheme};
+pub(crate) use tokens::{ControlSize, TextRole, TextSpec, TextStyleExt, Tint, Tokens};
 
 /// A selectable look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -75,11 +70,6 @@ impl Theme {
             Self::Light => "Light",
             Self::MatugenAuto => "Matugen (auto)",
         }
-    }
-
-    /// The theme stored as `label`, if it is one of ours.
-    pub(crate) fn from_label(label: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|theme| theme.label() == label)
     }
 
     /// The dot shown next to the theme's name in the picker.
@@ -241,33 +231,6 @@ fn reload_if_changed(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn labels_round_trip() {
-        for theme in Theme::ALL {
-            assert_eq!(Theme::from_label(theme.label()), Some(theme));
-        }
-    }
-
-    #[test]
-    fn old_saved_labels_still_import() {
-        for (label, theme) in [
-            ("Native (auto)", Theme::NativeAuto),
-            ("Native Dark", Theme::NativeDark),
-            ("Native Light", Theme::NativeLight),
-            ("Breeze Dark", Theme::BreezeDark),
-            ("Gruvbox", Theme::Gruvbox),
-            ("Nord", Theme::Nord),
-            ("Matrix", Theme::Matrix),
-            ("Light", Theme::Light),
-            ("Matugen (auto)", Theme::MatugenAuto),
-        ] {
-            assert_eq!(Theme::from_label(label), Some(theme));
-        }
-        assert_eq!(Theme::from_label("Solarized"), None);
-        assert_eq!(Theme::from_label("nord"), None);
-        assert_eq!(Theme::default(), Theme::Nocturne);
-    }
 
     #[test]
     fn only_the_auto_themes_poll() {

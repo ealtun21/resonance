@@ -34,8 +34,6 @@ pub(crate) enum ExportSource {
     Live,
     /// A saved profile as `.toml`.
     Saved(String),
-    /// The live bands and preamp as an APO `.txt`.
-    Apo,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +55,6 @@ impl Purpose {
             Self::LoadIr => "Load impulse response",
             Self::LoadMeasurement => "Load measurement file",
             Self::ImportTarget => "Import target curve",
-            Self::Export(ExportSource::Apo) => "Export as EqualizerAPO text",
             Self::Export(_) => "Export profile",
         }
     }
@@ -71,12 +68,7 @@ impl Purpose {
     }
 
     /// Extension of the file an export writes, with its dot.
-    pub(crate) const fn save_suffix(&self) -> &'static str {
-        match self {
-            Self::Export(ExportSource::Apo) => ".txt",
-            _ => ".toml",
-        }
-    }
+    pub(crate) const SAVE_SUFFIX: &str = ".toml";
 
     const fn filter(&self) -> Filter {
         match self {
@@ -577,7 +569,7 @@ impl FileDialog {
         if self.browser.is_loading() {
             return Choice::Nothing;
         }
-        let suffix = self.purpose.save_suffix();
+        let suffix = Purpose::SAVE_SUFFIX;
         let typed = self.filename.trim();
         let Ok(name) = ProfileName::parse(typed.strip_suffix(suffix).unwrap_or(typed)) else {
             return Choice::Nothing;
@@ -1133,10 +1125,6 @@ mod tests {
             rig.dialog.choice(),
             Choice::Overwrite(rig.path("taken.toml"))
         );
-
-        let mut apo = Rig::new(Purpose::Export(ExportSource::Apo));
-        apo.dialog.filename = "eq.txt".into();
-        assert_eq!(apo.dialog.choice(), Choice::Save(apo.path("eq.txt")));
     }
 
     #[test]

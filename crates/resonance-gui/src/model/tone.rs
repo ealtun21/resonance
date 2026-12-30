@@ -1,7 +1,7 @@
 //! Simple mode: eight named tone sliders, each backed by one EQ band, and the A/B listening test
 //! that sets them.
 
-use crate::curve::{CurvePoint, Response, ViewRange};
+use crate::curve::Response;
 use resonance_ipc::{
     BandScope, BandState, BandType, ChannelMask, Command, DaemonState, EffectsState,
 };
@@ -149,15 +149,6 @@ impl ToneValues {
             .iter()
             .zip(&other.0)
             .all(|(a, b)| (a - b).abs() < SAME_DB)
-    }
-
-    /// The real response of these tone bands, for the preview.
-    pub(crate) fn response(&self, sample_rate: f64, view: ViewRange, n: usize) -> Vec<CurvePoint> {
-        let bands: Vec<_> = ToneSlot::ALL
-            .into_iter()
-            .map(|slot| slot.band(self.get(slot)))
-            .collect();
-        Response::of(&bands, sample_rate).trace(view, n)
     }
 
     /// `bands` with the tone bands changed to these values. Everything else keeps its place.
@@ -936,14 +927,6 @@ mod tests {
         let cmd = StartingPoint::Flat.command(&s);
         run(&mut s, cmd);
         assert_eq!(s.bands, [own]);
-    }
-
-    #[test]
-    fn preview_is_the_response_of_the_tone_bands() {
-        let mut v = ToneValues::default();
-        v.set(ToneSlot::Rumble, 6.0);
-        let pts = v.response(48_000.0, ViewRange::FULL, 64);
-        assert!(pts[0].1 > 5.0 && pts[63].1.abs() < 0.1);
     }
 
     /// Bands of a variant, after checking that only tone bands differ from the snapshot.
