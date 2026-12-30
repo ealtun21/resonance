@@ -615,7 +615,7 @@ impl RenderOnce for Slider {
         let height = t.size.slider_box;
         let at = self.range.fraction(self.value);
         let (from, to) = self.range.fill_span(self.value, self.fill);
-        let tone = if self.muted { t.neutral.s700 } else { t.accent };
+        let tone = if self.muted { t.neutral.s600 } else { t.accent };
         let knob_tone = if self.muted { t.neutral.s500 } else { t.accent };
         let rail = div()
             .absolute()
@@ -637,7 +637,9 @@ impl RenderOnce for Slider {
                 div()
                     .absolute()
                     .left(relative(from))
-                    .w(relative(to - from))
+                    .right(relative(1.0 - to))
+                    // The knob's centre stops half a knob before the end of the track.
+                    .when(from <= 0.0, |fill| fill.ml(-knob / 2.0))
                     .top((height - track) / 2.0)
                     .h(track)
                     .rounded(t.radius.track)
