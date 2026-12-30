@@ -2,9 +2,11 @@
 //! undo and redo, the profile switcher and the window buttons.
 
 use gpui::{
-    App, Context, Decorations, ElementId, IntoElement, Pixels, Point, Role, SharedString, Window,
-    div, point, prelude::*, px,
+    App, Context, Decorations, Div, ElementId, IntoElement, Pixels, Point, Role, SharedString,
+    Window, div, point, prelude::*, px,
 };
+
+use resonance_ipc::DaemonState;
 
 use super::{MODIFIER, Shell, save};
 use crate::dialogs::confirm;
@@ -15,15 +17,17 @@ use crate::kit::{
 };
 use crate::model::actions::{PREAMP_DB, Switch};
 use crate::model::prefs::UiMode;
-use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint};
+use crate::model::{Connection, format};
+use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint, Tokens};
 
 const POWER_H: Pixels = px(32.0);
-const PREAMP_SLIDER_W: Pixels = px(120.0);
+/// The preamp slider: at the least, and in full.
+const PREAMP_SLIDER_W: (Pixels, Pixels) = (px(64.0), px(120.0));
 const PREAMP_STEP_DB: f64 = 0.1;
-/// The device and profile boxes hug their text between these widths: icon and caret
-/// alone at the least.
-const DEVICE_W: (Pixels, Pixels) = (px(64.0), px(228.0));
-const PROFILE_W: (Pixels, Pixels) = (px(52.0), px(200.0));
+/// The device and profile boxes at the least, with some ten letters of the name, and in full.
+const DEVICE_W: (Pixels, Pixels) = (px(170.0), px(228.0));
+const PROFILE_W: (Pixels, Pixels) = (px(124.0), px(200.0));
+pub(super) const NOT_CONNECTED: &str = "Not connected to the daemon";
 /// macOS draws its three window buttons on the left of the bar: their height, and the
 /// room they take with the gap after them. The system draws them: the zoom does not apply.
 const TRAFFIC_LIGHT_H: Pixels = px(16.0);
@@ -36,7 +40,7 @@ pub(crate) fn traffic_lights(cx: &App) -> Point<Pixels> {
 }
 
 /// What the bar has given up to fit the window, in the order it gives things up. The
-/// device and profile names shorten before any of it.
+/// device and profile boxes shrink to their least width before any of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Squeeze {
     Nothing,
@@ -46,19 +50,34 @@ enum Squeeze {
     Wordmark,
     /// And the dividers, with smaller gaps.
     Dividers,
-    /// And the preamp slider: its number field stays.
+    /// And half the preamp slider.
+    LongSlider,
+    /// And the rest of it: its number field stays.
     PreampSlider,
+    /// And "ON" or "OFF" next to the power light.
+    PowerWord,
+    /// And the glyph.
+    Glyph,
+    /// And the name of the device: its icon stays.
+    DeviceName,
+    /// And the name of the profile: its icon stays.
+    ProfileName,
     /// And undo and redo, which keep their shortcuts.
     History,
 }
 
 impl Squeeze {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 11] = [
         Self::Nothing,
         Self::PreampLabel,
         Self::Wordmark,
         Self::Dividers,
+        Self::LongSlider,
         Self::PreampSlider,
+        Self::PowerWord,
+        Self::Glyph,
+        Self::DeviceName,
+        Self::ProfileName,
         Self::History,
     ];
 
@@ -70,38 +89,53 @@ impl Squeeze {
     /// The width the bar needs, with the device and profile boxes at their smallest.
     /// `chrome` is what the window buttons take. The text widths are those of the
     /// bundled font, rounded up.
-    fn needs(self, mode: UiMode, chrome: f32) -> f32 {
+    fn needs(self, chrome: f32) -> f32 {
         const PAD: f32 = 16.0;
         const GLYPH: f32 = 19.0;
         const WORDMARK: f32 = 9.0 + 76.0;
-        const POWER: f32 = 76.0;
+        const POWER: f32 = 38.0;
+        const POWER_WORD: f32 = 38.0;
         const PREAMP_LABEL: f32 = 46.0 + 8.0;
-        const PREAMP_SLIDER: f32 = 120.0 + 8.0;
         const PREAMP_FIELD: f32 = 76.0;
         const MODE: f32 = 164.0;
         const HISTORY: f32 = 28.0 + 6.0 + 28.0;
         const DIVIDER: f32 = 1.0;
+        const DEVICE_ICON: f32 = 58.0;
+        const PROFILE_ICON: f32 = 74.0;
 
         let width = |part: Self, width: f32| if self.keeps(part) { width } else { 0.0 };
-        let history = mode == UiMode::Advanced && self.keeps(Self::History);
+        let either = |part: Self, full: Pixels, least: f32| {
+            if self.keeps(part) {
+                f32::from(full)
+            } else {
+                least
+            }
+        };
         let gap = if self.keeps(Self::Dividers) {
             14.0
         } else {
             8.0
         };
-        // Brand, power, preamp, device, spacer, mode and profile are always there.
-        let mut parts = 7.0;
+        let slider = self
+            .slider_width()
+            .map_or(0.0, |slider| f32::from(slider) + 8.0);
+        // Power, preamp, device, spacer, mode and profile are always there.
+        let mut parts = 6.0;
         let mut total = 2.0 * PAD
-            + GLYPH
             + width(Self::Wordmark, WORDMARK)
             + POWER
+            + width(Self::PowerWord, POWER_WORD)
             + width(Self::PreampLabel, PREAMP_LABEL)
-            + width(Self::PreampSlider, PREAMP_SLIDER)
+            + slider
             + PREAMP_FIELD
-            + f32::from(DEVICE_W.0)
+            + either(Self::DeviceName, DEVICE_W.0, DEVICE_ICON)
             + MODE
-            + f32::from(PROFILE_W.0);
-        if history {
+            + either(Self::ProfileName, PROFILE_W.0, PROFILE_ICON);
+        if self.keeps(Self::Glyph) {
+            parts += 1.0;
+            total += GLYPH;
+        }
+        if self.keeps(Self::History) {
             parts += 1.0;
             total += HISTORY;
         }
@@ -110,18 +144,25 @@ impl Squeeze {
             total += chrome;
         }
         if self.keeps(Self::Dividers) {
-            let dividers = if history { 3.0 } else { 2.0 };
-            parts += dividers;
-            total += dividers * DIVIDER;
+            parts += 3.0;
+            total += 3.0 * DIVIDER;
         }
         total + (parts - 1.0) * gap
     }
 
+    fn slider_width(self) -> Option<Pixels> {
+        if self.keeps(Self::LongSlider) {
+            Some(PREAMP_SLIDER_W.1)
+        } else {
+            self.keeps(Self::PreampSlider).then_some(PREAMP_SLIDER_W.0)
+        }
+    }
+
     /// The least squeezed bar that fits into `width`; both widths as at 100 % zoom.
-    fn for_width(width: f32, mode: UiMode, chrome: f32) -> Self {
+    fn for_width(width: f32, chrome: f32) -> Self {
         Self::ALL
             .into_iter()
-            .find(|squeeze| squeeze.needs(mode, chrome) <= width)
+            .find(|squeeze| squeeze.needs(chrome) <= width)
             .unwrap_or(Self::History)
     }
 }
@@ -147,6 +188,34 @@ fn chrome_width(window: &Window, cx: &App) -> f32 {
     }
 }
 
+/// A box that is between two widths, as the room allows, or as wide as its icons.
+fn sized(content: Div, widths: Option<(Pixels, Pixels)>, t: &Tokens) -> Div {
+    match widths {
+        Some((least, full)) => content
+            .flex_basis(t.scaled(full))
+            .flex_shrink_1()
+            .min_w(t.scaled(least)),
+        None => content.flex_none(),
+    }
+}
+
+/// An action that cannot be done without the daemon, and says so.
+fn needs_daemon(item: MenuItem, connection: &Connection) -> MenuItem {
+    match connection {
+        Connection::Connected(_) => item,
+        Connection::Connecting | Connection::Reconnecting(_) | Connection::Disconnected => {
+            item.disabled().tooltip(NOT_CONNECTED)
+        }
+    }
+}
+
+/// What to call the pinned output while it is not there.
+fn unplugged(state: &DaemonState) -> Option<String> {
+    let node = state.preferred_output.as_ref()?;
+    (!state.available_sinks.contains(node))
+        .then(|| format!("{} · not connected", state.sink_label(node)))
+}
+
 impl Shell {
     fn brand(squeeze: Squeeze, cx: &App) -> impl IntoElement + use<> {
         let t = cx.theme();
@@ -160,7 +229,12 @@ impl Shell {
             .children(squeeze.keeps(Squeeze::Wordmark).then_some("Resonance"))
     }
 
-    fn power(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn power(
+        &self,
+        squeeze: Squeeze,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let id = ElementId::from("power");
         let focus = kit::focus_handle(&id, window, cx);
         let t = cx.theme();
@@ -199,7 +273,11 @@ impl Shell {
             .aria_value(label)
             .child(dot)
             // As wide as the longer word, so that nothing moves when it changes.
-            .child(div().min_w(t.size.icon_button).child(label));
+            .children(
+                squeeze
+                    .keeps(Squeeze::PowerWord)
+                    .then(|| div().min_w(t.size.icon_button).child(label)),
+            );
         if state.is_none() {
             return button.opacity(t.disabled_opacity);
         }
@@ -207,10 +285,9 @@ impl Shell {
             .track_focus(&focus)
             .cursor_pointer()
             .hover(|s| s.bg(Tint::Pressed.of(color)))
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_click(cx.listener(move |this, _, _, cx| {
                 this.app
                     .update(cx, |session| session.model.set_power(Switch::from(!on)));
-                this.release_focus(window, cx);
             }))
             .children(kit::focus_ring(&focus, t.radius.control, window, cx));
         kit::with_tooltip(button, Some(hint.into()), cx)
@@ -220,7 +297,9 @@ impl Shell {
         let t = cx.theme();
         let state = self.app.model(cx).state();
         let db = state.map_or(0.0, |state| state.preamp_db);
-        let range = ValueRange::new(*PREAMP_DB.start(), *PREAMP_DB.end(), PREAMP_STEP_DB);
+        let range = ValueRange::new(*PREAMP_DB.start(), *PREAMP_DB.end(), PREAMP_STEP_DB)
+            // The smallest step is the smallest one shown.
+            .fine_step(PREAMP_STEP_DB);
         // A drag is one step for undo.
         let begin = || {
             cx.listener(|this, _: &f64, _, cx| {
@@ -233,12 +312,11 @@ impl Shell {
             })
         };
         let end = || {
-            cx.listener(|this, _: &f64, window, cx| {
+            cx.listener(|this, _: &f64, _, cx| {
                 this.app.update(cx, |session| session.model.end_gesture());
-                this.release_focus(window, cx);
             })
         };
-        let slider = squeeze.keeps(Squeeze::PreampSlider).then(|| {
+        let slider = squeeze.slider_width().map(|width| {
             Slider::new("preamp", db, range)
                 .kind(SliderStyle::Glow)
                 .fill(Fill::FromZero)
@@ -248,10 +326,10 @@ impl Shell {
                 .on_begin(begin())
                 .on_change(change())
                 .on_end(end())
-                .w(t.scaled(PREAMP_SLIDER_W))
+                .w(t.scaled(width))
         });
         let field = NumberField::new("preamp-value", db, range)
-            .unit("dB")
+            .format(format::gain)
             .label("Preamp")
             .when(state.is_none(), NumberField::disabled)
             .on_begin(begin())
@@ -274,8 +352,8 @@ impl Shell {
     }
 
     /// The output device. The first entry follows the system's choice and shows what
-    /// that is; the others pin one device.
-    fn device(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// that is; the others pin one device, which may be unplugged now.
+    fn device(&self, squeeze: Squeeze, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         const AUTOMATIC: &str = "Automatic (follow system)";
         let t = cx.theme();
         let state = self.app.model(cx).state();
@@ -291,11 +369,19 @@ impl Shell {
             }
             Some(_) | None => None,
         };
+        let unplugged = state.and_then(unplugged);
+        let named = squeeze.keeps(Squeeze::DeviceName);
         let nodes: Vec<String> = sinks.to_vec();
         let select = Select::new("output", selected)
             .label("Output device")
-            .placeholder("No output device")
-            .leading_icon(Icon::SpeakerHigh)
+            .leading_icon(if unplugged.is_some() {
+                Icon::SpeakerSlashFill
+            } else {
+                Icon::SpeakerHigh
+            })
+            .placeholder(unplugged.unwrap_or_else(|| "No output device".to_owned()))
+            .when(following.is_some(), |select| select.prefix("Auto · "))
+            .when(!named, Select::icon_only)
             .item(following.unwrap_or_else(|| SelectItem::new(AUTOMATIC)))
             .items(
                 sinks
@@ -314,10 +400,8 @@ impl Shell {
                 });
                 this.release_focus(window, cx);
             }));
-        chrome::no_drag(select.flex_1().min_w_0())
-            .debug_selector(|| "output".into())
-            .min_w(t.scaled(DEVICE_W.0))
-            .max_w(t.scaled(DEVICE_W.1))
+        let device = chrome::no_drag(select.flex_1().min_w_0()).debug_selector(|| "output".into());
+        sized(device, named.then_some(DEVICE_W), t)
     }
 
     fn mode(mode: UiMode, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -367,13 +451,19 @@ impl Shell {
 
     /// The profile that is loaded, with a dot that lights up while it has unsaved
     /// changes, and behind it the saved profiles to switch to.
-    fn profile(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn profile(
+        &self,
+        squeeze: Squeeze,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let id = ElementId::from("profile");
         let focus = kit::focus_handle(&id, window, cx);
         let t = cx.theme();
         let model = self.app.model(cx);
         let current = model.current_profile();
         let dirty = model.is_dirty();
+        let named = squeeze.keeps(Squeeze::ProfileName);
         let name: SharedString = current.unwrap_or("No profile").to_owned().into();
         let hint = match (current, dirty) {
             (Some(name), true) => format!("Profile: {name} (unsaved changes)"),
@@ -398,6 +488,22 @@ impl Shell {
                     .when(dirty, |dot| dot.debug_selector(|| "unsaved".into())),
             );
         let dot = kit::with_tooltip(dot, dirty.then(|| "Unsaved changes".into()), cx);
+        let label = if named {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(name)
+                .into_any_element()
+        } else {
+            let glyph = div()
+                .id("profile-icon")
+                .flex()
+                .items_center()
+                .h_full()
+                .child(icon(Icon::BookmarkSimple).size(t.size.icon_md));
+            kit::with_tooltip(glyph, Some(hint.clone().into()), cx).into_any_element()
+        };
         let trigger = div()
             .id(id)
             .track_focus(&focus)
@@ -422,9 +528,9 @@ impl Shell {
                 t.text_muted
             })
             .role(Role::Button)
-            .aria_label(SharedString::from(hint))
+            .aria_label(SharedString::from(hint.clone()))
             .child(dot)
-            .child(div().flex_1().min_w_0().truncate().child(name))
+            .child(label)
             .child(
                 icon(Icon::CaretDown)
                     .size(t.size.icon_xs)
@@ -438,7 +544,7 @@ impl Shell {
                 Icon::BookmarkSimple
             };
             let (app, name) = (self.app.clone(), profile.clone());
-            MenuItem::new(profile.clone())
+            needs_daemon(MenuItem::new(profile.clone()), model.connection())
                 .icon(glyph)
                 .on_click(move |window, cx| {
                     let action = app.update(cx, |session| session.model.load_profile(&name));
@@ -449,7 +555,7 @@ impl Shell {
             .fold(Menu::new("profile-menu", trigger), Menu::item)
             .when(!model.profiles().is_empty(), Menu::separator)
             .item(
-                MenuItem::new("Save current…")
+                needs_daemon(MenuItem::new("Save current…"), model.connection())
                     .icon(Icon::FloppyDisk)
                     .on_click({
                         let app = self.app.clone();
@@ -457,9 +563,11 @@ impl Shell {
                     }),
             )
             .align(Align::End);
-        chrome::no_drag(menu.flex_1().min_w_0())
-            .min_w(t.scaled(PROFILE_W.0))
-            .max_w(t.scaled(PROFILE_W.1))
+        sized(
+            chrome::no_drag(menu.flex_1().min_w_0()),
+            named.then_some(PROFILE_W),
+            t,
+        )
     }
 
     pub(super) fn top_bar(
@@ -471,9 +579,9 @@ impl Shell {
         let chrome_w = chrome_width(window, cx);
         let width = f32::from(window.viewport_size().width);
         let scale = cx.theme().scale;
-        let squeeze = Squeeze::for_width(width / scale, mode, chrome_w / scale);
-        let power = self.power(window, cx);
-        let profile = self.profile(window, cx);
+        let squeeze = Squeeze::for_width(width / scale, chrome_w / scale);
+        let power = self.power(squeeze, window, cx);
+        let profile = self.profile(squeeze, window, cx);
         // A copy: the parts below need the context for their listeners.
         let t = cx.theme().clone();
         let divider = || {
@@ -481,7 +589,7 @@ impl Shell {
                 .keeps(Squeeze::Dividers)
                 .then(|| Divider::vertical().length(t.size.divider))
         };
-        let history = (mode == UiMode::Advanced && squeeze.keeps(Squeeze::History)).then(|| {
+        let history = squeeze.keeps(Squeeze::History).then(|| {
             div()
                 .flex()
                 .flex_none()
@@ -511,12 +619,16 @@ impl Shell {
             .border_color(t.border)
             .overflow_hidden();
         chrome::drag_region("top-bar", bar, window, cx)
-            .child(Self::brand(squeeze, cx))
+            .children(
+                squeeze
+                    .keeps(Squeeze::Glyph)
+                    .then(|| Self::brand(squeeze, cx)),
+            )
             .child(chrome::no_drag(power).flex_none())
             .children(divider())
             .child(chrome::no_drag(self.preamp(squeeze, cx)).flex_none())
             .children(divider())
-            .child(self.device(cx))
+            .child(self.device(squeeze, cx))
             .child(div().flex_1())
             .child(Self::mode(mode, cx))
             .children(history)
@@ -528,36 +640,45 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::demo;
+
+    #[test]
+    fn a_pinned_output_that_is_gone_keeps_its_name() {
+        let mut state = demo::state();
+        assert_eq!(unplugged(&state), None);
+        state.preferred_output = Some("bluez.hd660s".into());
+        assert_eq!(unplugged(&state), None);
+        state.available_sinks.retain(|sink| sink != "bluez.hd660s");
+        assert_eq!(
+            unplugged(&state).as_deref(),
+            Some("Sennheiser HD 660S · not connected")
+        );
+    }
 
     #[test]
     fn a_narrower_window_never_gets_a_fuller_bar() {
-        for mode in [UiMode::Simple, UiMode::Advanced] {
-            for chrome in [0.0, 88.0] {
-                let mut last = Squeeze::Nothing;
-                for width in (300..=1500).rev().step_by(10) {
-                    let width = f32::from(u16::try_from(width).expect("small"));
-                    let squeeze = Squeeze::for_width(width, mode, chrome);
-                    assert!(squeeze >= last, "{squeeze:?} after {last:?} at {width}");
-                    last = squeeze;
-                }
+        for chrome in [0.0, 88.0] {
+            let mut last = Squeeze::Nothing;
+            for width in (300..=1500).rev().step_by(10) {
+                let width = f32::from(u16::try_from(width).expect("small"));
+                let squeeze = Squeeze::for_width(width, chrome);
+                assert!(squeeze >= last, "{squeeze:?} after {last:?} at {width}");
+                last = squeeze;
             }
         }
     }
 
     #[test]
     fn the_bar_fits_the_smallest_window_and_is_whole_in_the_default_one() {
-        // Our own three buttons take 88 px.
-        let smallest = Squeeze::for_width(720.0, UiMode::Advanced, 88.0);
-        assert!(smallest.needs(UiMode::Advanced, 88.0) <= 720.0);
-        assert!(smallest.keeps(Squeeze::History));
-        assert_eq!(
-            Squeeze::for_width(1240.0, UiMode::Advanced, 88.0),
-            Squeeze::Nothing
-        );
+        // Our own three buttons take 88 px. With them the smallest window has no room for
+        // the device name; without them it has.
+        let smallest = Squeeze::for_width(720.0, 88.0);
+        assert!(smallest.needs(88.0) <= 720.0);
+        assert_eq!(smallest, Squeeze::DeviceName);
+        assert!(Squeeze::for_width(720.0, 0.0).keeps(Squeeze::DeviceName));
+        assert!(Squeeze::for_width(900.0, 88.0).keeps(Squeeze::DeviceName));
+        assert_eq!(Squeeze::for_width(1240.0, 88.0), Squeeze::Nothing);
         // Tiled next to another window, undo and redo go last.
-        assert_eq!(
-            Squeeze::for_width(400.0, UiMode::Advanced, 0.0),
-            Squeeze::History
-        );
+        assert_eq!(Squeeze::for_width(400.0, 0.0), Squeeze::History);
     }
 }

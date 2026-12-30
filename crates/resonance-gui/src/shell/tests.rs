@@ -94,8 +94,8 @@ fn the_mode_switch_changes_the_page_and_the_setting(cx: &mut TestAppContext) {
     // The switch does not keep the keyboard: page shortcuts go on working.
     assert!(page_has_focus(&shell, Page::Equalize, cx));
 
-    // Undo and redo came in next to it.
-    let switch = bounds(cx, "mode");
+    // It has not moved: a second click in the same place is on the same option.
+    assert_eq!(bounds(cx, "mode"), switch);
     let simple = point(switch.left() + switch.size.width / 4.0, switch.center().y);
     cx.simulate_click(simple, Modifiers::none());
     assert_eq!(cx.read(|cx| app.read(cx).mode()), UiMode::Simple);
@@ -207,8 +207,11 @@ fn the_power_button_and_the_history_shortcuts_reach_the_model(cx: &mut TestAppCo
     let was = on(cx);
     click(cx, "power");
     assert_eq!(on(cx), !was);
-    // The button does not keep the keyboard, so the shortcuts go on working.
-    assert!(page_has_focus(&shell, Page::Equalize, cx));
+    // The button keeps the keyboard, like every control that is clicked.
+    assert!(!page_has_focus(&shell, Page::Equalize, cx));
+    press(cx, "space");
+    assert_eq!(on(cx), was);
+    press(cx, "space");
     assert!(shown(cx, "unsaved"));
 
     cx.simulate_keystrokes(with_modifier!("z"));
@@ -219,6 +222,28 @@ fn the_power_button_and_the_history_shortcuts_reach_the_model(cx: &mut TestAppCo
     assert_eq!(on(cx), !was, "nothing is left to redo");
     cx.simulate_keystrokes(with_modifier!("z"));
     assert_eq!(on(cx), was);
+}
+
+#[gpui::test]
+fn a_clicked_preamp_slider_answers_the_arrow_keys(cx: &mut TestAppContext) {
+    let (app, _shell, cx) = shell(cx, Session::sample());
+    let preamp = |cx: &mut VisualTestContext| {
+        cx.read(|cx| {
+            app.model(cx)
+                .state()
+                .map_or(f64::NAN, |state| state.preamp_db)
+        })
+    };
+    let field = bounds(cx, "preamp");
+    // Left of the 76 px of the number field, on the track of the slider.
+    let track = point(field.right() - gpui::px(140.0), field.center().y);
+    cx.simulate_click(track, Modifiers::none());
+    let clicked = preamp(cx);
+    cx.simulate_keystrokes("right");
+    assert!((preamp(cx) - clicked - 0.1).abs() < 1e-6);
+    // The fine step is no smaller than what the field shows.
+    cx.simulate_keystrokes("shift-right");
+    assert!((preamp(cx) - clicked - 0.2).abs() < 1e-6);
 }
 
 #[gpui::test]
@@ -249,21 +274,40 @@ fn f1_and_the_question_mark_open_and_close_the_help(cx: &mut TestAppContext) {
         cx.simulate_keystrokes(key);
         assert!(!shown(cx, "dialog-help"), "{key} did not close the help");
     }
-    // With something else in front, the keys leave both alone.
-    cx.simulate_keystrokes("f1");
+    // Any other dialog waits behind the help and is there again after it.
     shell.update_in(cx, |shell, window, cx| {
         shell.open(Opened::Customize, window, cx);
     });
+    for close in ["f1", "escape"] {
+        cx.simulate_keystrokes("f1");
+        assert!(shown(cx, "dialog-customize") && shown(cx, "dialog-help"));
+        cx.simulate_keystrokes(close);
+        assert!(shown(cx, "dialog-customize") && !shown(cx, "dialog-help"));
+    }
+    cx.simulate_keystrokes("escape");
+
+    // While typing, F1 is the help and the question mark is text.
+    click(cx, "rail-presets");
+    click(cx, "save-current");
+    cx.simulate_keystrokes("?");
+    assert!(shown(cx, "save-field") && !shown(cx, "dialog-help"));
     cx.simulate_keystrokes("f1");
-    assert!(shown(cx, "dialog-customize"));
-    cx.simulate_keystrokes("escape escape");
-    assert!(!shown(cx, "dialog-help"));
-    // A dialog someone else opened is not ours to close either.
-    shell.update_in(cx, |shell, window, cx| {
-        shell.open(Opened::Customize, window, cx);
-    });
+    assert!(shown(cx, "dialog-help"));
+}
+
+#[gpui::test]
+fn the_quit_question_is_asked_once_with_the_help_in_front_of_it(cx: &mut TestAppContext) {
+    let (_app, shell, cx) = shell(cx, Session::sample());
+    let dialogs =
+        |cx: &mut VisualTestContext| cx.read(|cx| shell.read(cx).dialogs.read(cx).open_dialogs());
+    click(cx, "power");
+    assert!(!cx.simulate_close());
     cx.simulate_keystrokes("f1");
-    assert!(shown(cx, "dialog-customize") && !shown(cx, "dialog-help"));
+    assert_eq!(dialogs(cx), 2);
+    // Asked again: the help makes room for the question.
+    assert!(!cx.simulate_close());
+    assert_eq!(dialogs(cx), 1);
+    assert!(shown(cx, "profile-name") && !shown(cx, "dialog-help"));
 }
 
 #[gpui::test]
@@ -354,6 +398,16 @@ fn an_error_is_shown_as_a_toast_once(cx: &mut TestAppContext) {
     say(cx, true);
     say(cx, true);
     assert_eq!(toasts(cx), 1);
+    // Once is enough: the status bar takes over when the toast has gone.
+    assert!(!shown(cx, "status"));
+    let lifetime = cx.update(|_, cx| cx.theme().motion.toast);
+    cx.executor()
+        .advance_clock(lifetime + std::time::Duration::from_millis(50));
+    cx.run_until_parked();
+    assert_eq!(toasts(cx), 0);
+    assert!(shown(cx, "status"));
+    // Another error while a toast is up is a toast of its own; news is not held back.
+    say(cx, false);
     assert!(shown(cx, "status"));
 }
 
@@ -373,15 +427,119 @@ fn the_window_size_is_remembered(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn simple_mode_has_no_history_buttons_and_no_levels(cx: &mut TestAppContext) {
+fn simple_mode_has_the_history_buttons_but_no_levels(cx: &mut TestAppContext) {
     let (app, _shell, cx) = shell(cx, Session::sample());
-    assert!(!shown(cx, "history") && shown(cx, "lamp"));
-    // What Simple mode hides but still shapes the sound is named there as well.
-    let hint = cx.read(|cx| app.model(cx).advanced_hint());
-    assert_eq!(shown(cx, "adv-hint"), hint.is_some());
+    assert!(shown(cx, "history") && shown(cx, "lamp") && !shown(cx, "levels"));
+    cx.update(|_, cx| app.update(cx, |session| session.model.set_dither(Some(16))));
+    cx.run_until_parked();
+    assert!(cx.read(|cx| app.model(cx).advanced_hint()).is_some());
+    // The switches it points at are not there.
+    assert!(!shown(cx, "adv-hint"));
     cx.update(|_, cx| app.update(cx, |session| session.set_mode(UiMode::Advanced)));
     cx.run_until_parked();
-    assert!(shown(cx, "history"));
+    assert!(shown(cx, "history") && shown(cx, "levels") && shown(cx, "adv-hint"));
+}
+
+/// The sample state, as a session that has just been connected to a daemon.
+fn connected(cx: &mut TestAppContext) -> (AppHandle, Entity<Shell>, &mut VisualTestContext) {
+    let (app, shell, cx) = shell(cx, Session::offline());
+    cx.update(|_, cx| app.update(cx, |session| session.connect(demo::state())));
+    cx.run_until_parked();
+    (app, shell, cx)
+}
+
+#[gpui::test]
+fn the_lamp_and_the_levels_go_with_the_connection(cx: &mut TestAppContext) {
+    let (app, _shell, cx) = connected(cx);
+    cx.update(|_, cx| app.update(cx, |session| session.set_mode(UiMode::Advanced)));
+    cx.run_until_parked();
+    assert!(shown(cx, "lamp") && shown(cx, "levels"));
+    cx.update(|_, cx| {
+        app.update(cx, |session| {
+            session.apply_event(AppEvent::Daemon(DaemonEvent::Reconnecting));
+        });
+    });
+    cx.run_until_parked();
+    // The page stays for the seconds of a restart, but nothing says that all is well.
+    assert!(shown(cx, "page-equalize"));
+    assert!(!shown(cx, "lamp") && !shown(cx, "levels"));
+
+    // Nothing asks for a name that cannot be saved.
+    cx.simulate_keystrokes(with_modifier!("s"));
+    assert!(!shown(cx, "profile-name"));
+    click(cx, "profile");
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert!(!shown(cx, "profile-name"));
+}
+
+#[gpui::test]
+fn tab_goes_from_the_top_bar_over_the_rail_to_the_page(cx: &mut TestAppContext) {
+    let (app, shell, cx) = shell(cx, Session::sample());
+    let on_page = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let page = shell.read(cx).body_focus(cx);
+            page.contains_focused(window, cx)
+        })
+    };
+    // The page has the keyboard for its shortcuts, and still the first stop is the power.
+    assert!(on_page(cx));
+    let was = cx.read(|cx| app.model(cx).state().is_some_and(|state| state.enabled));
+    cx.simulate_keystrokes("tab");
+    press(cx, "space");
+    let is = cx.read(|cx| app.model(cx).state().is_some_and(|state| state.enabled));
+    assert_ne!(is, was);
+    let mut stops = 1;
+    while !on_page(cx) {
+        cx.simulate_keystrokes("tab");
+        stops += 1;
+        assert!(stops < 40, "the page is never reached");
+    }
+    // One back is the end of the rail.
+    cx.simulate_keystrokes("shift-tab");
+    press(cx, "enter");
+    assert_eq!(cx.read(|cx| app.read(cx).page()), Page::Setup);
+}
+
+#[gpui::test]
+fn shift_tab_starts_at_the_end_and_a_page_shortcut_starts_in_the_page(cx: &mut TestAppContext) {
+    let (_app, shell, cx) = shell(cx, Session::sample());
+    let on_page = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let page = shell.read(cx).body_focus(cx);
+            page.contains_focused(window, cx) && !page.is_focused(window)
+        })
+    };
+    cx.simulate_keystrokes("shift-tab");
+    assert!(on_page(cx));
+    cx.simulate_keystrokes(with_modifier!("2"));
+    cx.simulate_keystrokes("tab");
+    assert!(on_page(cx));
+}
+
+#[gpui::test]
+fn the_bar_keeps_the_names_or_their_icons(cx: &mut TestAppContext) {
+    let (_app, _shell, cx) = shell(cx, Session::sample());
+    let mut at = |width: f32| {
+        cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(700.0)));
+        cx.run_until_parked();
+        let bar = ["preamp", "output", "mode", "history", "profile"].map(|part| bounds(cx, part));
+        for pair in bar.windows(2) {
+            assert!(pair[0].right() <= pair[1].left(), "overlap at {width}");
+        }
+        assert!(bar[4].right() <= gpui::px(width), "cut off at {width}");
+        [bar[1].size.width, bar[4].size.width].map(f32::from)
+    };
+    // Room for ten letters or none: a box in between shows a lone ellipsis.
+    let whole = |width: f32, least: f32| width >= least || width < 80.0;
+    for width in [1400.0, 1077.0, 900.0, 760.0, 720.0, 600.0] {
+        let [device, profile] = at(width);
+        assert!(whole(device, 169.0), "device {device} at {width}");
+        assert!(whole(profile, 123.0), "profile {profile} at {width}");
+        if width >= 900.0 {
+            assert!(device > 160.0 && profile > 120.0, "no name at {width}");
+        }
+    }
 }
 
 #[gpui::test]
@@ -400,10 +558,29 @@ fn meters_redraw_the_status_bar_only_when_it_shows_them(cx: &mut TestAppContext)
     let before = level(cx, 0.1);
     assert_eq!(level(cx, 0.2), before);
 
-    cx.update(|_, cx| app.update(cx, |session| session.set_mode(UiMode::Advanced)));
+    cx.update(|_, cx| {
+        app.update(cx, |session| {
+            session.set_mode(UiMode::Advanced);
+            // A page without meters of its own, which would redraw the window.
+            session.go_to(Page::Presets);
+        });
+    });
     cx.run_until_parked();
+    let settle = |cx: &mut VisualTestContext| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, cx| shell.status.read(cx).draws)
+    };
+    settle(cx);
     let before = level(cx, 0.3);
-    assert!(level(cx, 0.4) > before);
+    // Figures that follow at once wait for each other, and the last one is shown.
+    assert_eq!(level(cx, 0.4), before);
+    assert_eq!(level(cx, 0.6), before);
+    assert_eq!(settle(cx), before + 1);
+    settle(cx);
+    assert_eq!(settle(cx), before + 1);
+    assert_eq!(level(cx, 0.6), before + 1);
 }
 
 #[gpui::test]

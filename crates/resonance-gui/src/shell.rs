@@ -14,7 +14,7 @@ use gpui::{
 use crate::app::AppHandle;
 use crate::dialogs::{self, confirm};
 use crate::icons::{Icon, icon};
-use crate::kit::{self, DialogLayer, Spinner, ToastTone, chrome, dialog};
+use crate::kit::{self, DialogLayer, FocusNext, FocusPrev, Spinner, ToastTone, chrome, dialog};
 use crate::model::browser::{ExportSource, Purpose};
 use crate::model::event::Changes;
 use crate::model::labels::MODIFIER;
@@ -74,8 +74,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new(with_modifier!("3"), ShowMixer, on_page),
         KeyBinding::new(with_modifier!("4"), ShowPresets, on_page),
         KeyBinding::new(with_modifier!("5"), ShowSetup, on_page),
-        // These two also close the help again, so they work inside it.
-        KeyBinding::new("f1", ToggleHelp, Some("Window && !TextInput")),
+        // These two also close the help again, so they work inside it. F1 is no text.
+        KeyBinding::new("f1", ToggleHelp, Some("Window")),
         KeyBinding::new("?", ToggleHelp, Some("Window && !TextInput")),
         // Everywhere. Plus with and without Shift, and the one on the number pad.
         KeyBinding::new(with_modifier!("="), ZoomIn, Some("Window")),
@@ -139,6 +139,16 @@ enum Own {
     Quit,
 }
 
+/// Where Tab goes while the page has the keyboard and none of its controls does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum TabStart {
+    /// The window has just opened: from the top.
+    #[default]
+    Window,
+    /// The page was asked for or clicked: into it.
+    Page,
+}
+
 pub(crate) struct Shell {
     app: AppHandle,
     /// Holds the keyboard while no page is on screen.
@@ -150,8 +160,9 @@ pub(crate) struct Shell {
     setup: Entity<Setup>,
     status: Entity<StatusBar>,
     dialogs: Entity<DialogLayer>,
-    /// The dialog of ours that was opened last, and how many were open with it.
-    own: Option<(Own, usize)>,
+    /// The dialogs of ours that are open, each with how many were open with it.
+    own: Vec<(Own, usize)>,
+    tab_start: TabStart,
     /// The error that is on screen as a toast, so that it is shown once.
     toasted: Option<String>,
 }
@@ -195,9 +206,7 @@ impl Shell {
         let dialogs = cx.new(DialogLayer::new);
         cx.observe(&dialogs, |this, dialogs, cx| {
             let open = dialogs.read(cx).open_dialogs();
-            if this.own.is_some_and(|(_, depth)| open < depth) {
-                this.own = None;
-            }
+            this.own.retain(|(_, depth)| *depth <= open);
         })
         .detach();
         let mut shell = Self {
@@ -209,7 +218,8 @@ impl Shell {
             setup: cx.new(|cx| Setup::new(app.clone(), window, cx)),
             status: cx.new(|cx| StatusBar::new(app.clone(), cx)),
             dialogs,
-            own: None,
+            own: Vec::new(),
+            tab_start: TabStart::default(),
             toasted: None,
             app,
         };
@@ -274,15 +284,36 @@ impl Shell {
         if in_dialog {
             return;
         }
-        let focus = match self.body(cx) {
+        let focus = self.body_focus(cx);
+        window.focus(&focus, cx);
+    }
+
+    fn body_focus(&self, cx: &App) -> FocusHandle {
+        match self.body(cx) {
             Body::Page(Page::Equalize) => self.equalize.focus_handle(cx),
             Body::Page(Page::Effects) => self.effects.focus_handle(cx),
             Body::Page(Page::Mixer) => self.mixer.focus_handle(cx),
             Body::Page(Page::Presets) => self.presets.focus_handle(cx),
             Body::Page(Page::Setup) => self.setup.focus_handle(cx),
             Body::Connecting | Body::Disconnected => self.focus.clone(),
-        };
-        window.focus(&focus, cx);
+        }
+    }
+
+    /// Tab or Shift+Tab. In a new window the page has the keyboard for its shortcuts, but
+    /// the way through the controls starts at the top.
+    fn tab(
+        &mut self,
+        step: fn(&mut Window, &mut App),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let start = std::mem::replace(&mut self.tab_start, TabStart::Page);
+        if start == TabStart::Window && self.body_focus(cx).is_focused(window) {
+            window.blur(cx);
+            step(window, cx);
+        } else {
+            cx.propagate();
+        }
     }
 
     /// After a control on the bars was used: the pointer leaves the keyboard with the
@@ -300,6 +331,7 @@ impl Shell {
 
     /// A page shortcut: the keyboard that asked for the page gets it.
     fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab_start = TabStart::Page;
         self.app.update(cx, |session| session.go_to(page));
         self.focus_page(window, cx);
     }
@@ -325,6 +357,13 @@ impl Shell {
 
     /// Save over the profile that is loaded, or ask for a name when there is none.
     fn save_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Before a name is typed for nothing.
+        if !matches!(self.app.model(cx).connection(), Connection::Connected(_)) {
+            self.app.update(cx, |session| {
+                session.model.say_error(top_bar::NOT_CONNECTED);
+            });
+            return;
+        }
         let Some(name) = self.app.model(cx).current_profile().map(str::to_owned) else {
             save::ask_for_name(&self.app, window, cx);
             return;
@@ -337,12 +376,12 @@ impl Shell {
 
     /// The dialog of ours that is in front, if one is.
     fn in_front(&self, cx: &App) -> Option<Own> {
-        let (own, depth) = self.own?;
+        let &(own, depth) = self.own.last()?;
         (self.dialogs.read(cx).open_dialogs() == depth).then_some(own)
     }
 
     fn opened(&mut self, own: Own, cx: &App) {
-        self.own = Some((own, self.dialogs.read(cx).open_dialogs()));
+        self.own.push((own, self.dialogs.read(cx).open_dialogs()));
     }
 
     fn show_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -351,11 +390,10 @@ impl Shell {
     }
 
     fn toggle_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match (self.in_front(cx), self.dialogs.read(cx).open_dialogs()) {
-            (Some(Own::Help), _) => dialog::close(window, cx),
-            (None, 0) => self.show_help(window, cx),
-            // Another dialog is in front, and the keys are its own.
-            (Some(Own::Quit) | None, _) => {}
+        match self.in_front(cx) {
+            Some(Own::Help) => dialog::close(window, cx),
+            // In front of another dialog, which waits behind it.
+            Some(Own::Quit) | None => self.show_help(window, cx),
         }
     }
 
@@ -365,7 +403,12 @@ impl Shell {
         match self.app.model(cx).request_quit() {
             QuitDecision::Close => true,
             QuitDecision::Ask { suggested_name } => {
-                if self.in_front(cx) != Some(Own::Quit) {
+                if self.own.iter().any(|(own, _)| *own == Own::Quit) {
+                    // Asked already: bring the question to the front.
+                    if self.in_front(cx) == Some(Own::Help) {
+                        dialog::close(window, cx);
+                    }
+                } else {
                     save::ask_before_quit(&self.app, &suggested_name, window, cx);
                     self.opened(Own::Quit, cx);
                 }
@@ -387,6 +430,8 @@ impl Shell {
             dialog::clear_error_toasts(cx);
             if let Some(text) = &error {
                 dialog::toast(text.clone(), ToastTone::Error, cx);
+                self.status
+                    .update(cx, |bar, cx| bar.leave_to_toast(text.clone(), cx));
             }
             self.toasted = error;
         }
@@ -485,7 +530,7 @@ impl Shell {
         let setup = Self::rail_item(
             "Setup",
             Icon::Gear,
-            "Settings",
+            "Setup",
             current == Page::Setup,
             window,
             cx,
@@ -561,6 +606,12 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ShowSetup, window, cx| {
                 this.show_page(Page::Setup, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &FocusNext, window, cx| {
+                this.tab(Window::focus_next, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusPrev, window, cx| {
+                this.tab(Window::focus_prev, window, cx);
+            }))
             .child(top_bar)
             .child(div().flex().flex_1().min_h_0().child(rail).child(page_area))
             .child(self.status.clone());
@@ -569,6 +620,7 @@ impl Render for Shell {
             .key_context("Window")
             .capture_key_down(dialog::key_pressed)
             .capture_key_up(dialog::key_released)
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.tab_start = TabStart::Page))
             .relative()
             .size_full()
             .bg(bg)

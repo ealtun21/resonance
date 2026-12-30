@@ -266,7 +266,12 @@ impl Mixer {
                             Model::set_sink_volume,
                         )),
                 )
-                .child(percent(sink.volume, sink.muted.into(), cx)),
+                .child(percent(sink.volume, sink.muted.into(), cx))
+                .children(sink.muted.then(|| {
+                    div()
+                        .debug_selector(|| "master-muted".into())
+                        .child(Tag::new("muted").tone(TagTone::Warn))
+                })),
             None => div()
                 .flex_1()
                 .min_w(t.size.menu_min_w)
@@ -923,6 +928,18 @@ mod tests {
         for volume in [now.apps[1].volume, now.sinks[2].volume, now.sinks[0].volume] {
             assert!((volume - 1.0).abs() < 1e-9, "{volume}");
         }
+    }
+
+    #[gpui::test]
+    fn the_master_row_says_that_the_output_is_muted(cx: &mut TestAppContext) {
+        let mut sample = demo::state();
+        sample.active_output = Some(sample.sinks[1].name.clone());
+        let (app, _, cx) = open(cx, UiMode::Simple, sample.clone());
+        assert!(cx.debug_bounds("master-muted").is_none());
+        sample.sinks[1].muted = true;
+        cx.update(|_, cx| app.update(cx, |session| session.connect(sample)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("master-muted").is_some());
     }
 
     /// What the page sends to a daemon that is in `state`.

@@ -8,9 +8,9 @@ use gpui::{
     Window, div, prelude::FluentBuilder,
 };
 
-use super::Callback;
 use super::popover::{Align, Popover, PopoverState, dismiss};
 use super::select::{ListKey, ListNav, Typing, find_typed, list_key, list_row};
+use super::{Callback, with_tooltip};
 use crate::icons::{Icon, icon};
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint};
 
@@ -21,6 +21,7 @@ pub(crate) struct MenuItem {
     danger: bool,
     disabled: bool,
     keep_open: bool,
+    tooltip: Option<SharedString>,
     on_click: Option<Callback>,
 }
 
@@ -32,6 +33,7 @@ impl MenuItem {
             danger: false,
             disabled: false,
             keep_open: false,
+            tooltip: None,
             on_click: None,
         }
     }
@@ -59,6 +61,13 @@ impl MenuItem {
     #[must_use]
     pub(crate) const fn keep_open(mut self) -> Self {
         self.keep_open = true;
+        self
+    }
+
+    /// A word on the action, or on why it is disabled.
+    #[must_use]
+    pub(crate) fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
         self
     }
 
@@ -259,6 +268,7 @@ impl RenderOnce for Menu {
                                 .map(|icon_name| icon(icon_name).size(t.size.icon_md).color(glyph)),
                         )
                         .child(div().whitespace_nowrap().child(item.label));
+                    let row = with_tooltip(row, item.tooltip, cx);
                     if item.disabled {
                         return row.opacity(t.disabled_opacity).into_any_element();
                     }

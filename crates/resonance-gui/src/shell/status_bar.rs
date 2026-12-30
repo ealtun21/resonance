@@ -1,6 +1,8 @@
 //! The status bar: what the audio runs on, the levels, and what just happened.
 
-use gpui::{Context, Div, Hsla, IntoElement, Render, Window, div, prelude::*};
+use std::time::Duration;
+
+use gpui::{Context, Div, Hsla, IntoElement, Render, Task, Window, div, prelude::*};
 
 use crate::app::{AppHandle, Meters};
 use crate::model::event::Changes;
@@ -11,6 +13,9 @@ use crate::theme::{ActiveTheme, TextRole, TextStyleExt};
 /// DSP load from which the figure is drawn as a warning, and as too much.
 const LOAD_HIGH: f32 = 0.5;
 const LOAD_TOO_HIGH: f32 = 0.8;
+/// The figures change this often at the most: faster ones cannot be read, and each change
+/// redraws the window. The clip light does not wait.
+const FIGURES_EVERY: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Load {
@@ -63,6 +68,10 @@ impl Readout {
 pub(super) struct StatusBar {
     app: AppHandle,
     shown: Readout,
+    /// Runs while the figures shown are too new to be replaced.
+    waiting: Option<Task<()>>,
+    /// The error that a toast shows now, which is then not repeated here.
+    toasted: Option<(String, Task<()>)>,
     #[cfg(test)]
     pub(super) draws: usize,
 }
@@ -73,23 +82,53 @@ impl StatusBar {
             Changes::STATE | Changes::CONNECTION | Changes::STATUS | Changes::PREFS,
             cx,
         );
-        cx.observe(app.meters(), |this, meters, cx| {
-            let readout = Readout::of(meters.read(cx));
-            let redraw = this
-                .shown
-                .differs_on_screen(&readout, this.app.read(cx).mode());
-            this.shown = readout;
-            if redraw {
-                cx.notify();
-            }
-        })
-        .detach();
+        cx.observe(app.meters(), |this, _, cx| this.follow_meters(cx))
+            .detach();
         Self {
             app,
             shown: Readout::default(),
+            waiting: None,
+            toasted: None,
             #[cfg(test)]
             draws: 0,
         }
+    }
+
+    fn follow_meters(&mut self, cx: &mut Context<Self>) {
+        let readout = Readout::of(self.app.meters().read(cx));
+        let clip_changed = self.shown.clipping != readout.clipping;
+        if self.waiting.is_some() && !clip_changed {
+            return;
+        }
+        let redraw = self
+            .shown
+            .differs_on_screen(&readout, self.app.read(cx).mode());
+        self.shown = readout;
+        if redraw {
+            // Looks again afterwards, so that the last figures are not missed.
+            self.waiting = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(FIGURES_EVERY).await;
+                let _closed = this.update(cx, |this, cx| {
+                    this.waiting = None;
+                    this.follow_meters(cx);
+                });
+            }));
+            cx.notify();
+        }
+    }
+
+    /// Leave `error` to the toast that shows it, for as long as a toast stays.
+    pub(super) fn leave_to_toast(&mut self, error: String, cx: &mut Context<Self>) {
+        let lifetime = cx.theme().motion.toast;
+        let gone = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(lifetime).await;
+            let _closed = this.update(cx, |this, cx| {
+                this.toasted = None;
+                cx.notify();
+            });
+        });
+        self.toasted = Some((error, gone));
+        cx.notify();
     }
 }
 
@@ -103,6 +142,7 @@ impl Render for StatusBar {
         let session = self.app.read(cx);
         let model = &session.model;
         let state = model.state();
+        let live = matches!(model.connection(), Connection::Connected(_));
         let mono = t.role(TextRole::MonoSmall);
         let separator = || {
             div()
@@ -151,25 +191,26 @@ impl Render for StatusBar {
                 Load::High => t.warn,
                 Load::Fine => t.neutral.s200,
             };
-            left.extend([
-                div().flex_none().child(labels::channel_count_label(
-                    state.channels.max(1),
-                    state.out_channels,
-                )),
-                labelled("in", input, level),
-                labelled("out", output, level),
-                labelled("dsp", load, load_color),
-            ]);
-        }
-        // In Simple mode too: it hides every one of these features.
-        if let Some(hint) = model.advanced_hint() {
-            left.push(
+            left.push(div().flex_none().child(labels::channel_count_label(
+                state.channels.max(1),
+                state.out_channels,
+            )));
+            // The last levels heard are not the levels now.
+            if live {
+                left.extend([
+                    labelled("in", input, level).debug_selector(|| "levels".into()),
+                    labelled("out", output, level),
+                    labelled("dsp", load, load_color),
+                ]);
+            }
+            // The switches it points at are in Advanced mode only.
+            left.extend(model.advanced_hint().map(|hint| {
                 div()
                     .debug_selector(|| "adv-hint".into())
                     .flex_none()
                     .text_color(t.boost)
-                    .child(hint),
-            );
+                    .child(hint)
+            }));
         }
         let mut segments = Vec::with_capacity(left.len() * 2);
         for segment in left {
@@ -180,7 +221,11 @@ impl Render for StatusBar {
         }
 
         // What just happened; without news, the connection when there is none.
-        let message = match (model.status(), model.connection()) {
+        let news = model.status().filter(|status| {
+            let toasted = self.toasted.as_ref().map(|(error, _)| error);
+            !(matches!(status.kind, StatusKind::Error) && toasted == Some(&status.text))
+        });
+        let message = match (news, model.connection()) {
             (Some(status), _) => Some((
                 status.text.clone(),
                 match status.kind {
@@ -201,7 +246,7 @@ impl Render for StatusBar {
                 .text_color(color)
                 .child(text)
         });
-        let lamp = state.map(|_| {
+        let lamp = live.then(|| {
             let (lamp, color) = if readout.clipping {
                 ("CLIP", t.cut)
             } else {
