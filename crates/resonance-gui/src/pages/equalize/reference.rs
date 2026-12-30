@@ -626,7 +626,11 @@ fn open_capture(app: &AppHandle, window: &mut Window, cx: &mut App) {
         .message("Save the current EQ'd result (measurement + EQ) as a target.")
         .content(content)
         .action(DialogAction::cancel("Cancel"))
-        .action(DialogAction::confirm("Save").on_click(save));
+        .action(
+            DialogAction::confirm("Save")
+                .tooltip("Capture the EQ'd result into the target library")
+                .on_click(save),
+        );
     dialog::open(dialog, window, cx);
     name.update(cx, |name, cx| {
         name.select_all(cx);
@@ -638,26 +642,30 @@ struct CaptureName(Entity<TextInputState>);
 
 impl Render for CaptureName {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        TextInput::new(&self.0)
-            .placeholder("target name…")
-            .label("Target name")
-            .size(ControlSize::H30)
-            .w_full()
+        div().debug_selector(|| "capture-name".into()).child(
+            TextInput::new(&self.0)
+                .placeholder("target name…")
+                .label("Target name")
+                .size(ControlSize::H30)
+                .w_full(),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::time::Duration;
 
-    use gpui::{TestAppContext, VisualTestContext, px, size};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px, size};
     use resonance_reference::reference::TargetSel;
 
-    use super::{AutoEq, Control, ReferenceBar, fit, short_name};
+    use super::{AutoEq, Control, ReferenceBar, fit, open_capture, short_name};
     use crate::app::AppHandle;
     use crate::model::reference::RefOption;
     use crate::model::session::Session;
     use crate::testing;
+    use crate::theme::ActiveTheme;
 
     const FIXTURE: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -775,6 +783,20 @@ mod tests {
             cx.simulate_keystrokes("enter");
             assert_eq!(is_on(&app, option, cx), before);
         }
+    }
+
+    #[gpui::test]
+    fn the_save_button_of_the_capture_says_what_it_does(cx: &mut TestAppContext) {
+        let (app, _bar, cx) = testing::open(cx, measured(), ReferenceBar::new);
+        cx.update(|window, cx| open_capture(&app, window, cx));
+        cx.run_until_parked();
+        let content = testing::bounds(cx, "capture-name");
+        let space = cx.read(|cx| cx.theme().space.s16);
+        let save = content.bottom_right() + point(px(-20.0), space + px(15.0));
+        cx.simulate_mouse_move(save, None, Modifiers::none());
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(testing::shown(cx, "tooltip"));
     }
 
     #[test]

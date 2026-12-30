@@ -32,6 +32,7 @@ pub(crate) struct DialogAction {
     style: ButtonStyle,
     purpose: Purpose,
     keep_open: bool,
+    tooltip: Option<SharedString>,
     handler: Option<Callback>,
 }
 
@@ -43,6 +44,7 @@ impl DialogAction {
             style: ButtonStyle::Secondary,
             purpose: Purpose::Plain,
             keep_open: false,
+            tooltip: None,
             handler: None,
         }
     }
@@ -78,6 +80,12 @@ impl DialogAction {
     #[must_use]
     pub(crate) const fn keep_open(mut self) -> Self {
         self.keep_open = true;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
         self
     }
 
@@ -397,6 +405,7 @@ impl DialogLayer {
             Button::new(("action", index), action.label.clone())
                 .style(action.style)
                 .size(ControlSize::H30)
+                .when_some(action.tooltip.clone(), Button::tooltip)
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     // The rest of a double click was not meant for the dialog that is in
                     // front by now.
