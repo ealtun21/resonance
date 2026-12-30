@@ -577,9 +577,14 @@ impl Mixer {
                 channel_name(state, 1)
             )
         };
+        let swap = div()
+            .id("swap-hint")
+            .debug_selector(|| "swap".into())
+            .child(swap);
+        let swap_hint = "Swap the front-left and front-right channels";
         card.child(
             switch_row(
-                div().debug_selector(|| "swap".into()).child(swap),
+                kit::with_tooltip(swap, Some(swap_hint.into()), cx),
                 "Swap L / R",
                 custom.then(|| "other routing is active".into()),
                 cx,
