@@ -99,9 +99,20 @@ pub(crate) enum TuneError {
     #[error("no measurement found for \"{query}\"")]
     NoMatch { query: String },
     #[error("the measurement of {model} could not be downloaded")]
-    Download { model: String, detail: String },
+    Download {
+        model: String,
+        detail: String,
+        others: OtherEntries,
+    },
     #[error(transparent)]
     Reference(#[from] RefError),
+}
+
+/// Whether the list has a further entry under the name of the one that failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OtherEntries {
+    Listed,
+    NotListed,
 }
 
 // ── Events and updates ─────────────────────────────────────────────────────
@@ -1227,14 +1238,21 @@ impl ReferenceModel {
         let detail = std::mem::take(&mut self.job_message);
         match self.jobs.pop_front()? {
             Job::Measurement | Job::Target => {
+                let detail = format!("{detail}. Try another entry or source.");
                 if let Some(status) = &mut self.status {
+                    status.text.clone_from(&detail);
                     status.outcome = DownloadOutcome::Failed;
                 }
                 Some(RefUpdate::Failed(RefError::Download { detail }))
             }
             Job::TuneMeasurement => {
                 if let TuneStage::Downloading { model } = std::mem::take(&mut self.tune) {
-                    self.tune = TuneStage::Failed(TuneError::Download { model, detail });
+                    let others = self.other_entries();
+                    self.tune = TuneStage::Failed(TuneError::Download {
+                        model,
+                        detail,
+                        others,
+                    });
                 }
                 Some(RefUpdate::Changed)
             }
@@ -1373,6 +1391,22 @@ impl ReferenceModel {
             .collect();
         found.sort_by_key(|&(rank, _)| rank);
         found.into_iter().take(limit).map(|(_, m)| m).collect()
+    }
+
+    /// Whether anything else in the list goes by the name of the entry being tuned.
+    fn other_entries(&self) -> OtherEntries {
+        let Some(tried) = &self.tune_entry else {
+            return OtherEntries::NotListed;
+        };
+        let another = self
+            .search_models(&tried.display, usize::MAX)
+            .into_iter()
+            .any(|m| (&m.base_url, &m.file) != (&tried.base_url, &tried.file));
+        if another {
+            OtherEntries::Listed
+        } else {
+            OtherEntries::NotListed
+        }
     }
 
     /// Tune for the best match of a typed name, loading the catalogue first when needed.

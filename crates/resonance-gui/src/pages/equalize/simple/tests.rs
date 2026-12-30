@@ -13,7 +13,7 @@ use crate::app::AppHandle;
 use crate::model::actions::Switch;
 use crate::model::event::AppEvent;
 use crate::model::prefs::{Page, TuneTab, Tuned, UiMode};
-use crate::model::reference::{RefError, RefEvent, TuneError};
+use crate::model::reference::{OtherEntries, RefError, RefEvent, TuneError};
 use crate::model::session::Session;
 use crate::model::tone::{
     self, EditPhase, ListeningTest, StartingPoint, Step, TestProgress, ToneSlot, Variant,
@@ -96,12 +96,18 @@ fn a_failed_tune_is_told_in_plain_words() {
     };
     let text = tune_error_text(&no_match);
     assert!(text.contains("“hd 9000”") && text.contains("AutoEq / squig.link"));
-    let download = TuneError::Download {
-        model: "Sennheiser HD600".into(),
-        detail: "fetch failed: 404".into(),
+    let download = |others| {
+        tune_error_text(&TuneError::Download {
+            model: "Sennheiser HD600".into(),
+            detail: "fetch failed: Harpo has no file for this entry".into(),
+            others,
+        })
     };
-    let text = tune_error_text(&download);
-    assert!(text.contains("Sennheiser HD600") && !text.contains("404"));
+    let text = download(OtherEntries::Listed);
+    assert!(text.contains("could not be fetched: Harpo has no file for this entry."));
+    assert!(text.contains("Pick another entry") && !text.contains("fetch failed"));
+    let text = download(OtherEntries::NotListed);
+    assert!(!text.contains("another entry") && text.contains("listening test"));
     let engine = TuneError::Reference(RefError::NotConnected);
     assert!(tune_error_text(&engine).contains("sound engine"));
 }

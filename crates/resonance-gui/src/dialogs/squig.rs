@@ -845,7 +845,7 @@ pub(super) mod tests {
         fail(cx);
         assert_eq!(
             said(cx, Asker::Measurements).as_deref(),
-            Some("fetch failed")
+            Some("fetch failed. Try another entry or source.")
         );
         assert_eq!(said(cx, Asker::Targets), None);
         cx.simulate_input("s");
