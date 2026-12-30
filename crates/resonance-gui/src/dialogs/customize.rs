@@ -23,6 +23,8 @@ use crate::theme::{ActiveTheme, TextRole, TextStyleExt};
 /// The preview shows this many dB above and below the target's mean level.
 const PREVIEW_DB: f32 = 15.0;
 const PREVIEW_POINTS: usize = 160;
+/// Values this close to zero are not coloured as boost or cut.
+const NEUTRAL: f64 = 0.05;
 
 /// Open the target customizer.
 pub(crate) fn open(app: &AppHandle, window: &mut Window, cx: &mut App) {
@@ -188,7 +190,8 @@ impl Customizer {
                     .w(t.size.vtrack_h)
                     .child(
                         NumberField::new((adjustment.label(), 1_usize), value, range)
-                            .signed()
+                            // Only the colour: `format` below writes the sign.
+                            .when(value.abs() > NEUTRAL, NumberField::signed)
                             .decimals(match adjustment {
                                 Adjustment::Tilt => 2,
                                 Adjustment::Bass | Adjustment::Ear | Adjustment::Treble => 1,
