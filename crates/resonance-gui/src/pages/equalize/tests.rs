@@ -88,3 +88,43 @@ fn a_text_field_keeps_its_keys() {
     );
     assert!(keys.depth_of(&focus_in(&["Mixer"])).is_none());
 }
+
+fn select(app: &AppHandle, index: usize, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| app.update(cx, |session| session.model.select_band(index)));
+    cx.run_until_parked();
+}
+
+fn selected(app: &AppHandle, cx: &VisualTestContext) -> Option<usize> {
+    cx.read(|cx| app.model(cx).selected_band().map(|(index, _)| index))
+}
+
+#[gpui::test]
+fn undo_brings_the_selection_back(cx: &mut TestAppContext) {
+    let (app, cx) = page(cx, UiMode::Advanced);
+    let undo = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| app.update(cx, |session| session.model.undo()));
+        cx.run_until_parked();
+    };
+    let last = band_count(&app, cx) - 1;
+
+    // The newest band comes back selected, whatever was selected meanwhile.
+    select(&app, last, cx);
+    press(cx, "delete");
+    assert_eq!(selected(&app, cx), Some(last - 1));
+    select(&app, 1, cx);
+    undo(cx);
+    assert_eq!(selected(&app, cx), Some(last));
+    // Deleting it once more is an edit like the first: the neighbour is next.
+    press(cx, "delete");
+    assert_eq!(selected(&app, cx), Some(last - 1));
+    undo(cx);
+    assert_eq!(selected(&app, cx), Some(last));
+
+    // An add gives the selection back to the band that had it.
+    select(&app, 2, cx);
+    cx.update(|_, cx| app.update(cx, |session| session.model.add_default_band()));
+    cx.run_until_parked();
+    assert_eq!(selected(&app, cx), Some(last + 1));
+    undo(cx);
+    assert_eq!(selected(&app, cx), Some(2));
+}

@@ -116,7 +116,7 @@ impl BandStrip {
 }
 
 impl Render for BandStrip {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.app.model(cx);
         let selected = model.selected_band().map(|(index, _)| index);
         let bands = model.state().map_or_default(|state| state.bands.clone());
@@ -128,6 +128,13 @@ impl Render for BandStrip {
             .collect();
         let wanted = selected.map(|index| (index, bands.len()));
         let reveal = std::mem::replace(&mut self.revealed, wanted) != wanted;
+        // The keyboard does not stay behind on a chip that is no longer the selected one.
+        if reveal
+            && self.chips.iter().any(|chip| chip.is_focused(window))
+            && let Some(chip) = selected.and_then(|index| self.chips.get(index)).cloned()
+        {
+            window.defer(cx, move |window, cx| window.focus(&chip, cx));
+        }
 
         let t = cx.theme();
         let chips = bands.iter().enumerate().map(|(index, band)| {
@@ -244,6 +251,24 @@ mod tests {
             assert_eq!(count(&app, cx), left);
         }
         assert_eq!(selected(&app, cx), None);
+    }
+
+    #[gpui::test]
+    fn the_keyboard_follows_a_selection_made_elsewhere(cx: &mut TestAppContext) {
+        let (app, strip, cx) = testing::open(cx, Session::sample(), BandStrip::new);
+        let on_chip = |cx: &mut VisualTestContext, index: usize| {
+            cx.update(|window, cx| strip.read(cx).chips[index].is_focused(window))
+        };
+        let select = |cx: &mut VisualTestContext, index| {
+            cx.update(|_, cx| app.update(cx, |session| session.model.select_band(index)));
+            cx.run_until_parked();
+        };
+        // Not when it is somewhere else.
+        select(cx, 1);
+        assert!(!on_chip(cx, 1));
+        click(cx, "band-chip-2");
+        select(cx, 4);
+        assert!(on_chip(cx, 4));
     }
 
     #[gpui::test]

@@ -8,13 +8,18 @@ pub(crate) mod reference;
 pub(crate) mod simple;
 pub(crate) mod tour;
 
+use std::collections::VecDeque;
+
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, Render,
     Window, actions, div, prelude::*,
 };
 
+use resonance_ipc::BandState;
+
 use crate::app::AppHandle;
 use crate::kit::{Card, Kicker};
+use crate::model::Model;
 use crate::model::event::Changes;
 use crate::model::prefs::UiMode;
 use crate::theme::ActiveTheme;
@@ -31,8 +36,29 @@ actions!(equalize, [RemoveBand]);
 /// Where the page's keys work: anywhere on it but in a text field, which needs them itself.
 const KEYS: &str = "Equalize && !TextInput";
 
+/// As many as there can be steps to undo.
+const SELECTIONS: usize = 100;
+
+/// Which band was selected with which bands on the page.
+struct Selection {
+    bands: Vec<BandState>,
+    selected: Option<usize>,
+}
+
+impl Selection {
+    fn of(model: &Model) -> Option<Self> {
+        Some(Self {
+            bands: model.state()?.bands.clone(),
+            selected: model.selected_band().map(|(index, _)| index),
+        })
+    }
+}
+
 pub(crate) struct Equalize {
     app: AppHandle,
+    selection: Option<Selection>,
+    /// The selection before each change of the number of bands, oldest first.
+    past_selections: VecDeque<Selection>,
     focus: FocusHandle,
     graph: Entity<Graph>,
     reference: Entity<ReferenceBar>,
@@ -49,8 +75,16 @@ impl Equalize {
             KeyBinding::new("delete", RemoveBand, Some(KEYS)),
             KeyBinding::new("backspace", RemoveBand, Some(KEYS)),
         ]);
+        app.subscribe_in(window, cx, |this: &mut Self, changes, _, cx| {
+            if changes.intersects(Changes::STATE) {
+                this.keep_selection(cx);
+            }
+        })
+        .detach();
         let tour = cx.new(|cx| Tour::new(app.clone(), window, cx));
         Self {
+            selection: Selection::of(app.model(cx)),
+            past_selections: VecDeque::new(),
             focus: cx.focus_handle(),
             graph: cx.new(|cx| Graph::new(app.clone(), tour.clone(), window, cx)),
             reference: cx.new(|cx| ReferenceBar::new(app.clone(), window, cx)),
@@ -59,6 +93,37 @@ impl Equalize {
             simple: cx.new(|cx| Simple::new(app.clone(), window, cx)),
             tour,
             app,
+        }
+    }
+
+    /// Undo brings the bands back, but not which one was selected with them.
+    fn keep_selection(&mut self, cx: &mut Context<Self>) {
+        let model = self.app.model(cx);
+        let Some(now) = Selection::of(model) else {
+            return;
+        };
+        // An edit leaves nothing to redo.
+        let undone = model.can_redo();
+        let known = match self.selection.take() {
+            Some(before) if before.bands.len() != now.bands.len() => {
+                let known = self
+                    .past_selections
+                    .iter()
+                    .rev()
+                    .find(|past| undone && past.bands == now.bands)
+                    .and_then(|past| past.selected);
+                if self.past_selections.len() >= SELECTIONS {
+                    self.past_selections.pop_front();
+                }
+                self.past_selections.push_back(before);
+                known
+            }
+            _ => None,
+        };
+        self.selection = Some(now);
+        if let Some(index) = known {
+            self.app
+                .update(cx, |session| session.model.select_band(index));
         }
     }
 
