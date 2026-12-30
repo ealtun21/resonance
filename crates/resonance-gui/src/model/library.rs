@@ -645,6 +645,7 @@ impl Model {
                 }
                 self.say(format!("Saved '{name}'"));
                 self.current = Some(name.clone());
+                self.just_named = Some(name.clone());
                 self.emit(ProfileEvent::Saved { name });
                 if then == AfterSave::Quit {
                     self.changes |= Changes::QUIT;
@@ -659,8 +660,8 @@ impl Model {
                 profile,
                 before,
             } => {
-                // The daemon loads it at once for the device in use, but goes on reporting
-                // the profile from before.
+                // The daemon loads it at once for the device in use, and an older one goes on
+                // reporting the profile from before.
                 let active = self.state().and_then(|s| s.active_output.as_deref());
                 if active == Some(node.as_str()) {
                     self.say_loaded(format!("Loaded '{profile}' for this device"));
@@ -724,6 +725,7 @@ impl Model {
         self.history.record_alone(Snapshot { origin, ..before });
         self.overlay.clear_chain();
         self.mark_saved(revision);
+        self.just_named = Some(name.clone());
         self.now_playing(name);
     }
 
@@ -787,10 +789,11 @@ impl Model {
 
     /// Notice loads made by another client or by a device switch in a new snapshot.
     pub(super) fn follow_daemon(&mut self, raw: &DaemonState) {
+        let just_named = self.just_named.take();
         if let Some(name) = self.loaded_again(raw) {
             self.loaded_elsewhere(name);
         } else {
-            self.follow_preset(raw.current_preset.clone());
+            self.follow_preset(raw.current_preset.clone(), just_named);
         }
     }
 
@@ -859,14 +862,14 @@ impl Model {
         self.current.as_deref() != Some(name) && self.profiles.iter().any(|p| p == name)
     }
 
-    fn follow_preset(&mut self, preset: Option<String>) {
+    fn follow_preset(&mut self, preset: Option<String>, just_named: Option<String>) {
         let seen = SeenPreset::Seen(preset.clone());
         if self.seen_preset == seen {
             return;
         }
         let first = self.seen_preset == SeenPreset::NotYet;
         self.seen_preset = seen;
-        if self.current == preset {
+        if self.current == preset || (preset.is_some() && just_named == preset) {
             return;
         }
         self.changes |= Changes::PROFILES;

@@ -1248,6 +1248,63 @@ fn undo_after_saving_under_another_name_stays_with_that_profile() {
     assert_eq!(belongs(&rig), (Some("Late Night 2"), true));
 }
 
+/// The daemon names the new profile after a save; an older one keeps the old name.
+#[test]
+fn a_save_under_a_new_name_is_no_load() {
+    for names_it in [true, false] {
+        let mut rig = Rig::new();
+        rig.model.set_preamp(-3.0);
+        rig.serve();
+        assert_eq!(rig.model.save_profile("Evening"), Action::Started);
+        rig.finish(Ok(OpOutput::Done));
+        if names_it {
+            rig.daemon.current_preset = Some("Evening".into());
+        }
+        rig.model.profiles.push("Evening".into());
+        rig.poll();
+        rig.poll();
+        assert_eq!(rig.text(), "Saved 'Evening'");
+        assert_eq!(belongs(&rig), (Some("Evening"), false));
+        assert!(rig.model.trusts_profile());
+        rig.model.undo();
+        assert_eq!(rig.text(), "Undone: preamp");
+        assert!(!rig.model.can_undo());
+
+        // The next run of the GUI has only the daemon's word.
+        rig.model.redo();
+        rig.serve();
+        let saved = rig.model.saved.clone();
+        (rig.model, rig.workers) = Model::new(Source::Daemon, Loaded::default(), None);
+        rig.poll();
+        rig.daemon(DaemonEvent::Profiles {
+            names: saved.keys().cloned().collect(),
+            saved: Some(saved),
+        });
+        if names_it {
+            assert_eq!(belongs(&rig), (Some("Evening"), false));
+        } else {
+            assert_eq!(belongs(&rig), (Some("Reference"), true));
+        }
+        assert_eq!(rig.model.trusts_profile(), names_it);
+    }
+}
+
+#[test]
+fn an_undo_before_the_daemon_names_a_load_or_save_stands() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+    rig.finish(Ok(OpOutput::Done));
+    rig.model.undo();
+    rig.daemon.current_preset = Some("Late Night".into());
+    rig.poll();
+    assert_eq!(rig.model.current_profile(), Some("Reference"));
+    assert!(!rig.model.can_undo());
+    // Only that snapshot is excused.
+    rig.loaded_elsewhere("Bass Heavy");
+    rig.loaded_elsewhere("Late Night");
+    assert_eq!(rig.model.current_profile(), Some("Late Night"));
+}
+
 #[test]
 fn a_device_switch_is_a_load_even_if_the_daemon_names_that_profile_already() {
     let mut rig = Rig::new();

@@ -183,6 +183,9 @@ pub(crate) struct Model {
     saved: HashMap<String, SavedProfile>,
     mappings: Vec<(String, String)>,
     seen_preset: SeenPreset,
+    /// The profile an own save or load just finished with. The next snapshot may name it, which
+    /// is no news. An older daemon goes on naming the one it loaded last.
+    just_named: Option<String>,
     /// Profile or preset file the chain came from, also after a save or rename.
     current: Option<String>,
     /// The load the chain came from, and how many there were.
@@ -283,6 +286,7 @@ impl Model {
             saved: HashMap::new(),
             mappings: Vec::new(),
             seen_preset: SeenPreset::NotYet,
+            just_named: None,
             current: None,
             load: 0,
             loads: 0,
