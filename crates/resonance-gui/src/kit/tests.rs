@@ -1890,3 +1890,40 @@ fn a_typed_number_goes_to_its_row_before_the_press_selects_another(cx: &mut Test
     cx.run_until_parked();
     assert_eq!(Rc::strong_count(&log), 2);
 }
+
+#[gpui::test]
+fn the_caret_blinks_only_while_its_field_has_focus(cx: &mut TestAppContext) {
+    let draws = Rc::new(Cell::new(0_usize));
+    let (_host, cx) = host(
+        cx,
+        {
+            let draws = draws.clone();
+            move |window, cx| (draws, cx.new(|cx| TextInputState::new(window, cx)))
+        },
+        |(draws, input), _, _| {
+            draws.set(draws.get() + 1);
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .w(px(200.0))
+                .child(marked("field", TextInput::new(input)))
+                .into_any_element()
+        },
+    );
+    let period = cx.update(|_, cx| cx.theme().motion.caret_blink);
+    let wait = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        let before = draws.get();
+        for _ in 0..4 {
+            cx.executor().advance_clock(period);
+            cx.run_until_parked();
+        }
+        draws.get() - before
+    };
+    assert_eq!(wait(cx), 0, "never focused");
+    click(cx, "field");
+    assert!(wait(cx) >= 3, "the caret stands still");
+    cx.simulate_click(point(px(600.0), px(600.0)), Modifiers::none());
+    assert_eq!(wait(cx), 0, "after losing focus");
+}

@@ -222,7 +222,8 @@ pub(crate) struct TextInputState {
     /// Got focus, and the blur handler has not run for it yet.
     entered: bool,
     _subscriptions: [Subscription; 2],
-    _blink: Task<()>,
+    /// Redraws for the caret, while the field has focus.
+    blink: Option<Task<()>>,
 }
 
 impl TextInputState {
@@ -232,20 +233,6 @@ impl TextInputState {
             cx.on_focus(&focus, window, Self::focused),
             cx.on_blur(&focus, window, Self::blurred),
         ];
-        let interval = cx.theme().motion.caret_blink;
-        let blink = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(interval).await;
-                let alive = this.update(cx, |this, cx| {
-                    if this.blinking(cx) {
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
-        });
         Self {
             focus,
             text: SharedString::default(),
@@ -262,7 +249,7 @@ impl TextInputState {
             handlers: Handlers::default(),
             entered: false,
             _subscriptions: subscriptions,
-            _blink: blink,
+            blink: None,
         }
     }
 
@@ -324,6 +311,20 @@ impl TextInputState {
             self.reversed = false;
         }
         self.entered = true;
+        let interval = cx.theme().motion.caret_blink;
+        self.blink = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(interval).await;
+                let alive = this.update(cx, |this, cx| {
+                    if this.blinking(cx) {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        }));
         self.touch(cx);
     }
 
@@ -334,6 +335,7 @@ impl TextInputState {
     }
 
     fn blurred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.blink = None;
         self.selecting = false;
         self.marked = None;
         self.selected = self.cursor()..self.cursor();
