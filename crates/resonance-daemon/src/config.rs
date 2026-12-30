@@ -191,11 +191,17 @@ fn profile_path(name: &str) -> PathBuf {
     // Sanitize at the single chokepoint every profile file path flows through,
     // so save/load/delete/rename can't be steered outside the profiles dir by a
     // name like "../../foo" coming from a client.
-    let mut safe = sanitize_name(name);
+    profiles_dir().join(format!("{}.toml", stored_name(name)))
+}
+
+/// The name a profile goes by once stored, as [`list_profiles`] reports it.
+pub fn stored_name(name: &str) -> String {
+    let safe = sanitize_name(name);
     if safe.is_empty() {
-        safe = "_".to_string();
+        "_".to_string()
+    } else {
+        safe
     }
-    profiles_dir().join(format!("{safe}.toml"))
 }
 
 /// Clamp a preamp value to a sane dB range, mapping non-finite to 0 dB.

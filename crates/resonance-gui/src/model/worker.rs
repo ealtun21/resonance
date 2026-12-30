@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const STATE_INTERVAL: Duration = Duration::from_millis(33);
 const META_INTERVAL: Duration = Duration::from_secs(1);
@@ -66,6 +66,8 @@ pub(crate) enum Op {
     Save {
         name: ProfileName,
         then: AfterSave,
+        /// The load whose sound is saved.
+        load: u64,
     },
     Load {
         name: String,
@@ -130,6 +132,14 @@ pub(crate) enum SlotStep {
 }
 
 impl Op {
+    /// Whether it puts a profile in the place of what plays now.
+    pub(super) const fn loads_profile(&self) -> bool {
+        matches!(
+            self,
+            Self::Load { .. } | Self::Import { .. } | Self::MapDevice { .. }
+        )
+    }
+
     /// Whether it saves, exports or replaces what plays now. The steps of an A/B switch
     /// check that themselves.
     pub(super) const fn uses_live_chain(&self) -> bool {
@@ -176,6 +186,8 @@ pub(crate) enum DaemonEvent {
     State(Box<DaemonState>),
     /// Link lost; the last state may still be shown.
     Reconnecting,
+    /// The link is back, to a daemon that was started since.
+    Restarted,
     /// Lost for longer than the grace period, or never reached.
     Disconnected,
     Profiles {
@@ -233,7 +245,8 @@ pub(crate) fn spawn(requests: Receiver<Request>, events: Sender<AppEvent>) -> io
         .name("resonance-ipc".into())
         .spawn(move || {
             let connect = || SyncClient::connect_with_timeout(TIMEOUT).map(DaemonLink);
-            let mut worker = Worker::new(connect, requests, events, profiles);
+            let pidfile = resonance_ipc::paths::runtime_dir().join("resonanced.pid");
+            let mut worker = Worker::new(connect, requests, events, profiles, pidfile);
             while let Next::Wait(pause) = worker.step(Instant::now()) {
                 std::thread::sleep(pause);
             }
@@ -268,6 +281,10 @@ struct Worker<L, C> {
     connect: C,
     link: Option<L>,
     health: Health,
+    /// Written once by every daemon, before it listens.
+    pidfile: PathBuf,
+    /// When the daemon wrote it that was connected last.
+    daemon_start: Option<SystemTime>,
     requests: Receiver<Request>,
     events: Sender<AppEvent>,
     reader: ProfileReader,
@@ -282,11 +299,14 @@ impl<L: Link, C: FnMut() -> Result<L, TransportError>> Worker<L, C> {
         requests: Receiver<Request>,
         events: Sender<AppEvent>,
         profiles: PathBuf,
+        pidfile: PathBuf,
     ) -> Self {
         Self {
             connect,
             link: None,
             health: Health::Never,
+            pidfile,
+            daemon_start: None,
             requests,
             events,
             reader: ProfileReader::new(profiles),
@@ -308,6 +328,9 @@ impl<L: Link, C: FnMut() -> Result<L, TransportError>> Worker<L, C> {
                 return self.still_down(now);
             };
             self.last_meta = None;
+            if self.is_new_daemon() && self.emit(DaemonEvent::Restarted).is_err() {
+                return Next::Stop;
+            }
             link
         };
         match (self.serve(&mut link, now), self.health) {
@@ -326,6 +349,17 @@ impl<L: Link, C: FnMut() -> Result<L, TransportError>> Worker<L, C> {
             (Err(Halt::LinkLost), _) => self.still_down(now),
             (Err(Halt::Stop), _) => Next::Stop,
         }
+    }
+
+    /// Whether another process answers than the last time. Without a pidfile nobody knows.
+    fn is_new_daemon(&mut self) -> bool {
+        let start = std::fs::metadata(&self.pidfile).and_then(|file| file.modified());
+        let Ok(start) = start else {
+            return false;
+        };
+        self.daemon_start
+            .replace(start)
+            .is_some_and(|last| last != start)
     }
 
     fn still_down(&mut self, now: Instant) -> Next {
@@ -580,7 +614,7 @@ mod tests {
         events: async_channel::Receiver<AppEvent>,
         now: Instant,
         script: &'a Script,
-        _dir: tempfile::TempDir,
+        dir: tempfile::TempDir,
     }
 
     fn rig<'a>(
@@ -597,12 +631,18 @@ mod tests {
             }
         };
         Rig {
-            worker: Worker::new(connect, rx, tx, dir.path().to_owned()),
+            worker: Worker::new(
+                connect,
+                rx,
+                tx,
+                dir.path().to_owned(),
+                dir.path().join("pid"),
+            ),
             requests,
             events,
             now: Instant::now(),
             script,
-            _dir: dir,
+            dir,
         }
     }
 
@@ -638,6 +678,7 @@ mod tests {
         match event {
             DaemonEvent::State(_) => "state".into(),
             DaemonEvent::Reconnecting => "reconnecting".into(),
+            DaemonEvent::Restarted => "restarted".into(),
             DaemonEvent::Disconnected => "disconnected".into(),
             DaemonEvent::Profiles { .. } => "profiles".into(),
             DaemonEvent::Mappings(_) => "mappings".into(),
@@ -692,6 +733,29 @@ mod tests {
         }
         script.up.set(true);
         assert_eq!(rig.step(), ["state"]);
+    }
+
+    #[test]
+    fn a_new_daemon_is_told_from_a_stall_however_quick_it_starts() {
+        let script = Script::default();
+        script.up.set(true);
+        let mut rig = rig(&script);
+        let pidfile = rig.dir.path().join("pid");
+        let started = |secs| {
+            let file = std::fs::File::create(&pidfile).unwrap();
+            let time = SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+            file.set_modified(time).unwrap();
+        };
+        started(1);
+        assert_eq!(rig.step(), ["state", "profiles", "mappings"]);
+        let stall: &[&str] = &["state"];
+        for (restart, events) in [(None, stall), (Some(2), &["restarted", "state"])] {
+            script.lose_on.set(Some("GetState"));
+            assert_eq!(rig.step(), ["reconnecting"]);
+            script.lose_on.set(None);
+            restart.into_iter().for_each(started);
+            assert_eq!(rig.step()[..events.len()], *events);
+        }
     }
 
     #[test]
@@ -803,6 +867,7 @@ mod tests {
         rig.run(Op::Save {
             name: ProfileName::parse("A").unwrap(),
             then: AfterSave::Stay,
+            load: 0,
         });
         assert_eq!(
             rig.step(),

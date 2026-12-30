@@ -132,8 +132,34 @@ impl Rig {
             Command::SetConvolutionEnabled { enabled } => {
                 d.convolution.as_mut().unwrap().enabled = enabled;
             }
+            Command::LoadProfile { name } => {
+                let Some(SavedProfile::Ready(file)) = self.model.saved.get(&name) else {
+                    panic!("no file for {name}");
+                };
+                (d.preamp_db, d.enabled) = (file.preamp_db, file.enabled);
+                (d.bands, d.effects) = (file.bands.clone(), file.effects.clone());
+                d.phase_mode_linear = file.phase == Phase::Linear;
+                d.dither_bits = file.dither_bits;
+                d.convolution = file.convolution.as_ref().map(|ir| impulse(&ir.path));
+                d.current_preset = Some(name);
+            }
             other => panic!("not played: {other:?}"),
         }
+    }
+
+    /// Quit the GUI and start it again, with the same daemon and files.
+    fn restart_gui(&mut self) {
+        let saved = self.model.saved.clone();
+        let loaded = Loaded {
+            prefs: self.model.prefs().clone(),
+            ..Loaded::default()
+        };
+        (self.model, self.workers) = Model::new(Source::Daemon, loaded, None);
+        self.poll();
+        self.daemon(DaemonEvent::Profiles {
+            names: saved.keys().cloned().collect(),
+            saved: Some(saved),
+        });
     }
 
     fn run(&mut self, op: &Op) -> Result<OpOutput, CommandError> {
@@ -141,7 +167,13 @@ impl Rig {
         match op {
             Op::StoreSlot { slot, .. } => self.stored[index(*slot)] = Some(self.daemon.clone()),
             Op::RecallSlot { slot, .. } => match &self.stored[index(*slot)] {
-                Some(sound) => self.daemon = sound.clone(),
+                // The name stays the one of the last load.
+                Some(sound) => {
+                    self.daemon = DaemonState {
+                        current_preset: self.daemon.current_preset.clone(),
+                        ..sound.clone()
+                    }
+                }
                 None => return Err(CommandError::Daemon("slot is empty".into())),
             },
             Op::Load { name, .. } => {
@@ -282,6 +314,15 @@ fn the_undo_history_ends_with_the_daemon_but_outlives_a_stall() {
     rig.daemon(DaemonEvent::Disconnected);
     rig.poll();
     assert!(!rig.model.can_undo() && !rig.model.can_redo());
+
+    // A restart too quick to be reported as a loss shows the sound all the way.
+    rig.model.set_preamp(-1.0);
+    rig.serve();
+    rig.daemon(DaemonEvent::Reconnecting);
+    rig.daemon(DaemonEvent::Restarted);
+    assert!(rig.model.state().is_some());
+    rig.poll();
+    assert!(!rig.model.can_undo());
 }
 
 #[test]
@@ -444,16 +485,50 @@ fn a_gesture_that_ends_where_it_began_leaves_no_step() {
 #[test]
 fn undo_and_redo_say_what_they_changed() {
     type Act = fn(&mut Model);
-    let acts: [(Act, &str); 14] = [
+    let acts: [(Act, &str); 20] = [
         (|m| m.set_preamp(-2.0), "preamp"),
         (|m| m.set_power(Switch::Off), "power"),
         (|m| m.set_dither(Some(16)), "dither"),
         (|m| m.set_phase(Phase::Linear), "phase mode"),
-        (|m| m.set_band_gain(2, -7.0), "band 3"),
+        (|m| m.set_band_gain(2, -7.0), "band 3 gain"),
+        (|m| m.set_band_freq(2, 700.0), "band 3 frequency"),
+        (|m| m.set_band_q(2, 3.3), "band 3 Q"),
+        (|m| m.drag_band(2, 700.0, -7.0), "band 3"),
+        (
+            |m| {
+                let gain = m.state().unwrap().bands[2].gain_db;
+                // Up and back down on the way: only where the drag ends counts.
+                m.begin_gesture();
+                m.drag_band(2, 600.0, gain + 1.0);
+                m.drag_band(2, 700.0, gain);
+                m.end_gesture();
+            },
+            "band 3 frequency",
+        ),
+        (
+            |m| {
+                let freq = m.state().unwrap().bands[2].freq;
+                m.drag_band(2, freq, -7.0);
+            },
+            "band 3 gain",
+        ),
         (|m| m.set_band_type(2, BandType::Notch), "band 3 type"),
         (
             |m| m.set_band_dynamics(1, Some(BandDynamics::DEFAULT)),
             "band 2 dynamics",
+        ),
+        (
+            |m| {
+                let set = |ms| {
+                    Some(BandDynamics {
+                        attack_ms: ms,
+                        ..BandDynamics::DEFAULT
+                    })
+                };
+                m.set_band_dynamics(1, set(5.0));
+                m.set_band_dynamics(1, set(50.0));
+            },
+            "band 2 attack",
         ),
         (|m| m.remove_band(0), "removed band 1"),
         (
@@ -498,6 +573,13 @@ fn undo_and_redo_say_what_they_changed() {
         rig.model.redo();
         assert_eq!(rig.text(), format!("Redone: {label}"));
     }
+
+    let mut rig = Rig::new();
+    rig.model.undo();
+    assert_eq!(rig.text(), "Nothing to undo");
+    rig.model.redo();
+    assert_eq!(rig.text(), "Nothing to redo");
+    assert!(rig.requests().is_empty() && !rig.model.is_dirty());
 
     // Made by another client, and from a file.
     let mut rig = Rig::new();
@@ -634,6 +716,51 @@ fn a_new_band_is_selected() {
     // An older snapshot must not move the selection back.
     rig.poll();
     assert_eq!(rig.model.selected_band().unwrap().0, count);
+}
+
+#[test]
+fn undo_and_redo_select_the_band_they_change() {
+    let selected = |rig: &Rig| rig.model.selected_band().map(|(index, _)| index);
+    let mut rig = Rig::new();
+    let count = rig.bands().len();
+    rig.model.set_band_gain(2, -7.0);
+    rig.model.select_band(0);
+    rig.model.undo();
+    assert_eq!(selected(&rig), Some(2));
+    rig.model.select_band(0);
+    rig.model.redo();
+    assert_eq!(selected(&rig), Some(2));
+
+    // The second one is just like the first.
+    rig.model.add_default_band();
+    rig.model.add_default_band();
+    rig.model.undo();
+    assert_eq!(selected(&rig), Some(count));
+    rig.model.select_band(0);
+    rig.model.redo();
+    assert_eq!(selected(&rig), Some(count + 1));
+
+    rig.model.select_band(0);
+    rig.model.remove_band(1);
+    rig.model.undo();
+    assert_eq!(selected(&rig), Some(1));
+    rig.model.redo();
+    assert_eq!(selected(&rig), Some(1));
+    // The last one goes: the one before it is next.
+    rig.model.remove_band(count);
+    rig.model.undo();
+    rig.model.redo();
+    assert_eq!(selected(&rig), Some(count - 1));
+
+    // Neither other values nor a whole new curve move the selection.
+    rig.model.select_band(1);
+    rig.model.set_preamp(-3.0);
+    rig.model.undo();
+    assert_eq!(selected(&rig), Some(1));
+    fit_nothing(&mut rig.model);
+    rig.model.undo();
+    rig.model.redo();
+    assert_eq!(selected(&rig), None);
 }
 
 #[test]
@@ -1248,6 +1375,162 @@ fn undo_after_saving_under_another_name_stays_with_that_profile() {
     assert_eq!(belongs(&rig), (Some("Late Night 2"), true));
 }
 
+/// The daemon names the new profile after a save; an older one keeps the old name.
+#[test]
+fn a_save_under_a_new_name_is_no_load() {
+    for names_it in [true, false] {
+        let mut rig = Rig::new();
+        rig.model.set_preamp(-3.0);
+        rig.serve();
+        assert_eq!(rig.model.save_profile("Evening"), Action::Started);
+        rig.finish(Ok(OpOutput::Done));
+        if names_it {
+            rig.daemon.current_preset = Some("Evening".into());
+        }
+        rig.model.profiles.push("Evening".into());
+        rig.poll();
+        rig.poll();
+        assert_eq!(rig.text(), "Saved 'Evening'");
+        assert_eq!(belongs(&rig), (Some("Evening"), false));
+        assert!(rig.model.trusts_profile());
+        rig.model.undo();
+        assert_eq!(rig.text(), "Undone: preamp");
+        assert!(!rig.model.can_undo());
+
+        // The next run of the GUI has only the daemon's word.
+        rig.model.redo();
+        rig.serve();
+        rig.restart_gui();
+        if names_it {
+            assert_eq!(belongs(&rig), (Some("Evening"), false));
+        } else {
+            assert_eq!(belongs(&rig), (Some("Reference"), true));
+        }
+        assert_eq!(rig.model.trusts_profile(), names_it);
+    }
+}
+
+#[test]
+fn nothing_is_undone_or_saved_while_a_profile_loads() {
+    let mut rig = Rig::new();
+    rig.model.set_preamp(-3.0);
+    rig.serve();
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+    // Undone, its sound would go by the name of the new profile; saved, the new sound by the
+    // name of the old one.
+    rig.model.undo();
+    assert_eq!(rig.text(), "Still loading a profile: try again");
+    assert_eq!(rig.model.save_profile("New"), Action::Refused);
+    assert_eq!(rig.model.load_profile("Bass Heavy"), Action::Refused);
+    rig.serve();
+    assert!(near(rig.preamp(), -9.0));
+    assert_eq!(belongs(&rig), (Some("Late Night"), false));
+    rig.model.undo();
+    rig.serve();
+    assert!(near(rig.preamp(), -3.0));
+    assert_eq!(belongs(&rig), (Some("Reference"), true));
+
+    // Neither a refusal nor a lost connection blocks the next try.
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+    rig.finish(denied());
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+    rig.requests();
+    rig.daemon(DaemonEvent::Reconnecting);
+    rig.poll();
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+}
+
+#[test]
+fn a_save_names_the_sound_it_was_asked_for() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+    rig.serve();
+    assert_eq!(rig.model.save_profile("Evening"), Action::Started);
+    let save = rig.requests().pop();
+    rig.model.undo();
+    let Some(Request::Run { op, revision }) = save else {
+        panic!("no save");
+    };
+    rig.daemon(DaemonEvent::OpDone {
+        op,
+        revision,
+        result: Ok(OpOutput::Done),
+    });
+    rig.model.profiles.push("Evening".into());
+    rig.daemon.current_preset = Some("Evening".into());
+    rig.poll();
+    assert_eq!(rig.model.current_profile(), Some("Reference"));
+    rig.model.redo();
+    assert_eq!(rig.model.current_profile(), Some("Evening"));
+}
+
+/// The daemon hears of the way back only when the GUI quits.
+#[test]
+fn the_next_run_knows_the_profile_that_undo_led_to() {
+    for edit in [None, Some(-3.0)] {
+        let mut rig = Rig::new();
+        rig.model.set_phase(Phase::Linear);
+        rig.serve();
+        rig.file_of("Reference");
+        rig.poll();
+        if let Some(db) = edit {
+            rig.model.set_preamp(db);
+            rig.model.set_dither(Some(16));
+            rig.serve();
+        }
+        let sound = ProfileSummary::from(&rig.daemon);
+        assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+        rig.serve();
+        rig.model.undo();
+        rig.serve();
+        assert_eq!(rig.daemon.current_preset.as_deref(), Some("Late Night"));
+
+        rig.model.name_profile_to_daemon();
+        rig.serve();
+        assert_eq!(ProfileSummary::from(&rig.daemon), sound);
+        assert_eq!(belongs(&rig), (Some("Reference"), edit.is_some()));
+        // Nothing left to say.
+        rig.model.name_profile_to_daemon();
+        assert!(rig.requests().is_empty());
+        rig.restart_gui();
+        assert_eq!(belongs(&rig), (Some("Reference"), edit.is_some()));
+    }
+}
+
+/// Killed, the GUI could not name it: the question stays.
+#[test]
+fn a_profile_only_the_daemon_names_is_not_saved_over_without_a_question() {
+    let mut rig = Rig::new();
+    rig.model.set_preamp(-3.0);
+    rig.serve();
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+    rig.serve();
+    rig.model.undo();
+    rig.serve();
+    rig.restart_gui();
+    assert_eq!(belongs(&rig), (Some("Late Night"), true));
+    assert!(!rig.model.trusts_profile());
+    // Nor does the GUI vouch for that name.
+    rig.model.name_profile_to_daemon();
+    assert!(rig.requests().is_empty());
+}
+
+#[test]
+fn an_undo_before_the_daemon_names_a_load_or_save_stands() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+    rig.finish(Ok(OpOutput::Done));
+    rig.model.undo();
+    rig.daemon.current_preset = Some("Late Night".into());
+    rig.poll();
+    assert_eq!(rig.model.current_profile(), Some("Reference"));
+    assert!(!rig.model.can_undo());
+    // Only that snapshot is excused.
+    rig.loaded_elsewhere("Bass Heavy");
+    rig.loaded_elsewhere("Late Night");
+    assert_eq!(rig.model.current_profile(), Some("Late Night"));
+}
+
 #[test]
 fn a_device_switch_is_a_load_even_if_the_daemon_names_that_profile_already() {
     let mut rig = Rig::new();
@@ -1412,6 +1695,7 @@ fn an_import_never_takes_the_name_of_a_saved_profile() {
     rig.model.profiles.push("Rumble copy".into());
     rig.model.profiles.push("Rumble".into());
     let mut import = |path: &str| {
+        rig.model.hold = Hold::Free;
         assert_eq!(rig.model.import_preset(path.into()), Action::Started);
         match rig.requests().pop() {
             Some(Request::Run {
@@ -1479,6 +1763,59 @@ fn switching_slots_keeps_both_sounds() {
     assert_eq!(rig.model.switch_slot(AbSlot::A), Action::Started);
     rig.serve();
     assert!(near(rig.preamp(), -1.0));
+}
+
+#[test]
+fn a_slot_keeps_the_profile_of_its_sound() {
+    let mut rig = Rig::new();
+    rig.model.set_preamp(-2.0);
+    assert_eq!(rig.model.store_in_other_slot(), Action::Started);
+    rig.serve();
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+    rig.serve();
+    assert_eq!(rig.model.switch_slot(AbSlot::B), Action::Started);
+    rig.serve();
+    assert_eq!(belongs(&rig), (Some("Reference"), true));
+    assert!(rig.model.trusts_profile());
+    assert_eq!(rig.model.switch_slot(AbSlot::A), Action::Started);
+    rig.serve();
+    assert_eq!(belongs(&rig), (Some("Late Night"), false));
+    rig.model.undo();
+    rig.serve();
+    assert_eq!(belongs(&rig), (Some("Reference"), true));
+
+    // Renamed while the other slot plays.
+    assert_eq!(rig.model.switch_slot(AbSlot::A), Action::Started);
+    rig.serve();
+    let renamed = rig.model.rename_profile("Reference", "Ref");
+    assert_eq!(renamed, Action::Started);
+    rig.finish(Ok(OpOutput::Done));
+    rig.model.profiles.push("Ref".into());
+    assert_eq!(rig.model.switch_slot(AbSlot::B), Action::Started);
+    rig.serve();
+    assert_eq!(rig.model.current_profile(), Some("Ref"));
+}
+
+#[test]
+fn a_sound_from_an_unknown_slot_is_not_saved_without_a_question() {
+    let mut rig = two_sounds();
+    rig.restart_gui();
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+    rig.serve();
+    assert!(rig.model.trusts_profile());
+    assert_eq!(rig.model.switch_slot(AbSlot::B), Action::Started);
+    rig.serve();
+    assert!(!rig.model.trusts_profile());
+    // The way back leads to a sound that is known.
+    rig.model.undo();
+    rig.serve();
+    assert!(rig.model.trusts_profile());
+    rig.model.redo();
+    rig.serve();
+    assert!(!rig.model.trusts_profile());
+    assert_eq!(rig.model.save_profile("New"), Action::Started);
+    rig.finish(Ok(OpOutput::Done));
+    assert!(rig.model.trusts_profile());
 }
 
 #[test]

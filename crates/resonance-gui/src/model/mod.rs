@@ -27,7 +27,7 @@ use event::{AppEvent, Changes};
 use library::{Action, ProfileEvent};
 use pending::{Overlay, Pending};
 use prefs::Prefs;
-use profiles::{IrRef, Phase, SavedProfile, with_causes};
+use profiles::{IrRef, Phase, ProfileSummary, SavedProfile, with_causes};
 use resonance_ipc::tray::TrayConfig;
 use resonance_ipc::{AbSlot, Command, DaemonState, Meters};
 use service::{ServiceAction, ServiceEvent, ServiceFailure, ServiceRequest, ServiceSnapshot};
@@ -134,17 +134,40 @@ pub(crate) enum SlotContent {
     Stored,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 struct Slots {
     a: SlotContent,
     b: SlotContent,
+    /// Which profile the sound in a slot belongs to, if this run of the GUI stored it.
+    origin_a: Option<Origin>,
+    origin_b: Option<Origin>,
 }
 
 impl Slots {
     const UNKNOWN: Self = Self {
         a: SlotContent::Unknown,
         b: SlotContent::Unknown,
+        origin_a: None,
+        origin_b: None,
     };
+
+    const fn origin(&self, slot: AbSlot) -> Option<&Origin> {
+        match slot {
+            AbSlot::A => self.origin_a.as_ref(),
+            AbSlot::B => self.origin_b.as_ref(),
+        }
+    }
+
+    fn set_origin(&mut self, slot: AbSlot, origin: Origin) {
+        match slot {
+            AbSlot::A => self.origin_a = Some(origin),
+            AbSlot::B => self.origin_b = Some(origin),
+        }
+    }
+
+    fn origins(&mut self) -> impl Iterator<Item = &mut Origin> {
+        self.origin_a.iter_mut().chain(&mut self.origin_b)
+    }
 
     const fn set(&mut self, slot: AbSlot, content: SlotContent) {
         match slot {
@@ -161,6 +184,8 @@ enum Hold {
     Free,
     /// A listening test plays its variants.
     Test,
+    /// A profile is about to take its place.
+    Load,
     /// On the way to the other A/B slot.
     Switch,
     /// The other slot is heard while a key is held.
@@ -183,6 +208,9 @@ pub(crate) struct Model {
     saved: HashMap<String, SavedProfile>,
     mappings: Vec<(String, String)>,
     seen_preset: SeenPreset,
+    /// The profile an own save or load just finished with. The next snapshot may name it, which
+    /// is no news. An older daemon goes on naming the one it loaded last.
+    just_named: Option<String>,
     /// Profile or preset file the chain came from, also after a save or rename.
     current: Option<String>,
     /// The load the chain came from, and how many there were.
@@ -209,10 +237,11 @@ pub(crate) struct Model {
     measurement_changed: bool,
     /// Whether the sound came with the connection and was not compared with its file yet.
     unsure: bool,
-    /// The load whose profile only the daemon names, while the sound differs from its file. The
-    /// daemon hears of no save under a new name and of no undo past a load, so that profile
-    /// may be the wrong one to save over.
-    doubtful: Option<u64>,
+    /// The loads whose profile may be the wrong one to save over. One is what played before the
+    /// GUI started, if it differs from the file of the profile the daemon names: the daemon
+    /// hears of no undo past a load, and an older one of no save under a new name. The others
+    /// are sounds from an A/B slot that this run of the GUI did not store.
+    doubtful: Vec<u64>,
     /// Counts edits, so a save only clears `dirty` if nothing changed meanwhile.
     revision: u64,
 
@@ -283,6 +312,7 @@ impl Model {
             saved: HashMap::new(),
             mappings: Vec::new(),
             seen_preset: SeenPreset::NotYet,
+            just_named: None,
             current: None,
             load: 0,
             loads: 0,
@@ -299,7 +329,7 @@ impl Model {
             history: History::default(),
             dirty: false,
             measurement_changed: false,
-            doubtful: None,
+            doubtful: Vec::new(),
             unsure: false,
             revision: 0,
             dialog: None,
@@ -342,6 +372,7 @@ impl Model {
         self.slots = Slots {
             a: SlotContent::Empty,
             b: SlotContent::Empty,
+            ..Slots::UNKNOWN
         };
         self.on_state(demo::state());
     }
@@ -403,19 +434,22 @@ impl Model {
                         other => other,
                     };
                 // The slots live in the daemon's memory, gone only if it restarted.
-                self.slots = Slots::UNKNOWN;
-                if matches!(self.hold, Hold::Switch) {
+                for slot in [AbSlot::A, AbSlot::B] {
+                    self.slots.set(slot, SlotContent::Unknown);
+                }
+                if matches!(self.hold, Hold::Switch | Hold::Load) {
                     self.hold = Hold::Free;
                 }
                 // The control being dragged may vanish without ending its gesture.
                 self.end_gesture();
                 self.changes |= Changes::CONNECTION;
             }
+            DaemonEvent::Restarted => self.forget_sounds(),
             DaemonEvent::Disconnected => {
                 self.connection = Connection::Disconnected;
                 self.overlay.clear();
                 // The next daemon may play something else altogether.
-                self.history = History::default();
+                self.forget_sounds();
                 self.frame = MeterFrame::default();
                 self.frame_print = None;
                 self.clip_until = None;
@@ -455,6 +489,13 @@ impl Model {
                 self.history.announce(None);
             }
         }
+    }
+
+    /// What the user could go back to belongs to a daemon that is gone.
+    fn forget_sounds(&mut self) {
+        self.history = History::default();
+        self.slots = Slots::UNKNOWN;
+        self.changes |= Changes::STATE;
     }
 
     fn on_state(&mut self, mut raw: DaemonState) {
@@ -620,7 +661,7 @@ impl Model {
 
     /// Whether the sound is known to belong to the current profile.
     pub(crate) fn trusts_profile(&self) -> bool {
-        self.doubtful != Some(self.load)
+        !self.doubtful.contains(&self.load)
     }
 
     pub(crate) const fn slot_content(&self, slot: AbSlot) -> SlotContent {
@@ -650,7 +691,7 @@ impl Model {
     pub(crate) const fn playing_slot(&self) -> AbSlot {
         match &self.hold {
             Hold::Peek(peek) => peek.slot,
-            Hold::Free | Hold::Test | Hold::Switch => self.edited_slot(),
+            Hold::Free | Hold::Test | Hold::Load | Hold::Switch => self.edited_slot(),
         }
     }
 
@@ -768,21 +809,37 @@ impl Model {
     pub(crate) fn undo(&mut self) {
         if self.check_editable()
             && let Some(current) = self.shown()
-            && let Some(Step { label, target }) = self.history.undo(current)
         {
-            self.apply_snapshot(target);
-            self.say(format!("Undone: {label}"));
+            match self.history.undo(current) {
+                Some(Step { label, target }) => {
+                    self.step_to(target);
+                    self.say(format!("Undone: {label}"));
+                }
+                None => self.say("Nothing to undo"),
+            }
         }
     }
 
     pub(crate) fn redo(&mut self) {
         if self.check_editable()
             && let Some(current) = self.shown()
-            && let Some(Step { label, target }) = self.history.redo(current)
         {
-            self.apply_snapshot(target);
-            self.say(format!("Redone: {label}"));
+            match self.history.redo(current) {
+                Some(Step { label, target }) => {
+                    self.step_to(target);
+                    self.say(format!("Redone: {label}"));
+                }
+                None => self.say("Nothing to redo"),
+            }
         }
+    }
+
+    /// Undo or redo to `target`, and select the band that this changes.
+    fn step_to(&mut self, target: Snapshot) {
+        let bands = self.state().map_or(&[][..], |s| &s.bands);
+        let changed = undo::changed_band(bands, &target.bands);
+        self.apply_snapshot(target);
+        self.selected = changed.unwrap_or(self.selected);
     }
 
     /// Replace the chain as one undo step of its own.
@@ -820,6 +877,11 @@ impl Model {
         })
     }
 
+    /// Where every sound the user can go back to came from.
+    fn origins(&mut self) -> impl Iterator<Item = &mut Origin> {
+        self.history.origins().chain(self.slots.origins())
+    }
+
     fn origin(&self) -> Origin {
         Origin {
             load: self.load,
@@ -838,9 +900,13 @@ impl Model {
 
     /// Make a chain audible without counting it as an edit.
     fn play(&mut self, target: Snapshot) {
-        let Some(shown) = self.shown() else {
-            return;
-        };
+        if let Some(shown) = self.shown() {
+            self.play_over(target, shown);
+        }
+    }
+
+    /// Like [`Self::play`], for a daemon that will be playing `shown` by then.
+    fn play_over(&mut self, target: Snapshot, shown: Snapshot) {
         // `ApplyState` rebuilds the chain with the impulse response loaded at that moment, so
         // that one comes first and the chain is rebuilt only once.
         if target.convolution != shown.convolution {
@@ -901,6 +967,37 @@ impl Model {
         self.expect([Pending::Convolution(target)]);
     }
 
+    /// Before the program exits: have the daemon name the profile the sound belongs to, which
+    /// it did not hear of when undo or a slot led to another one. The next run of the GUI has
+    /// only its word.
+    pub(super) fn name_profile_to_daemon(&mut self) {
+        if !matches!(self.hold, Hold::Free)
+            || !self.connection.is_connected()
+            || !self.trusts_profile()
+            || self.seen_preset == SeenPreset::Seen(self.current.clone())
+        {
+            return;
+        }
+        let Some(name) = self.current.clone() else {
+            return;
+        };
+        let (Some(SavedProfile::Ready(file)), Some(shown)) =
+            (self.saved.get(&name).cloned(), self.shown())
+        else {
+            return;
+        };
+        self.send(Command::LoadProfile { name });
+        if file != ProfileSummary::from(shown.clone()) {
+            let loaded = Snapshot {
+                dither_bits: file.dither_bits,
+                phase: file.phase,
+                convolution: file.convolution,
+                ..shown.clone()
+            };
+            self.play_over(shown, loaded);
+        }
+    }
+
     /// From now on the edits belong to `slot`.
     fn edit_in(&mut self, slot: AbSlot) {
         self.update_prefs(|prefs| prefs.edited_slot = slot);
@@ -918,6 +1015,7 @@ impl Model {
         let reason = match self.hold {
             Hold::Free => return self.check_connected(),
             Hold::Test => TEST_RUNNING,
+            Hold::Load => "Still loading a profile: try again",
             Hold::Switch => "Still switching slots: try again",
             Hold::Peek(_) => "Let go of Space first",
         };
@@ -966,6 +1064,9 @@ impl Model {
             return Action::Refused;
         }
         let revision = self.revision;
+        if op.loads_profile() {
+            self.hold = Hold::Load;
+        }
         self.request(Request::Run { op, revision });
         Action::Started
     }

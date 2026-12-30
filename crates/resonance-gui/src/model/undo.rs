@@ -45,7 +45,7 @@ pub(crate) enum Dial {
     BandQ(usize),
     /// Frequency and gain at once, in the graph.
     BandNode(usize),
-    /// One of the four numbers of its dynamics.
+    /// One of the four numbers of its dynamics: threshold, range, attack, release.
     BandDynamics {
         band: usize,
         number: usize,
@@ -54,7 +54,7 @@ pub(crate) enum Dial {
     Tone(ToneSlot),
 }
 
-/// What the user calls a step: "Undone: band 3".
+/// What the user calls a step: "Undone: band 3 gain".
 pub(crate) type Label = Cow<'static, str>;
 
 /// What an edit changes.
@@ -71,21 +71,41 @@ impl Edit {
         Self::Whole(format!("band {} {part}", index + 1).into())
     }
 
-    fn into_label(self) -> Label {
+    /// The name of the step this edit made between two sounds.
+    fn label(&self, from: &Snapshot, to: &Snapshot) -> Label {
+        let of_band = |band: usize, part: &str| format!("band {} {part}", band + 1).into();
         match self {
             Self::Dial(Dial::Preamp) => "preamp".into(),
-            Self::Dial(
-                Dial::BandFreq(band)
-                | Dial::BandGain(band)
-                | Dial::BandQ(band)
-                | Dial::BandNode(band)
-                | Dial::BandDynamics { band, .. },
-            ) => format!("band {}", band + 1).into(),
+            Self::Dial(Dial::BandFreq(band)) => of_band(*band, "frequency"),
+            Self::Dial(Dial::BandGain(band)) => of_band(*band, "gain"),
+            Self::Dial(Dial::BandQ(band)) => of_band(*band, "Q"),
+            Self::Dial(Dial::BandNode(band)) => {
+                let moved = |value: fn(&BandState) -> f64| {
+                    let at = |sound: &Snapshot| sound.bands.get(*band).map(|b| value(b).to_bits());
+                    at(from) != at(to)
+                };
+                match (moved(|b| b.freq), moved(|b| b.gain_db)) {
+                    (true, false) => of_band(*band, "frequency"),
+                    (false, true) => of_band(*band, "gain"),
+                    (true, true) | (false, false) => format!("band {}", band + 1).into(),
+                }
+            }
+            Self::Dial(Dial::BandDynamics { band, number }) => {
+                let names = ["threshold", "range", "attack", "release"];
+                of_band(*band, names.get(*number).unwrap_or(&"dynamics"))
+            }
             Self::Dial(Dial::Effect(effect)) => format!("{} effect", effect.label()).into(),
             Self::Dial(Dial::Tone(slot)) => format!("{} tone", slot.label()).into(),
-            Self::Whole(label) => label,
+            Self::Whole(label) => label.clone(),
         }
     }
+}
+
+/// A sound to go back to, or forward again, and the edit in between.
+#[derive(Debug)]
+struct Entry {
+    edit: Edit,
+    target: Snapshot,
 }
 
 /// The way back over one step, or forward again.
@@ -107,8 +127,8 @@ enum Grouping {
 
 #[derive(Debug)]
 pub(crate) struct History {
-    undo: VecDeque<Step>,
-    redo: Vec<Step>,
+    undo: VecDeque<Entry>,
+    redo: Vec<Entry>,
     grouping: Grouping,
     /// When the last gesture ran and on what, if it made a single edit: a wheel notch, a key
     /// press.
@@ -185,7 +205,7 @@ impl History {
             Grouping::GestureRecorded => false,
         };
         if new_step {
-            self.push(edit.into_label(), before());
+            self.push(edit, before());
         }
     }
 
@@ -197,28 +217,30 @@ impl History {
     /// Record a step that never merges with its neighbours, under the announced name.
     pub(crate) fn record_alone(&mut self, before: Snapshot) {
         let label = self.announced.take().unwrap_or_else(|| "sound".into());
-        self.push(label, before);
+        self.push(Edit::Whole(label), before);
         self.break_step();
     }
 
     pub(crate) fn undo(&mut self, current: Snapshot) -> Option<Step> {
-        let step = self.undo.pop_back()?;
-        self.redo.push(Step {
-            label: step.label.clone(),
+        let Entry { edit, target } = self.undo.pop_back()?;
+        let label = edit.label(&target, &current);
+        self.redo.push(Entry {
+            edit,
             target: current,
         });
         self.break_step();
-        Some(step)
+        Some(Step { label, target })
     }
 
     pub(crate) fn redo(&mut self, current: Snapshot) -> Option<Step> {
-        let step = self.redo.pop()?;
-        self.push_undo(Step {
-            label: step.label.clone(),
+        let Entry { edit, target } = self.redo.pop()?;
+        let label = edit.label(&current, &target);
+        self.push_undo(Entry {
+            edit,
             target: current,
         });
         self.break_step();
-        Some(step)
+        Some(Step { label, target })
     }
 
     /// Where the sounds of all steps came from.
@@ -235,20 +257,32 @@ impl History {
         };
     }
 
-    fn push(&mut self, label: Label, before: Snapshot) {
-        self.push_undo(Step {
-            label,
+    fn push(&mut self, edit: Edit, before: Snapshot) {
+        self.push_undo(Entry {
+            edit,
             target: before,
         });
         self.redo.clear();
     }
 
-    fn push_undo(&mut self, step: Step) {
+    fn push_undo(&mut self, step: Entry) {
         if self.undo.len() >= DEPTH {
             self.undo.pop_front();
         }
         self.undo.push_back(step);
     }
+}
+
+/// Where in `after` the only band is that was edited, added or removed. After a removal it is
+/// the one that took the place.
+pub(super) fn changed_band(before: &[BandState], after: &[BandState]) -> Option<usize> {
+    let same = |pair: &(&BandState, &BandState)| pair.0 == pair.1;
+    let start = before.iter().zip(after).take_while(same).count();
+    let ends = before.iter().skip(start).rev();
+    let end = ends.zip(after.iter().skip(start).rev()).take_while(same);
+    let changed = before.len().max(after.len()) - start - end.count();
+    let last = after.len().checked_sub(1)?;
+    (changed == 1).then_some(start.min(last))
 }
 
 #[cfg(test)]

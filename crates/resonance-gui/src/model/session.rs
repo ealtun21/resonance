@@ -302,6 +302,7 @@ impl Session {
         // Refused only when there is no peek or no daemon to end it.
         let _ended = self.model.end_peek();
         self.stop_listening_test();
+        self.model.name_profile_to_daemon();
         if let Err(e) = self.reference.save() {
             eprintln!("GUI: reference state not saved: {}", with_causes(&e));
         }
@@ -490,7 +491,7 @@ impl Session {
         let left = std::mem::replace(&mut self.measured_load, load);
         self.left_measurements
             .insert(left, self.reference.measurement());
-        let steps: HashSet<u64> = self.model.history.origins().map(|o| o.load).collect();
+        let steps: HashSet<u64> = self.model.origins().map(|o| o.load).collect();
         self.left_measurements
             .retain(|left, _| *left == load || steps.contains(left));
     }

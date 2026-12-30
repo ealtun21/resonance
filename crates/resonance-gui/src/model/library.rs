@@ -205,14 +205,19 @@ impl Model {
         if self.name_taken(&name) {
             Action::Confirm(Confirm::OverwriteProfile { name, then })
         } else {
-            self.run_op(Op::Save { name, then })
+            self.save_op(name, then)
         }
+    }
+
+    fn save_op(&mut self, name: ProfileName, then: AfterSave) -> Action {
+        let load = self.load;
+        self.run_op(Op::Save { name, then, load })
     }
 
     /// Do what the user agreed to.
     pub(crate) fn confirm(&mut self, confirm: Confirm) -> Action {
         match confirm {
-            Confirm::OverwriteProfile { name, then } => self.run_op(Op::Save { name, then }),
+            Confirm::OverwriteProfile { name, then } => self.save_op(name, then),
             Confirm::DeleteProfile { name, mapped } => self.run_op(Op::Delete { name, mapped }),
             Confirm::OverwriteFile { source, path } => self.export_to(source, path),
         }
@@ -305,10 +310,15 @@ impl Model {
 
     /// Keep the current sound in the slot that is not being edited.
     pub(crate) fn store_in_other_slot(&mut self) -> Action {
-        self.run_op(Op::StoreSlot {
-            slot: other_slot(self.edited_slot()),
-            step: SlotStep::Store,
-        })
+        self.store(other_slot(self.edited_slot()), SlotStep::Store)
+    }
+
+    fn store(&mut self, slot: AbSlot, step: SlotStep) -> Action {
+        let action = self.run_op(Op::StoreSlot { slot, step });
+        if action == Action::Started {
+            self.slots.set_origin(slot, self.origin());
+        }
+        action
     }
 
     /// Go on in slot `to`, keeping the current sound in the slot it belongs to. An empty
@@ -319,9 +329,9 @@ impl Model {
             return Action::Refused;
         }
         let step = SlotStep::Switch;
-        let action = match self.run_op(Op::StoreSlot { slot: from, step }) {
+        let action = match self.store(from, step) {
             Action::Started => match self.slot_content(to) {
-                SlotContent::Empty => self.run_op(Op::StoreSlot { slot: to, step }),
+                SlotContent::Empty => self.store(to, step),
                 SlotContent::Stored | SlotContent::Unknown => self.recall(to, step),
             },
             refused @ (Action::Refused | Action::Confirm(_)) => refused,
@@ -349,7 +359,7 @@ impl Model {
         };
         let changes = self.recent_changes();
         let step = SlotStep::Hear;
-        let action = match self.run_op(Op::StoreSlot { slot: from, step }) {
+        let action = match self.store(from, step) {
             Action::Started => self.recall(slot, step),
             refused @ (Action::Refused | Action::Confirm(_)) => refused,
         };
@@ -374,7 +384,7 @@ impl Model {
                 };
                 self.run_op(op)
             }
-            Hold::Peek(_) | Hold::Free | Hold::Test | Hold::Switch => Action::Refused,
+            Hold::Peek(_) | Hold::Free | Hold::Test | Hold::Load | Hold::Switch => Action::Refused,
         }
     }
 
@@ -420,6 +430,14 @@ impl Model {
                 self.hold = Hold::Free;
                 self.history.record_alone(before);
                 self.touch();
+                if let Some(origin) = self.slots.origin(slot).cloned() {
+                    self.return_to(&origin);
+                } else {
+                    // Whoever stored it, it may be the sound of any profile.
+                    self.loads += 1;
+                    self.load = self.loads;
+                    self.doubtful.push(self.load);
+                }
                 self.edit_in(slot);
                 self.say(format!("Switched to {}", slot_name(slot)));
             }
@@ -441,7 +459,7 @@ impl Model {
             }
             SlotStep::Switch | SlotStep::Store => {
                 let step = SlotStep::Switch;
-                if self.run_op(Op::StoreSlot { slot, step }) != Action::Started {
+                if self.store(slot, step) != Action::Started {
                     self.hold = Hold::Free;
                 }
             }
@@ -602,6 +620,9 @@ impl Model {
         revision: u64,
         result: Result<OpOutput, CommandError>,
     ) {
+        if op.loads_profile() && matches!(self.hold, Hold::Load) {
+            self.hold = Hold::Free;
+        }
         match result {
             Ok(output) => self.op_succeeded(op, revision, output),
             Err(error) => {
@@ -621,7 +642,7 @@ impl Model {
 
     fn op_succeeded(&mut self, op: Op, revision: u64, output: OpOutput) {
         match op {
-            Op::Save { name, then } => {
+            Op::Save { name, then, load } => {
                 let name = name.to_string();
                 self.mark_saved(revision);
                 // The files are read again only after the next snapshot.
@@ -634,17 +655,22 @@ impl Model {
                         self.saved.remove(&name);
                     }
                 }
-                if !self.trusts_profile() {
-                    self.doubtful = None;
-                }
-                for step in self.history.origins() {
-                    // The file no longer holds the sound of that load.
-                    let replaced = step.load != self.load && step.profile.as_ref() == Some(&name);
-                    step.dirty |= replaced;
-                    step.measurement_changed |= replaced;
+                self.doubtful.retain(|doubtful| *doubtful != load);
+                for step in self.origins() {
+                    if step.load == load {
+                        step.profile = Some(name.clone());
+                    } else if step.profile.as_ref() == Some(&name) {
+                        // The file no longer holds the sound of that load.
+                        step.dirty = true;
+                        step.measurement_changed = true;
+                    }
                 }
                 self.say(format!("Saved '{name}'"));
-                self.current = Some(name.clone());
+                // Undo may have led to another profile since.
+                if load == self.load {
+                    self.current = Some(name.clone());
+                }
+                self.just_named = Some(name.clone());
                 self.emit(ProfileEvent::Saved { name });
                 if then == AfterSave::Quit {
                     self.changes |= Changes::QUIT;
@@ -659,8 +685,8 @@ impl Model {
                 profile,
                 before,
             } => {
-                // The daemon loads it at once for the device in use, but goes on reporting
-                // the profile from before.
+                // The daemon loads it at once for the device in use, and an older one goes on
+                // reporting the profile from before.
                 let active = self.state().and_then(|s| s.active_output.as_deref());
                 if active == Some(node.as_str()) {
                     self.say_loaded(format!("Loaded '{profile}' for this device"));
@@ -724,6 +750,7 @@ impl Model {
         self.history.record_alone(Snapshot { origin, ..before });
         self.overlay.clear_chain();
         self.mark_saved(revision);
+        self.just_named = Some(name.clone());
         self.now_playing(name);
     }
 
@@ -763,8 +790,9 @@ impl Model {
 
     /// The saved profile `from` has another name now, or is gone.
     fn replace_name(&mut self, from: &str, to: Option<&str>) {
-        let steps = self.history.origins().map(|step| &mut step.profile);
-        for name in steps.chain([&mut self.current]) {
+        let origins = self.history.origins().chain(self.slots.origins());
+        let names = origins.map(|origin| &mut origin.profile);
+        for name in names.chain([&mut self.current]) {
             if name.as_deref() == Some(from) {
                 *name = to.map(str::to_owned);
             }
@@ -787,10 +815,11 @@ impl Model {
 
     /// Notice loads made by another client or by a device switch in a new snapshot.
     pub(super) fn follow_daemon(&mut self, raw: &DaemonState) {
+        let just_named = self.just_named.take();
         if let Some(name) = self.loaded_again(raw) {
             self.loaded_elsewhere(name);
         } else {
-            self.follow_preset(raw.current_preset.clone());
+            self.follow_preset(raw.current_preset.clone(), just_named.as_deref());
         }
     }
 
@@ -837,7 +866,7 @@ impl Model {
         };
         // Load 0 is what played before the GUI started.
         if std::mem::take(&mut self.unsure) && differs && self.load == 0 {
-            self.doubtful = Some(self.load);
+            self.doubtful.push(self.load);
         }
         let dirty = differs || self.measurement_changed;
         if self.dirty != dirty {
@@ -859,14 +888,14 @@ impl Model {
         self.current.as_deref() != Some(name) && self.profiles.iter().any(|p| p == name)
     }
 
-    fn follow_preset(&mut self, preset: Option<String>) {
+    fn follow_preset(&mut self, preset: Option<String>, just_named: Option<&str>) {
         let seen = SeenPreset::Seen(preset.clone());
         if self.seen_preset == seen {
             return;
         }
         let first = self.seen_preset == SeenPreset::NotYet;
         self.seen_preset = seen;
-        if self.current == preset {
+        if self.current == preset || (preset.is_some() && just_named == preset.as_deref()) {
             return;
         }
         self.changes |= Changes::PROFILES;
