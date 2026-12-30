@@ -3,9 +3,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyView, App, Context, FocusHandle, Global, InteractiveElement, IntoElement, KeyDownEvent,
-    KeyUpEvent, ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement,
-    Styled, Task, WeakEntity, Window, div, prelude::FluentBuilder,
+    AnyView, App, ClickEvent, Context, FocusHandle, Global, InteractiveElement, IntoElement,
+    KeyDownEvent, KeyUpEvent, ParentElement, Pixels, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Task, WeakEntity, Window, div, prelude::FluentBuilder,
 };
 
 use super::popover::dismiss;
@@ -397,7 +397,13 @@ impl DialogLayer {
             Button::new(("action", index), action.label.clone())
                 .style(action.style)
                 .size(ControlSize::H30)
-                .on_click(cx.listener(move |this, _, window, cx| this.run(index, window, cx)))
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    // The rest of a double click was not meant for the dialog that is in
+                    // front by now.
+                    if event.click_count() < 2 {
+                        this.run(index, window, cx);
+                    }
+                }))
         });
         let actions = (!dialog.actions.is_empty()).then(|| {
             div()
