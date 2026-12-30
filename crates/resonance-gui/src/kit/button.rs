@@ -87,6 +87,7 @@ pub(crate) struct Button {
     size: ControlSize,
     leading: Option<Icon>,
     trailing: Option<Icon>,
+    rounded: bool,
     full_width: bool,
     disabled: bool,
     tooltip: Option<SharedString>,
@@ -102,6 +103,7 @@ impl Button {
             size: ControlSize::default(),
             leading: None,
             trailing: None,
+            rounded: false,
             full_width: false,
             disabled: false,
             tooltip: None,
@@ -150,6 +152,13 @@ impl Button {
         self
     }
 
+    /// Fully rounded ends, like the pills next to it.
+    #[must_use]
+    pub(crate) const fn rounded(mut self) -> Self {
+        self.rounded = true;
+        self
+    }
+
     #[must_use]
     pub(crate) const fn full_width(mut self) -> Self {
         self.full_width = true;
@@ -183,7 +192,11 @@ impl RenderOnce for Button {
         let focus = focus_handle(&self.id, window, cx);
         let t = cx.theme();
         let paint = self.style.paint(t);
-        let radius = self.size.radius(&t.radius);
+        let radius = if self.rounded {
+            self.size.height() / 2.0
+        } else {
+            self.size.radius(&t.radius)
+        };
         let glyph = |glyph: Icon| icon(glyph).size(t.size.icon_sm);
         let control = div()
             .id(self.id)
@@ -251,6 +264,7 @@ pub(crate) struct IconButton {
     style: IconButtonStyle,
     small: bool,
     selected: bool,
+    alert: bool,
     danger: bool,
     disabled: bool,
     on_click: Option<OnClick>,
@@ -269,6 +283,7 @@ impl IconButton {
             style: IconButtonStyle::default(),
             small: false,
             selected: false,
+            alert: false,
             danger: false,
             disabled: false,
             on_click: None,
@@ -292,6 +307,13 @@ impl IconButton {
     #[must_use]
     pub(crate) const fn selected(mut self) -> Self {
         self.selected = true;
+        self
+    }
+
+    /// The icon in the cut colour: something is silenced or wrong.
+    #[must_use]
+    pub(crate) const fn alert(mut self) -> Self {
+        self.alert = true;
         self
     }
 
@@ -341,6 +363,8 @@ impl RenderOnce for IconButton {
                 t.accent,
                 t.accent_tint(Tint::Active),
             )
+        } else if self.alert {
+            (frame, t.cut, clear)
         } else {
             (frame, t.neutral.s300, clear)
         };
