@@ -42,6 +42,7 @@ mod display;
 mod list;
 mod menu;
 mod number;
+mod plot;
 mod popover;
 mod scroll;
 mod select;
@@ -68,6 +69,7 @@ pub(crate) use display::{
 pub(crate) use list::{Accordion, ListRow, VirtualList};
 pub(crate) use menu::{Menu, MenuItem};
 pub(crate) use number::{NumberField, Sign, format_number, parse_number};
+pub(crate) use plot::{MiniPlot, PlotFill, Series};
 pub(crate) use popover::{Align, Popover, PopoverState, Side};
 pub(crate) use scroll::ScrollArea;
 pub(crate) use select::{Select, SelectItem, SelectStyle};
