@@ -6,7 +6,7 @@ use gpui::{
 };
 use resonance_ipc::BandState;
 
-use super::band_editor::{focus_frequency, uses_gain};
+use super::band_editor::{edit_frequency, uses_gain};
 use super::graph::in_gesture;
 use crate::app::AppHandle;
 use crate::icons::Icon;
@@ -169,7 +169,7 @@ impl Render for BandStrip {
                     this.act(Model::remove_band, window, cx);
                 }
             }))
-            .on_action(|_: &EditFrequency, window, cx| focus_frequency(window, cx))
+            .on_action(|_: &EditFrequency, window, cx| edit_frequency(window, cx))
             .on_scroll(cx.listener(Self::wheel))
             .h(t.height.input)
             .child(
@@ -265,7 +265,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn enter_moves_to_the_frequency_field(cx: &mut TestAppContext) {
+    fn enter_and_f2_open_the_frequency_field_for_typing(cx: &mut TestAppContext) {
         struct Both(gpui::Entity<BandEditor>, gpui::Entity<BandStrip>);
         impl Render for Both {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -278,15 +278,15 @@ mod tests {
                 cx.new(|cx| BandStrip::new(app, window, cx)),
             )
         });
-        click(cx, "band-chip-1");
-        press(cx, "enter");
-        cx.run_until_parked();
-        // Enter again starts typing.
-        press(cx, "enter");
-        cx.simulate_input("440");
-        press(cx, "enter");
-        cx.run_until_parked();
-        let freq = cx.read(|cx| app.model(cx).state().expect("connected").bands[1].freq);
-        assert!((freq - 440.0).abs() < 1e-9, "{freq}");
+        for (key, typed, hz) in [("enter", "440", 440.0), ("f2", "1.5k", 1500.0)] {
+            click(cx, "band-chip-1");
+            press(cx, key);
+            cx.run_until_parked();
+            cx.simulate_input(typed);
+            press(cx, "enter");
+            cx.run_until_parked();
+            let freq = cx.read(|cx| app.model(cx).state().expect("connected").bands[1].freq);
+            assert!((freq - hz).abs() < 1e-9, "{key}: {freq}");
+        }
     }
 }

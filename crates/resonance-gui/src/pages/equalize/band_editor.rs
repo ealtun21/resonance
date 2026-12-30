@@ -4,7 +4,7 @@ use std::ops::RangeInclusive;
 
 use gpui::{
     AnyElement, App, Context, Div, ElementId, Entity, FocusHandle, Global, Hsla, IntoElement,
-    Pixels, Render, SharedString, Stateful, Window, div, prelude::*,
+    Keystroke, Pixels, Render, SharedString, Stateful, Window, div, prelude::*,
 };
 use resonance_ipc::{AuditionMode, BandAudition, BandDynamics, BandScope, BandState, BandType};
 
@@ -45,15 +45,26 @@ const MONO_ADVANCE_EM: f32 = 0.6;
 const DYNAMICS_HELP: &str = "Dynamic EQ: the band's gain moves toward gain + range while the \
                              level in the band is above the threshold (de-esser, resonance tamer)";
 
-/// Lets the chip strip, a sibling view, move the keyboard to the frequency field.
+/// Lets the chip strip, a sibling view, open the frequency field.
 struct FrequencyFocus(FocusHandle);
 
 impl Global for FrequencyFocus {}
 
-pub(super) fn focus_frequency(window: &mut Window, cx: &mut App) {
+/// Opens the frequency field for typing.
+pub(super) fn edit_frequency(window: &mut Window, cx: &mut App) {
     if let Some(FrequencyFocus(focus)) = cx.try_global() {
         let focus = focus.clone();
         window.focus(&focus, cx);
+        // Enter is how a focused number field opens. Not from inside the key that led here.
+        window.defer(cx, |window, cx| {
+            window.dispatch_keystroke(
+                Keystroke {
+                    key: "enter".into(),
+                    ..Keystroke::default()
+                },
+                cx,
+            );
+        });
     }
 }
 
