@@ -34,8 +34,10 @@ use crate::theme::{ActiveTheme, TextRole, TextSpec, TextStyleExt, Tint, Tokens, 
 
 use super::tour::Tour;
 
-/// Points per curve over the visible range.
+/// Points per reference curve over the visible range.
 const POINTS: usize = 240;
+/// The EQ's own curves have sharper turns: a point every few pixels keeps them round.
+const EQ_POINTS: usize = 480;
 /// A step long enough to put the dB axis on its stop without a glide.
 const SNAP: Duration = Duration::from_secs(10);
 /// Q change per pixel of a right-drag; up narrows.
@@ -263,7 +265,7 @@ fn curves(session: &Session, view: ViewRange) -> Curves {
         Channels::Combined
     };
     let reference = session.reference();
-    let combined = Response::of(bands, sample_rate).trace(view, POINTS);
+    let combined = Response::of(bands, sample_rate).trace(view, EQ_POINTS);
     let overlay = reference.overlay(
         &EqInput {
             bands,
@@ -306,7 +308,8 @@ fn curves(session: &Session, view: ViewRange) -> Curves {
         (None, Channels::Combined) => out.lines.push((Line::Eq, combined)),
         (None, Channels::PerChannel { count, .. }) => {
             for channel in 0..count {
-                let points = Response::of_channel(bands, channel, sample_rate).trace(view, POINTS);
+                let points =
+                    Response::of_channel(bands, channel, sample_rate).trace(view, EQ_POINTS);
                 out.peak = out.peak.max(peak_deviation(&points, &[], 0.0));
                 out.lines
                     .push((Line::Series(SeriesKey::Channel(channel)), points));

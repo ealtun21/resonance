@@ -163,7 +163,7 @@ fn one_curve_for_the_eq_or_one_per_channel() {
     let combined = curves(&session, ViewRange::FULL);
     assert_eq!(lines(&combined), [Line::Eq]);
     assert!(combined.legend.is_empty());
-    assert_eq!(combined.lines[0].1.len(), POINTS);
+    assert_eq!(combined.lines[0].1.len(), EQ_POINTS);
 
     session.set_mode(UiMode::Advanced);
     let split = curves(&session, ViewRange::FULL);
