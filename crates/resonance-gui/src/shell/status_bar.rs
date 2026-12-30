@@ -1,6 +1,6 @@
 //! The status bar: what the audio runs on, the levels, and what just happened.
 
-use gpui::{Context, Div, Hsla, IntoElement, Render, Window, div, prelude::*};
+use gpui::{Context, Div, Hsla, IntoElement, Render, Task, Window, div, prelude::*};
 
 use crate::app::{AppHandle, Meters};
 use crate::model::event::Changes;
@@ -63,6 +63,8 @@ impl Readout {
 pub(super) struct StatusBar {
     app: AppHandle,
     shown: Readout,
+    /// The error that a toast shows now, which is then not repeated here.
+    toasted: Option<(String, Task<()>)>,
     #[cfg(test)]
     pub(super) draws: usize,
 }
@@ -87,9 +89,24 @@ impl StatusBar {
         Self {
             app,
             shown: Readout::default(),
+            toasted: None,
             #[cfg(test)]
             draws: 0,
         }
+    }
+
+    /// Leave `error` to the toast that shows it, for as long as a toast stays.
+    pub(super) fn leave_to_toast(&mut self, error: String, cx: &mut Context<Self>) {
+        let lifetime = cx.theme().motion.toast;
+        let gone = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(lifetime).await;
+            let _closed = this.update(cx, |this, cx| {
+                this.toasted = None;
+                cx.notify();
+            });
+        });
+        self.toasted = Some((error, gone));
+        cx.notify();
     }
 }
 
@@ -103,6 +120,7 @@ impl Render for StatusBar {
         let session = self.app.read(cx);
         let model = &session.model;
         let state = model.state();
+        let live = matches!(model.connection(), Connection::Connected(_));
         let mono = t.role(TextRole::MonoSmall);
         let separator = || {
             div()
@@ -151,25 +169,26 @@ impl Render for StatusBar {
                 Load::High => t.warn,
                 Load::Fine => t.neutral.s200,
             };
-            left.extend([
-                div().flex_none().child(labels::channel_count_label(
-                    state.channels.max(1),
-                    state.out_channels,
-                )),
-                labelled("in", input, level),
-                labelled("out", output, level),
-                labelled("dsp", load, load_color),
-            ]);
-        }
-        // In Simple mode too: it hides every one of these features.
-        if let Some(hint) = model.advanced_hint() {
-            left.push(
+            left.push(div().flex_none().child(labels::channel_count_label(
+                state.channels.max(1),
+                state.out_channels,
+            )));
+            // The last levels heard are not the levels now.
+            if live {
+                left.extend([
+                    labelled("in", input, level).debug_selector(|| "levels".into()),
+                    labelled("out", output, level),
+                    labelled("dsp", load, load_color),
+                ]);
+            }
+            // The switches it points at are in Advanced mode only.
+            left.extend(model.advanced_hint().map(|hint| {
                 div()
                     .debug_selector(|| "adv-hint".into())
                     .flex_none()
                     .text_color(t.boost)
-                    .child(hint),
-            );
+                    .child(hint)
+            }));
         }
         let mut segments = Vec::with_capacity(left.len() * 2);
         for segment in left {
@@ -180,7 +199,11 @@ impl Render for StatusBar {
         }
 
         // What just happened; without news, the connection when there is none.
-        let message = match (model.status(), model.connection()) {
+        let news = model.status().filter(|status| {
+            let toasted = self.toasted.as_ref().map(|(error, _)| error);
+            !(matches!(status.kind, StatusKind::Error) && toasted == Some(&status.text))
+        });
+        let message = match (news, model.connection()) {
             (Some(status), _) => Some((
                 status.text.clone(),
                 match status.kind {
@@ -201,7 +224,7 @@ impl Render for StatusBar {
                 .text_color(color)
                 .child(text)
         });
-        let lamp = state.map(|_| {
+        let lamp = live.then(|| {
             let (lamp, color) = if readout.clipping {
                 ("CLIP", t.cut)
             } else {
