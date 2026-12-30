@@ -20,6 +20,14 @@ pub(crate) enum Action {
     Refused,
 }
 
+/// A slot heard only while a key is held: letting go leads back to `back`, with the
+/// unsaved mark as it was.
+#[derive(Debug)]
+pub(super) struct Peek {
+    back: AbSlot,
+    dirty: bool,
+}
+
 /// A question for the user.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Confirm {
@@ -271,6 +279,59 @@ impl Model {
         }
     }
 
+    /// Go on from `from` to `to`, keeping the sound of the first in its slot. An empty
+    /// `to` starts as a copy.
+    pub(crate) fn switch_slot(&mut self, from: AbSlot, to: AbSlot) -> Action {
+        match self.store_slot(from) {
+            Action::Started if self.has_slot(to) => self.recall_slot(to),
+            Action::Started => self.store_slot(to),
+            refused @ (Action::Refused | Action::Confirm(_)) => refused,
+        }
+    }
+
+    /// Hear `to` until [`Self::end_peek`]. Neither step can be undone or counts as an edit.
+    pub(crate) fn start_peek(&mut self, from: AbSlot, to: AbSlot) -> Action {
+        if self.peek.is_some() {
+            return Action::Refused;
+        }
+        if !self.has_slot(to) {
+            let to = slot_name(to);
+            self.say(format!("{to} is empty: store a sound in it first"));
+            return Action::Refused;
+        }
+        match self.store_slot(from) {
+            Action::Started => {
+                self.peek = Some(Peek {
+                    back: from,
+                    dirty: self.dirty,
+                });
+                self.recall_slot(to)
+            }
+            refused @ (Action::Refused | Action::Confirm(_)) => refused,
+        }
+    }
+
+    pub(crate) fn end_peek(&mut self) -> Action {
+        match self.peek.as_ref().map(|peek| peek.back) {
+            Some(back) => self.recall_slot(back),
+            None => Action::Refused,
+        }
+    }
+
+    /// A recall that belongs to a peek; `false` when it is an ordinary one.
+    fn peeked(&mut self, slot: AbSlot) -> bool {
+        let Some(peek) = &self.peek else {
+            return false;
+        };
+        self.overlay.clear_chain();
+        if peek.back == slot {
+            self.dirty = peek.dirty;
+            self.peek = None;
+        }
+        self.changes |= Changes::PROFILES | Changes::STATE;
+        true
+    }
+
     // ── File dialogs ─────────────────────────────────────────────────────────
 
     /// Open a file dialog. Exports suggest the current profile's name.
@@ -407,7 +468,12 @@ impl Model {
     ) {
         match result {
             Ok(output) => self.op_succeeded(op, revision, output),
-            Err(error) => self.fail(&failure_text(&op), &error),
+            Err(error) => {
+                if matches!(op, Op::StoreSlot(_) | Op::RecallSlot { .. }) {
+                    self.peek = None;
+                }
+                self.fail(&failure_text(&op), &error);
+            }
         }
     }
 
@@ -469,10 +535,16 @@ impl Model {
                     AbSlot::B => self.slots.b = true,
                 }
                 self.slots.last = Some((slot, revision));
-                self.say(format!("Stored in {}", slot_name(slot)));
+                if self.peek.is_none() {
+                    self.say(format!("Stored in {}", slot_name(slot)));
+                }
                 self.changes |= Changes::STATE;
             }
             Op::RecallSlot { slot, before } => {
+                if self.peeked(slot) {
+                    self.say(format!("Playing {}", slot_name(slot)));
+                    return;
+                }
                 self.history.record_alone(before);
                 self.overlay.clear_chain();
                 self.touch();

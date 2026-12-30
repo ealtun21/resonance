@@ -84,6 +84,20 @@ impl Rig {
         })
     }
 
+    /// Agree to every queued operation, in order.
+    fn finish_all(&mut self) {
+        for request in self.requests() {
+            if let Request::Run { op, revision } = request {
+                let result = Ok(OpOutput::Done);
+                self.daemon(DaemonEvent::OpDone {
+                    op,
+                    revision,
+                    result,
+                });
+            }
+        }
+    }
+
     fn bands(&self) -> &[BandState] {
         &self.model.state().unwrap().bands
     }
@@ -640,6 +654,26 @@ fn an_ab_recall_is_undoable_only_when_it_worked() {
     assert_eq!(rig.model.active_slot(), None);
     rig.daemon(DaemonEvent::Reconnecting);
     assert!(!rig.model.has_slot(AbSlot::A));
+}
+
+#[test]
+fn hearing_a_slot_for_a_moment_leaves_no_trace() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.model.start_peek(AbSlot::A, AbSlot::B), Action::Refused);
+    assert_eq!(rig.model.store_slot(AbSlot::B), Action::Started);
+    rig.finish_all();
+    assert_eq!(rig.model.start_peek(AbSlot::A, AbSlot::B), Action::Started);
+    rig.finish_all();
+    assert_eq!(rig.text(), "Playing B");
+    assert_eq!(rig.model.end_peek(), Action::Started);
+    rig.finish_all();
+    assert!(!rig.model.can_undo() && !rig.model.is_dirty());
+    assert_eq!(rig.model.end_peek(), Action::Refused);
+
+    // Switching for good is an edit.
+    assert_eq!(rig.model.switch_slot(AbSlot::A, AbSlot::B), Action::Started);
+    rig.finish_all();
+    assert!(rig.model.can_undo() && rig.model.is_dirty());
 }
 
 // ── Dialogs, services, preferences ───────────────────────────────────────────

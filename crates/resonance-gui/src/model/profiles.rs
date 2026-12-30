@@ -211,7 +211,7 @@ pub(crate) fn read_profile(path: &Path) -> Result<ProfileSummary, ProfileError> 
     })
 }
 
-const fn default_band() -> BandState {
+pub(super) const fn default_band() -> BandState {
     BandState {
         band_type: BandType::Peaking,
         freq: 1000.0,

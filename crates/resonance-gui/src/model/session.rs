@@ -655,6 +655,35 @@ impl Session {
         session
     }
 
+    /// Open the file dialog on `dir` instead of a library folder, and list it.
+    pub(crate) fn open_files_at(&mut self, purpose: Purpose, dir: &Path) {
+        let dialog = {
+            let jobs = self.model.file_jobs.clone();
+            let missing = super::browser::Missing::UseParent;
+            super::browser::FileDialog::open_at(
+                jobs,
+                purpose,
+                "name".to_owned(),
+                dir.to_owned(),
+                missing,
+            )
+        };
+        self.model.dialog = Some(dialog);
+        self.model.changes |= Changes::FILES;
+        self.run_file_jobs();
+    }
+
+    /// Do the file thread's queued work here.
+    pub(crate) fn run_file_jobs(&mut self) {
+        while let Some(job) = self
+            .workers
+            .as_ref()
+            .and_then(|workers| workers.files.try_recv().ok())
+        {
+            self.apply_event(AppEvent::Files(super::browser::run_job(job)));
+        }
+    }
+
     fn without_workers(source: super::Source, reference: ReferenceModel) -> Self {
         let (model, workers) = Model::new(source, super::prefs::Loaded::default(), None);
         let mut session = Self::assemble(model, reference);

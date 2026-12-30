@@ -159,6 +159,7 @@ pub(crate) struct Model {
     current: Option<String>,
     profile_events: Vec<ProfileEvent>,
     slots: Slots,
+    peek: Option<library::Peek>,
 
     service: Option<ServiceSnapshot>,
     service_busy: Option<ServiceAction>,
@@ -240,6 +241,7 @@ impl Model {
             current: None,
             profile_events: Vec::new(),
             slots: Slots::EMPTY,
+            peek: None,
             service: None,
             service_busy: None,
             tray: TrayConfig::default(),
@@ -341,6 +343,7 @@ impl Model {
                     };
                 // The slots live in the daemon's memory.
                 self.slots = Slots::EMPTY;
+                self.peek = None;
                 self.changes |= Changes::CONNECTION;
             }
             DaemonEvent::Disconnected => {

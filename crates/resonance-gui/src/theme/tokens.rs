@@ -174,6 +174,13 @@ pub(crate) struct Sizes {
     /// Dialogs that hold a long list, and the most height that list view takes.
     pub(crate) dialog_wide_w: Pixels,
     pub(crate) dialog_tall_h: Pixels,
+    /// The file browser: dialog width, height of its content, and its preview pane.
+    pub(crate) file_dialog_w: Pixels,
+    pub(crate) file_dialog_h: Pixels,
+    pub(crate) file_preview_w: Pixels,
+    pub(crate) file_plot_h: Pixels,
+    /// The curve well of the preview card.
+    pub(crate) preview_plot_h: Pixels,
     pub(crate) toast_w: Pixels,
     pub(crate) tooltip_max_w: Pixels,
     /// Narrowest a menu or dropdown list gets.
@@ -497,6 +504,11 @@ const SIZES: Sizes = Sizes {
     dialog_w: px(420.0),
     dialog_wide_w: px(640.0),
     dialog_tall_h: px(560.0),
+    file_dialog_w: px(760.0),
+    file_dialog_h: px(500.0),
+    file_preview_w: px(248.0),
+    file_plot_h: px(92.0),
+    preview_plot_h: px(110.0),
     toast_w: px(320.0),
     tooltip_max_w: px(280.0),
     menu_min_w: px(168.0),
