@@ -2120,3 +2120,31 @@ fn a_long_menu_follows_the_highlight(cx: &mut TestAppContext) {
     cx.simulate_click(first, Modifiers::none());
     assert_eq!(*ran.borrow(), vec![19, 0]);
 }
+
+#[gpui::test]
+fn a_long_select_opens_at_the_current_choice(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| 25_usize,
+        |selected, _, cx| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(marked(
+                    "select",
+                    Select::new("select", Some(*selected))
+                        .items((0..40).map(|index| format!("Target {index}")))
+                        .on_change(cx.listener(|host, index, _, cx| {
+                            host.state = *index;
+                            cx.notify();
+                        })),
+                ))
+                .into_any_element()
+        },
+    );
+    click(cx, "select");
+    // The choice is the lowest row on screen; the row above it is one before it.
+    click_from_the_bottom(cx, "select", 1.0);
+    host.read_with(cx, |host, _| assert_eq!(host.state, 24));
+}
