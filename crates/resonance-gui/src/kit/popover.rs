@@ -497,7 +497,11 @@ impl RenderOnce for Popover {
                 OpenOn::Click => {
                     let (by_click, by_key) = (toggle.clone(), toggle);
                     wrapper
-                        .on_click(move |_, window, cx| by_click(None, window, cx))
+                        .on_click(move |_, window, cx| {
+                            // Not a click on what is around the trigger, such as a list row.
+                            cx.stop_propagation();
+                            by_click(None, window, cx);
+                        })
                         .on_key_down(move |event, window, cx| {
                             let key = event.keystroke.key.as_str();
                             // Keys from inside the open card bubble through here too.

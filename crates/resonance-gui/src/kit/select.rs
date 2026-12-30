@@ -116,6 +116,24 @@ pub(super) fn find_typed<'a>(
         .map(|(row, _)| row)
 }
 
+/// The entries a search query leaves: matching items, and a section title only while one
+/// of its items is left.
+fn matching(entries: Vec<Entry>, query: &str) -> Vec<Entry> {
+    let mut title = None;
+    let mut left = Vec::with_capacity(entries.len());
+    for entry in entries {
+        match entry {
+            Entry::Header(_) => title = Some(entry),
+            Entry::Item(_, ref item) if matches(query, &item.label, item.meta.as_deref()) => {
+                left.extend(title.take());
+                left.push(entry);
+            }
+            Entry::Item(..) => {}
+        }
+    }
+    left
+}
+
 /// Whether `label` (or its second line) matches a search query.
 fn matches(query: &str, label: &str, meta: Option<&str>) -> bool {
     let query = query.trim().to_lowercase();
@@ -325,7 +343,6 @@ impl Styled for Select {
 }
 
 /// The closed control.
-#[allow(clippy::too_many_arguments)]
 fn trigger(
     style: SelectStyle,
     text: SharedString,
@@ -453,15 +470,11 @@ impl RenderOnce for Select {
             .cursor_pointer()
             .children(focus_ring(&focus, radius, window, cx));
 
+        let entries = matching(self.entries, &query);
         // Rows that can be highlighted, in display order, and what typing matches.
-        let visible = move |entry: &Entry| match entry {
-            Entry::Header(_) => true,
-            Entry::Item(_, item) => matches(&query, &item.label, item.meta.as_deref()),
-        };
         let rows: Rc<Vec<(usize, usize, SharedString)>> = Rc::new(
-            self.entries
+            entries
                 .iter()
-                .filter(|entry| visible(entry))
                 .enumerate()
                 .filter_map(|(child, entry)| match entry {
                     Entry::Item(index, item) if !item.disabled => {
@@ -471,6 +484,13 @@ impl RenderOnce for Select {
                 })
                 .collect(),
         );
+        // While searching, Enter takes the first match unless the arrows chose another.
+        let first_match = (!query.trim().is_empty())
+            .then(|| rows.first().map(|(index, ..)| *index))
+            .flatten();
+        let highlight = highlight
+            .filter(|index| rows.iter().any(|(row, ..)| row == index))
+            .or(first_match);
         let choose = {
             let handler = self.on_change;
             move |index: usize, window: &mut Window, cx: &mut App| {
@@ -492,14 +512,19 @@ impl RenderOnce for Select {
             };
             move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
                 let order: Vec<usize> = rows.iter().map(|(index, ..)| *index).collect();
-                let highlight = state.read(cx).nav.highlight;
+                let highlight = state
+                    .read(cx)
+                    .nav
+                    .highlight
+                    .filter(|index| order.contains(index))
+                    .or(first_match);
                 let Some(key) = list_key(&event.keystroke, &order, highlight, typing) else {
                     return;
                 };
                 cx.stop_propagation();
                 let target = match key {
                     ListKey::Choose => {
-                        if let Some(index) = highlight.filter(|index| order.contains(index)) {
+                        if let Some(index) = highlight {
                             choose(index, window, cx);
                         }
                         return;
@@ -526,7 +551,6 @@ impl RenderOnce for Select {
                 });
             }
         };
-        let entries = self.entries;
         let content = {
             let state = state.clone();
             let search = search.clone();
@@ -536,7 +560,6 @@ impl RenderOnce for Select {
                 let none_match = rows.is_empty();
                 let list = entries
                     .into_iter()
-                    .filter(|entry| visible(entry))
                     .map(|entry| match entry {
                         Entry::Header(title) => div()
                             .flex_none()
@@ -604,11 +627,19 @@ impl RenderOnce for Select {
                     .flex_col()
                     .text_spec(t.role(TextRole::Control))
                     .children(search.map(|search| {
-                        div().flex_none().px(t.space.s4).pt(t.space.s4).child(
-                            TextInput::new(&search)
-                                .placeholder("Search")
-                                .leading_icon(Icon::MagnifyingGlass),
-                        )
+                        // Always focused while the list is open: no box and no ring of its own.
+                        div()
+                            .flex_none()
+                            .h(t.height.input + t.space.s2)
+                            .px(t.space.s12)
+                            .border_b(t.size.border)
+                            .border_color(t.divider)
+                            .child(
+                                TextInput::new(&search)
+                                    .bare()
+                                    .placeholder("Search")
+                                    .leading_icon(Icon::MagnifyingGlass),
+                            )
                     }))
                     .child(
                         div()
@@ -718,6 +749,32 @@ mod tests {
         assert!(nav.just_opened(true));
         assert!(!nav.just_opened(true));
         assert_eq!(nav.type_ahead("p", Duration::from_secs(60)), "p");
+    }
+
+    #[test]
+    fn a_section_title_leaves_with_its_last_item() {
+        let entries = || {
+            vec![
+                Entry::Header("Over-ear".into()),
+                Entry::Item(0, SelectItem::new("HD 650")),
+                Entry::Item(1, SelectItem::new("DT 770")),
+                Entry::Header("In-ear".into()),
+                Entry::Item(2, SelectItem::new("Blessing")),
+            ]
+        };
+        let shape = |query: &str| {
+            matching(entries(), query)
+                .iter()
+                .map(|entry| match entry {
+                    Entry::Header(_) => None,
+                    Entry::Item(index, _) => Some(*index),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shape(""), vec![None, Some(0), Some(1), None, Some(2)]);
+        assert_eq!(shape("dt"), vec![None, Some(1)]);
+        assert_eq!(shape("bless"), vec![None, Some(2)]);
+        assert_eq!(shape("zzz"), vec![]);
     }
 
     #[test]

@@ -626,11 +626,25 @@ fn a_click_on_a_row_action_is_not_a_click_on_the_row(cx: &mut TestAppContext) {
                             IconButton::new("export", Icon::Export, "Export")
                                 .on_click(clicked("action")),
                         ))
+                        .action(marked(
+                            "more",
+                            Menu::new(
+                                "more",
+                                IconButton::new("dots", Icon::DotsThree, "More actions"),
+                            )
+                            .item(MenuItem::new("Rename")),
+                        ))
                         .on_click(clicked("row")),
                 ))
                 .into_any_element()
         },
     );
+    // Opening the row's menu, and closing it again, is not a click on the row either.
+    click(cx, "more");
+    click(cx, "more");
+    host.read_with(cx, |host, _| {
+        assert!(host.state.is_empty(), "{:?}", host.state);
+    });
     click(cx, "action");
     host.read_with(cx, |host, _| assert_eq!(host.state, vec!["action"]));
     let row = bounds(cx, "row");
@@ -1011,11 +1025,16 @@ fn searchable_select_filters_and_chooses(cx: &mut TestAppContext) {
     );
     let chosen = |cx: &mut VisualTestContext| host.read_with(cx, |host, _| host.state.1.clone());
 
-    // Typing goes to the search field; the arrows and Enter still work the list.
+    // Typing goes to the search field; Enter takes the first match.
     click(cx, "select");
     cx.simulate_input("shelf");
-    cx.simulate_keystrokes("down enter");
+    cx.simulate_keystrokes("enter");
     assert_eq!(chosen(cx), vec![1]);
+    // The arrows still work the list: the second of the two matches.
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("shelf");
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(chosen(cx), vec![1, 2]);
 
     // The field starts empty again. One row is left under gap, border, field and padding.
     cx.simulate_keystrokes("enter");
@@ -1023,20 +1042,20 @@ fn searchable_select_filters_and_chooses(cx: &mut TestAppContext) {
     let trigger = bounds(cx, "select");
     let row = point(
         trigger.center().x,
-        trigger.bottom() + px(4.0 + 1.0 + 4.0 + 30.0 + 4.0 + 15.0),
+        trigger.bottom() + px(4.0 + 1.0 + 30.0 + 4.0 + 15.0),
     );
     cx.simulate_mouse_move(row, None, Modifiers::none());
     cx.simulate_click(row, Modifiers::none());
-    assert_eq!(chosen(cx), vec![1, 3]);
+    assert_eq!(chosen(cx), vec![1, 2, 3]);
 
     // Nothing matches: Enter chooses nothing, Escape closes.
     cx.simulate_keystrokes("enter");
     cx.simulate_input("zzz");
     cx.simulate_keystrokes("enter escape");
-    assert_eq!(chosen(cx), vec![1, 3]);
+    assert_eq!(chosen(cx), vec![1, 2, 3]);
     // Closed: Up does nothing. Enter opens with the whole list, Up is the row above Notch.
     cx.simulate_keystrokes("up enter up enter");
-    assert_eq!(chosen(cx), vec![1, 3, 2]);
+    assert_eq!(chosen(cx), vec![1, 2, 3, 2]);
 }
 
 #[gpui::test]
