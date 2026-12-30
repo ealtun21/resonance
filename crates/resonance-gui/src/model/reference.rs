@@ -55,13 +55,18 @@ pub(crate) enum StoreError {
     Protected { path: PathBuf },
 }
 
+/// The whole path is too long for a message.
+fn file_name(path: &Path) -> std::path::Display<'_> {
+    Path::new(path.file_name().unwrap_or(path.as_os_str())).display()
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RefError {
-    #[error("reading {}", path.display())]
+    #[error("could not read {}", file_name(path))]
     ReadCurve { path: PathBuf, source: io::Error },
-    #[error("{} is not a curve file", path.display())]
+    #[error("{} is not a curve file", file_name(path))]
     NotACurve { path: PathBuf },
-    #[error("{} is too large for a curve file", path.display())]
+    #[error("{} is too large for a curve file", file_name(path))]
     CurveTooLarge { path: PathBuf },
     #[error("the demo saves nothing")]
     Demo,
