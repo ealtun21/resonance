@@ -60,10 +60,7 @@ const VALUES: &[Row] = &[
          clicked or tabbed to it, or when the page has nothing to scroll",
     ),
     (&["Arrows"], "one step"),
-    (
-        &["Shift+Scroll wheel", "Shift+Arrows"],
-        "fine step, where the number shows one",
-    ),
+    (&["Shift+Scroll wheel", "Shift+Arrows"], "fine step, if any"),
     (&["PageUp", "PageDown"], "ten steps"),
     (&["Home", "End"], "lowest or highest value"),
     (&["Double-click"], "reset a slider; type into a number"),

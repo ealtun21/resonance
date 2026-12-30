@@ -366,7 +366,7 @@ impl Shell {
         // Before a name is typed for nothing.
         if !matches!(self.app.model(cx).connection(), Connection::Connected(_)) {
             self.app.update(cx, |session| {
-                session.model.say_error(top_bar::NOT_CONNECTED)
+                session.model.say_error(top_bar::NOT_CONNECTED);
             });
             return;
         }
