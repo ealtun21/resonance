@@ -1251,13 +1251,64 @@ fn context_menu_opens_at_the_pointer(cx: &mut TestAppContext) {
     cx.simulate_click(first, Modifiers::none());
     assert_eq!(*ran.borrow(), vec!["reset", "add"]);
 
-    // A right press while it is open closes it; the next one opens it there.
+    // A right press elsewhere on the graph brings the open menu there; a left one closes it.
     right_click(cx);
-    assert!(cx.debug_bounds("item-0").is_some());
+    let before = bounds(cx, "item-0").origin;
+    let by = point(px(-60.0), px(-40.0));
+    cx.simulate_mouse_down(at + by, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at + by, MouseButton::Right, Modifiers::none());
+    assert_eq!(bounds(cx, "item-0").origin, before + by);
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(*ran.borrow(), vec!["reset", "add", "add"]);
     right_click(cx);
+    cx.simulate_click(at + by, Modifiers::none());
     assert!(cx.debug_bounds("item-0").is_none());
-    right_click(cx);
-    assert!(cx.debug_bounds("item-0").is_some());
+}
+
+#[gpui::test]
+fn a_right_press_on_another_row_opens_the_menu_of_that_row(cx: &mut TestAppContext) {
+    let ran = Rc::new(RefCell::new(Vec::new()));
+    let clicks = Rc::new(Cell::new(0_usize));
+    let (_host, cx) = host(cx, |_, _| (), {
+        let (ran, clicks) = (Rc::clone(&ran), Rc::clone(&clicks));
+        move |(), _, _| {
+            let row = |name: &'static str| {
+                let (ran, clicks) = (Rc::clone(&ran), Rc::clone(&clicks));
+                let row =
+                    ListRow::new(name, name).on_click(move |_, _, _| clicks.set(clicks.get() + 1));
+                marked(
+                    name,
+                    Menu::new(name, row)
+                        .context()
+                        .item(MenuItem::new("Load").on_click(move |_, _| {
+                            ran.borrow_mut().push(name);
+                        })),
+                )
+            };
+            div()
+                .w(px(300.0))
+                .child(row("second"))
+                .child(row("first"))
+                .into_any_element()
+        }
+    });
+    let right_click = |cx: &mut VisualTestContext, at: Point<Pixels>| {
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    };
+    let (first, second) = (center(cx, "first"), center(cx, "second"));
+    right_click(cx, first);
+    let from_first = bounds(cx, "item-0").origin - first;
+    right_click(cx, second);
+    assert_eq!(bounds(cx, "item-0").origin - second, from_first);
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(*ran.borrow(), vec!["second"], "one menu is open");
+    assert!(cx.debug_bounds("item-0").is_none());
+
+    right_click(cx, first);
+    cx.simulate_click(second, Modifiers::none());
+    assert!(cx.debug_bounds("item-0").is_none());
+    assert_eq!(clicks.get(), 0, "neither button clicked the row");
 }
 
 #[gpui::test]
@@ -1926,6 +1977,33 @@ fn a_mouse_press_brings_the_keyboard_along(cx: &mut TestAppContext) {
         host.update(cx, |host, _| host.state.clear());
         press(cx, key);
         host.read_with(cx, |host, _| assert_eq!(host.state, [control], "{control}"));
+    }
+}
+
+#[gpui::test]
+fn keys_and_the_wheel_leave_a_value_beyond_the_range_unless_they_lead_back(
+    cx: &mut TestAppContext,
+) {
+    let (host, cx) = pair(cx, 0.0, ValueRange::new(-8.0, 8.0, 0.5), Fill::FromZero);
+    for control in ["slider", "number"] {
+        let at = center(cx, control);
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.simulate_click(at, Modifiers::none());
+        set_value(cx, &host, 12.0);
+        cx.simulate_keystrokes("up right shift-up pageup end");
+        wheel(cx, at, NOTCH);
+        host.read_with(cx, |host, _| {
+            let gesture = &host.state.gesture;
+            assert_eq!(
+                (gesture.begins, &gesture.changes),
+                (0, &vec![]),
+                "{control}"
+            );
+        });
+        cx.simulate_keystrokes("down down");
+        host.read_with(cx, |host, _| {
+            assert_eq!(host.state.gesture.changes, vec![8.0, 7.5], "{control}");
+        });
     }
 }
 
@@ -2830,7 +2908,7 @@ fn a_long_select_ends_with_a_whole_row_whatever_its_rows_are(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn a_press_beside_an_open_menu_only_closes_it(cx: &mut TestAppContext) {
+fn a_press_beside_an_open_menu_closes_it_and_only_a_right_one_goes_on(cx: &mut TestAppContext) {
     let ran = Rc::new(RefCell::new(Vec::new()));
     let presses = Rc::new(Cell::new(0_usize));
     let (_host, cx) = host(cx, |_, _| (), {
@@ -2857,14 +2935,14 @@ fn a_press_beside_an_open_menu_only_closes_it(cx: &mut TestAppContext) {
     });
     let shown = |cx: &mut VisualTestContext| cx.debug_bounds("item-0").is_some();
     let row = center(cx, "row");
-    for button in [MouseButton::Left, MouseButton::Right] {
+    for (button, through) in [(MouseButton::Right, 1), (MouseButton::Left, 0)] {
         click(cx, "menu");
         assert!(shown(cx));
         cx.simulate_mouse_move(row, None, Modifiers::none());
         cx.simulate_mouse_down(row, button, Modifiers::none());
         cx.simulate_mouse_up(row, button, Modifiers::none());
         assert!(!shown(cx), "{button:?} left it open");
-        assert_eq!(presses.get(), 0, "{button:?} went through");
+        assert_eq!(presses.take(), through, "{button:?} on the row");
     }
     // Focus went back to the trigger, and the next press is for the row again.
     cx.simulate_keystrokes("enter");
@@ -2942,6 +3020,19 @@ fn a_select_inside_a_popover_leaves_the_popover_open(cx: &mut TestAppContext) {
         click(cx, beside);
         assert_eq!(shown(cx), (true, false), "a press on {beside}");
     }
+    // A right press goes on to the card, or closes that too when it is outside both.
+    let right_click = |cx: &mut VisualTestContext, selector: &'static str| {
+        let at = center(cx, selector);
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    };
+    click(cx, "select");
+    right_click(cx, "card");
+    assert_eq!(shown(cx), (true, false));
+    click(cx, "select");
+    right_click(cx, "other");
+    assert_eq!(shown(cx), (false, false));
+    click(cx, "trigger");
     cx.simulate_keystrokes("escape");
     assert_eq!(shown(cx), (false, false));
     // Focus is back on the outer trigger.
@@ -2960,7 +3051,18 @@ fn a_press_beside_a_select_in_a_dialog_leaves_the_dialog_alone(cx: &mut TestAppC
     let (_host, cx) = host(
         cx,
         |_, cx| cx.new(DialogLayer::new),
-        |layer, _, _| div().size_full().child(layer.clone()).into_any_element(),
+        |layer, _, _| {
+            let behind = div().size(px(50.0));
+            div()
+                .size_full()
+                .child(
+                    Menu::new("behind", behind)
+                        .context()
+                        .item(MenuItem::new("Behind")),
+                )
+                .child(layer.clone())
+                .into_any_element()
+        },
     );
     let ran = Rc::new(Cell::new(0_usize));
     let count = Rc::clone(&ran);
@@ -3002,6 +3104,13 @@ fn a_press_beside_a_select_in_a_dialog_leaves_the_dialog_alone(cx: &mut TestAppC
     // Outside the dialog, so that the list does not cover it.
     cx.simulate_click(point(px(5.0), px(5.0)), Modifiers::none());
     assert_eq!(shown(cx), (true, false));
+    // Nor does a right press reach what is under the dialog.
+    click(cx, "select");
+    let outside = point(px(5.0), px(5.0));
+    cx.simulate_mouse_down(outside, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(outside, MouseButton::Right, Modifiers::none());
+    assert_eq!(shown(cx), (true, false));
+    assert!(cx.debug_bounds("item-0").is_none());
     // Focus is on the select in the dialog again; Tab goes on to the button and round.
     cx.simulate_keystrokes("tab");
     press(cx, "enter");

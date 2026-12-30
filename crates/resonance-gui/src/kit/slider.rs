@@ -187,10 +187,15 @@ impl ValueRange {
         self.snap(origin + f64::from(travel) * speed)
     }
 
-    /// `value` moved by `steps` steps.
+    /// `value` moved by `steps` steps. One that lies beyond the range moves only toward it.
     pub(crate) fn stepped(self, value: f64, steps: f64, step: Step) -> f64 {
         let size = self.size(step);
-        self.clamp(snap_to(value + steps * size, size))
+        let to = self.clamp(snap_to(value + steps * size, size));
+        if steps < 0.0 {
+            to.min(value)
+        } else {
+            to.max(value)
+        }
     }
 
     /// Where a key moves `value` to; `None` for keys a slider does not use.
@@ -200,8 +205,8 @@ impl ValueRange {
             "right" | "up" => self.stepped(value, 1.0, step),
             "pagedown" => self.stepped(value, -PAGE_STEPS, step),
             "pageup" => self.stepped(value, PAGE_STEPS, step),
-            "home" => self.min,
-            "end" => self.max,
+            "home" => self.min.min(value),
+            "end" => self.max.max(value),
             _ => return None,
         })
     }
@@ -1088,6 +1093,25 @@ mod tests {
         assert_eq!(GAIN.key_target("a", 3.0, Step::Coarse), None);
         let custom = PERCENT.fine_step(0.5);
         assert!(close(custom.stepped(10.0, 1.0, Step::Fine), 10.5));
+    }
+
+    #[test]
+    fn a_key_never_moves_a_value_beyond_the_range_against_its_direction() {
+        for step in [Step::Coarse, Step::Fine] {
+            for key in ["up", "right", "pageup", "end"] {
+                assert_eq!(GAIN.key_target(key, 15.0, step), Some(15.0), "{key}");
+            }
+            for key in ["down", "left", "pagedown"] {
+                assert_eq!(GAIN.key_target(key, 15.0, step), Some(12.0), "{key}");
+                assert_eq!(GAIN.key_target(key, -15.0, step), Some(-15.0), "{key}");
+            }
+            for key in ["up", "right", "pageup"] {
+                assert_eq!(GAIN.key_target(key, -15.0, step), Some(-12.0), "{key}");
+            }
+            assert_eq!(GAIN.key_target("home", -15.0, step), Some(-15.0));
+            assert_eq!(GAIN.key_target("home", 15.0, step), Some(-12.0));
+            assert_eq!(GAIN.key_target("end", -15.0, step), Some(12.0));
+        }
     }
 
     #[test]
