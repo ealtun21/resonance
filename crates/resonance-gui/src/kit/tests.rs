@@ -15,8 +15,8 @@ use gpui::{
 use super::{
     Accordion, Button, Checkbox, Dialog, DialogAction, DialogLayer, Fill, IconButton, ListRow,
     Menu, MenuItem, MiniPlot, NumberField, Pill, PlotFill, Popover, ScrollArea, Segmented, Select,
-    Series, Slider, TextInput, TextInputState, ToastTone, Toggle, VSlider, ValueRange, VirtualList,
-    dialog,
+    SelectItem, Series, Slider, TextInput, TextInputState, ToastTone, Toggle, VSlider, ValueRange,
+    VirtualList, dialog,
 };
 use crate::icons::Icon;
 use crate::theme::{self, ActiveTheme, Theme};
@@ -1250,6 +1250,14 @@ fn context_menu_opens_at_the_pointer(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(first, None, Modifiers::none());
     cx.simulate_click(first, Modifiers::none());
     assert_eq!(*ran.borrow(), vec!["reset", "add"]);
+
+    // A right press while it is open closes it; the next one opens it there.
+    right_click(cx);
+    assert!(cx.debug_bounds("item-0").is_some());
+    right_click(cx);
+    assert!(cx.debug_bounds("item-0").is_none());
+    right_click(cx);
+    assert!(cx.debug_bounds("item-0").is_some());
 }
 
 #[gpui::test]
@@ -2224,17 +2232,18 @@ fn a_long_popover_stays_in_the_window_and_scrolls(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_open_popover_follows_its_trigger_and_hears_every_click(cx: &mut TestAppContext) {
-    let (_host, cx) = host(
+fn an_open_popover_keeps_the_wheel_from_the_page_and_follows_its_trigger(cx: &mut TestAppContext) {
+    let (host, cx) = host(
         cx,
-        |_, _| (),
-        |(), _, _| {
+        |_, _| ScrollHandle::new(),
+        |page, _, _| {
             div()
                 .absolute()
                 .left(px(100.0))
                 .top(px(100.0))
                 .child(
                     ScrollArea::new("page")
+                        .track(page)
                         .w(px(400.0))
                         .h(px(300.0))
                         .child(div().h(px(150.0)))
@@ -2256,10 +2265,14 @@ fn an_open_popover_follows_its_trigger_and_hears_every_click(cx: &mut TestAppCon
         |cx: &mut VisualTestContext| bounds(cx, "card").top() - bounds(cx, "trigger").bottom();
     let (before, open_gap) = (bounds(cx, "trigger").top(), gap(cx));
     wheel(cx, point(px(450.0), px(120.0)), -2.0);
-    assert!(
-        bounds(cx, "trigger").top() < before,
-        "the page did not scroll"
-    );
+    assert_eq!(bounds(cx, "trigger").top(), before, "the page scrolled");
+    assert!(shown(cx), "the wheel closed it");
+    host.update(cx, |host, cx| {
+        host.state.set_offset(point(px(0.0), px(-40.0)));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(bounds(cx, "trigger").top(), before - px(40.0));
     assert_eq!(gap(cx), open_gap);
 
     // A press on the trigger closes it; released elsewhere it is no click.
@@ -2709,4 +2722,294 @@ fn an_icon_only_select_keeps_its_text_in_a_tooltip(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(point(px(500.0), px(400.0)), None, Modifiers::none());
     let at = center(cx, "select");
     assert!(tooltip_at(cx, at));
+}
+
+/// A menu of `count` profiles with "Save current…" pinned under them, that notes what ran.
+fn profiles_menu(count: usize, ran: &Rc<RefCell<Vec<usize>>>) -> Menu {
+    let run = |index: usize| {
+        let ran = Rc::clone(ran);
+        move |_: &mut Window, _: &mut gpui::App| ran.borrow_mut().push(index)
+    };
+    (0..count)
+        .fold(
+            Menu::new("menu", Button::new("open", "Profiles")),
+            |menu, index| menu.item(MenuItem::new(format!("Profile {index}")).on_click(run(index))),
+        )
+        .footer(MenuItem::new("Save current…").on_click(run(count)))
+}
+
+#[gpui::test]
+fn a_long_menu_shows_a_scrollbar_whole_rows_and_its_footer(cx: &mut TestAppContext) {
+    let ran = Rc::new(RefCell::new(Vec::new()));
+    let (host, cx) = host(cx, |_, _| 10_usize, {
+        let ran = Rc::clone(&ran);
+        move |count, _, _| {
+            div()
+                .flex()
+                .child(marked("menu", profiles_menu(*count, &ran)))
+                .into_any_element()
+        }
+    });
+    click(cx, "menu");
+    cx.run_until_parked();
+    // The bar is inset by 2 px from the part that scrolls.
+    let view = bounds(cx, "scrollbar").bottom() + px(2.0);
+    assert_eq!(bounds(cx, "item-8").bottom(), view);
+    assert_eq!(bounds(cx, "item-9").top(), view);
+    let footer = bounds(cx, "item-10");
+    assert_eq!(footer.top(), view + px(4.0 + 1.0 + 4.0));
+
+    // Down from the last row, End and typing reach the footer, and it does not move.
+    cx.simulate_keystrokes("end up");
+    assert_eq!(bounds(cx, "item-9").bottom(), view);
+    cx.simulate_keystrokes("down");
+    assert_eq!(bounds(cx, "item-10"), footer);
+    cx.simulate_keystrokes("enter enter end enter enter");
+    cx.simulate_input("s");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(*ran.borrow(), vec![10, 10, 10]);
+    click(cx, "menu");
+    cx.simulate_click(footer.center(), Modifiers::none());
+    assert_eq!(ran.borrow().len(), 4);
+
+    // One that fits has no bar, and an empty one is the footer alone.
+    host.update(cx, |host, cx| {
+        host.state = 9;
+        cx.notify();
+    });
+    click(cx, "menu");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("scrollbar").is_none());
+    assert_eq!(
+        bounds(cx, "item-9").top() - bounds(cx, "item-8").bottom(),
+        px(4.0 + 1.0 + 4.0)
+    );
+    cx.simulate_keystrokes("escape");
+    host.update(cx, |host, cx| {
+        host.state = 0;
+        cx.notify();
+    });
+    click(cx, "menu");
+    let trigger = bounds(cx, "menu").bottom();
+    assert_eq!(bounds(cx, "item-0").top(), trigger + px(4.0 + 1.0 + 4.0));
+}
+
+#[gpui::test]
+fn a_long_select_ends_with_a_whole_row_whatever_its_rows_are(cx: &mut TestAppContext) {
+    let (_host, cx) = host(
+        cx,
+        |_, _| (),
+        |(), _, _| {
+            let select = (0..20_usize).fold(Select::new("select", None), |select, index| {
+                let select = if index % 4 == 0 {
+                    select.section(format!("Section {index}"))
+                } else {
+                    select
+                };
+                let item = SelectItem::new(format!("Target {index}"));
+                select.item(if index % 2 == 0 {
+                    item.meta("A second line")
+                } else {
+                    item
+                })
+            });
+            marked("select", select).into_any_element()
+        },
+    );
+    click(cx, "select");
+    cx.run_until_parked();
+    let view = bounds(cx, "scrollbar").bottom() + px(2.0);
+    let nearest = (0..20_usize)
+        .map(|index| {
+            let selector: &'static str = format!("item-{index}").leak();
+            (bounds(cx, selector).bottom() - view).abs()
+        })
+        .fold(px(1000.0), Pixels::min);
+    // Text lines are not whole pixels high.
+    assert!(nearest < px(1.0), "the last row is cut by {nearest}");
+}
+
+#[gpui::test]
+fn a_press_beside_an_open_menu_only_closes_it(cx: &mut TestAppContext) {
+    let ran = Rc::new(RefCell::new(Vec::new()));
+    let presses = Rc::new(Cell::new(0_usize));
+    let (_host, cx) = host(cx, |_, _| (), {
+        let (ran, presses) = (Rc::clone(&ran), Rc::clone(&presses));
+        move |(), _, _| {
+            let (clicks, rights) = (Rc::clone(&presses), Rc::clone(&presses));
+            div()
+                .flex()
+                .gap(px(300.0))
+                .child(marked("menu", profiles_menu(3, &ran)))
+                .child(
+                    marked(
+                        "row",
+                        ListRow::new("row", "Row")
+                            .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+                    )
+                    .w(px(200.0))
+                    .on_mouse_down(MouseButton::Right, move |_, _, _| {
+                        rights.set(rights.get() + 1);
+                    }),
+                )
+                .into_any_element()
+        }
+    });
+    let shown = |cx: &mut VisualTestContext| cx.debug_bounds("item-0").is_some();
+    let row = center(cx, "row");
+    for button in [MouseButton::Left, MouseButton::Right] {
+        click(cx, "menu");
+        assert!(shown(cx));
+        cx.simulate_mouse_move(row, None, Modifiers::none());
+        cx.simulate_mouse_down(row, button, Modifiers::none());
+        cx.simulate_mouse_up(row, button, Modifiers::none());
+        assert!(!shown(cx), "{button:?} left it open");
+        assert_eq!(presses.get(), 0, "{button:?} went through");
+    }
+    // Focus went back to the trigger, and the next press is for the row again.
+    cx.simulate_keystrokes("enter");
+    assert!(shown(cx));
+    cx.simulate_keystrokes("escape");
+    assert!(!shown(cx));
+    cx.simulate_click(row, Modifiers::none());
+    assert_eq!(presses.get(), 1);
+
+    // On its own trigger either button closes it, and the click does not open it again.
+    let trigger = center(cx, "menu");
+    for button in [MouseButton::Left, MouseButton::Right] {
+        click(cx, "menu");
+        assert!(shown(cx));
+        cx.simulate_mouse_down(trigger, button, Modifiers::none());
+        cx.simulate_mouse_up(trigger, button, Modifiers::none());
+        assert!(!shown(cx), "{button:?} on the trigger");
+    }
+    click(cx, "menu");
+    assert!(shown(cx), "the next click was lost");
+    assert!(ran.borrow().is_empty());
+}
+
+#[gpui::test]
+fn a_select_inside_a_popover_leaves_the_popover_open(cx: &mut TestAppContext) {
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let (_host, cx) = host(cx, |_, _| (), {
+        let chosen = Rc::clone(&chosen);
+        move |(), _, _| {
+            let chosen = Rc::clone(&chosen);
+            let card = move |_: &mut Window, _: &mut gpui::App| {
+                div()
+                    .w(px(300.0))
+                    .h(px(300.0))
+                    .child(marked(
+                        "select",
+                        Select::new("select", Some(0))
+                            .items(["One", "Two", "Three"])
+                            .on_change(move |index, _, _| chosen.borrow_mut().push(*index)),
+                    ))
+                    .child(marked("card", div().size(px(20.0))).mt(px(200.0)))
+            };
+            div()
+                .flex()
+                .gap(px(500.0))
+                .child(marked(
+                    "trigger",
+                    Popover::new("popover", Button::new("open", "Open")).content(card),
+                ))
+                .child(marked("other", profiles_menu(1, &Rc::default())))
+                .into_any_element()
+        }
+    });
+    let shown = |cx: &mut VisualTestContext| {
+        (
+            cx.debug_bounds("card").is_some(),
+            cx.debug_bounds("item-1").is_some(),
+        )
+    };
+    click(cx, "trigger");
+    assert_eq!(shown(cx), (true, false));
+    click(cx, "select");
+    assert_eq!(shown(cx), (true, true));
+    // Choosing, Escape, and a press elsewhere in the card or outside it close the list alone.
+    click(cx, "item-1");
+    assert_eq!(shown(cx), (true, false));
+    assert_eq!(*chosen.borrow(), vec![1]);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(shown(cx), (true, true), "focus is back on the select");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(shown(cx), (true, false));
+    for beside in ["card", "select", "other"] {
+        click(cx, "select");
+        assert_eq!(shown(cx), (true, true));
+        click(cx, beside);
+        assert_eq!(shown(cx), (true, false), "a press on {beside}");
+    }
+    cx.simulate_keystrokes("escape");
+    assert_eq!(shown(cx), (false, false));
+    // Focus is back on the outer trigger.
+    cx.simulate_keystrokes("enter");
+    assert_eq!(shown(cx), (true, false));
+
+    // What opens from code closes both.
+    click(cx, "select");
+    cx.update(super::popover::dismiss);
+    cx.run_until_parked();
+    assert_eq!(shown(cx), (false, false));
+}
+
+#[gpui::test]
+fn a_press_beside_a_select_in_a_dialog_leaves_the_dialog_alone(cx: &mut TestAppContext) {
+    let (_host, cx) = host(
+        cx,
+        |_, cx| cx.new(DialogLayer::new),
+        |layer, _, _| div().size_full().child(layer.clone()).into_any_element(),
+    );
+    let ran = Rc::new(Cell::new(0_usize));
+    let count = Rc::clone(&ran);
+    cx.update(|window, cx| {
+        let content = cx.new(|_| Host {
+            state: count,
+            build: Box::new(|count: &Rc<Cell<usize>>, _, _| {
+                let count = Rc::clone(count);
+                div()
+                    .child(marked(
+                        "select",
+                        Select::new("select", Some(0)).items(["One", "Two"]),
+                    ))
+                    .child(marked(
+                        "button",
+                        Button::new("button", "Button")
+                            .on_click(move |_, _, _| count.set(count.get() + 1)),
+                    ))
+                    .into_any_element()
+            }),
+        });
+        dialog::open(
+            Dialog::new("Title")
+                .content(content)
+                .action(DialogAction::cancel("Cancel")),
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let shown = |cx: &mut VisualTestContext| {
+        (
+            cx.debug_bounds("button").is_some(),
+            cx.debug_bounds("item-1").is_some(),
+        )
+    };
+    click(cx, "select");
+    assert_eq!(shown(cx), (true, true));
+    // Outside the dialog, so that the list does not cover it.
+    cx.simulate_click(point(px(5.0), px(5.0)), Modifiers::none());
+    assert_eq!(shown(cx), (true, false));
+    // Focus is on the select in the dialog again; Tab goes on to the button and round.
+    cx.simulate_keystrokes("tab");
+    press(cx, "enter");
+    assert_eq!(ran.get(), 1);
+    cx.simulate_keystrokes("tab tab enter");
+    assert_eq!(shown(cx), (true, true));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(shown(cx), (true, false));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(shown(cx), (false, false));
 }

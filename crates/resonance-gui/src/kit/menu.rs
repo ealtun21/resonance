@@ -8,9 +8,9 @@ use gpui::{
     Window, div, prelude::FluentBuilder,
 };
 
-use super::popover::{Align, Popover, PopoverState, dismiss};
-use super::select::{ListKey, ListNav, Typing, find_typed, list_key, list_row};
-use super::{Callback, with_tooltip};
+use super::popover::{Align, Popover, PopoverState};
+use super::select::{ListKey, ListNav, Typing, find_typed, list_key, list_row, whole_rows};
+use super::{Callback, ScrollArea, with_tooltip};
 use crate::icons::{Icon, icon};
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint};
 
@@ -94,6 +94,7 @@ pub(crate) struct Menu {
     id: ElementId,
     trigger: AnyElement,
     entries: Vec<Entry>,
+    footer: Vec<(usize, MenuItem)>,
     count: usize,
     align: Align,
     context: bool,
@@ -106,6 +107,7 @@ impl Menu {
             id: id.into(),
             trigger: trigger.into_any_element(),
             entries: Vec::new(),
+            footer: Vec::new(),
             count: 0,
             align: Align::Start,
             context: false,
@@ -115,6 +117,15 @@ impl Menu {
     #[must_use]
     pub(crate) fn item(mut self, item: MenuItem) -> Self {
         self.entries.push(Entry::Item(self.count, item));
+        self.count += 1;
+        self
+    }
+
+    /// An action on the whole list: it stays below the other items, under a line, while
+    /// they scroll.
+    #[must_use]
+    pub(crate) fn footer(mut self, item: MenuItem) -> Self {
+        self.footer.push((self.count, item));
         self.count += 1;
         self
     }
@@ -161,40 +172,40 @@ impl RenderOnce for Menu {
         }
         let highlight = nav.read(cx).highlight;
         let scroll = nav.read(cx).scroll.clone();
-        // Where each item is among the rows; separators take a place too.
-        let places: Vec<usize> = self
+        // The items from top to bottom, with their place among the rows that scroll;
+        // separators take a place too.
+        let items: Vec<(usize, &MenuItem, Option<usize>)> = self
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, entry)| matches!(entry, Entry::Item(..)))
-            .map(|(place, _)| place)
-            .collect();
-        // Where a click on a row leaves the menu open.
-        let staying: Vec<usize> = self
-            .entries
-            .iter()
-            .filter_map(|entry| match entry {
-                Entry::Item(index, item) => item.keep_open.then_some(*index),
+            .filter_map(|(place, entry)| match entry {
+                Entry::Item(index, item) => Some((*index, item, Some(place))),
                 Entry::Separator => None,
             })
+            .chain(self.footer.iter().map(|(index, item)| (*index, item, None)))
+            .collect();
+        let places: Vec<(usize, usize)> = items
+            .iter()
+            .filter_map(|(index, _, place)| Some((*index, (*place)?)))
+            .collect();
+        // Where a click on a row leaves the menu open.
+        let staying: Vec<usize> = items
+            .iter()
+            .filter_map(|(index, item, _)| item.keep_open.then_some(*index))
             .collect();
         // The rows that can run, in order, with what typing matches and what they do.
         let actions: Rc<Vec<(usize, SharedString, Option<Callback>)>> = Rc::new(
-            self.entries
+            items
                 .iter()
-                .filter_map(|entry| match entry {
-                    Entry::Item(index, item) if !item.disabled => {
-                        Some((*index, item.label.clone(), item.on_click.clone()))
-                    }
-                    Entry::Item(..) | Entry::Separator => None,
-                })
+                .filter(|(_, item, _)| !item.disabled)
+                .map(|(index, item, _)| (*index, item.label.clone(), item.on_click.clone()))
                 .collect(),
         );
         let run = {
-            let actions = Rc::clone(&actions);
+            let (actions, popover) = (Rc::clone(&actions), popover.clone());
             move |index: usize, window: &mut Window, cx: &mut App| {
                 if !staying.contains(&index) {
-                    dismiss(window, cx);
+                    popover.update(cx, |popover, cx| popover.close(window, cx));
                 }
                 let action = actions.iter().find(|(row, ..)| *row == index);
                 if let Some((_, _, Some(action))) = action {
@@ -234,7 +245,7 @@ impl RenderOnce for Menu {
                 if let Some(index) = target {
                     nav.update(cx, |nav, cx| {
                         nav.highlight = Some(index);
-                        if let Some(place) = places.get(index) {
+                        if let Some((_, place)) = places.iter().find(|(row, _)| *row == index) {
                             nav.scroll.scroll_to_item(*place);
                         }
                         cx.notify();
@@ -242,48 +253,81 @@ impl RenderOnce for Menu {
                 }
             }
         };
-        let entries = self.entries;
+        let (entries, footer) = (self.entries, self.footer);
         let content = move |_: &mut Window, cx: &mut App| {
             let t = cx.theme();
-            let rows = entries.into_iter().map(|entry| match entry {
-                Entry::Separator => div()
-                    .flex_none()
-                    .h(t.size.border)
-                    .my(t.space.s4)
-                    .bg(t.border)
-                    .into_any_element(),
-                Entry::Item(index, item) => {
-                    let (text, glyph, tint) = if item.danger {
-                        (t.cut, t.cut, Tint::Active.of(t.cut))
-                    } else {
-                        (t.neutral.s200, t.neutral.s400, t.accent_tint(Tint::Active))
-                    };
-                    let row = list_row(("item", index), highlight == Some(index), tint, cx)
-                        .pr(t.space.s14)
-                        .text_color(text)
-                        .role(Role::MenuItem)
-                        .aria_label(item.label.clone())
-                        .children(
-                            item.icon
-                                .map(|icon_name| icon(icon_name).size(t.size.icon_md).color(glyph)),
-                        )
-                        .child(div().flex_1().min_w_0().truncate().child(item.label));
-                    let row = with_tooltip(row, item.tooltip, cx);
-                    if item.disabled {
-                        return row.opacity(t.disabled_opacity).into_any_element();
-                    }
-                    let (nav, run) = (nav.clone(), run.clone());
-                    row.on_mouse_move(move |_, _, cx| {
-                        if nav.read(cx).highlight != Some(index) {
-                            nav.update(cx, |nav, cx| {
-                                nav.highlight = Some(index);
-                                cx.notify();
-                            });
-                        }
-                    })
-                    .on_click(move |_, window, cx| run(index, window, cx))
-                    .into_any_element()
+            let row = |(index, item): (usize, MenuItem)| {
+                let (text, glyph, tint) = if item.danger {
+                    (t.cut, t.cut, Tint::Active.of(t.cut))
+                } else {
+                    (t.neutral.s200, t.neutral.s400, t.accent_tint(Tint::Active))
+                };
+                let row = list_row(("item", index), highlight == Some(index), tint, cx)
+                    .pr(t.space.s14)
+                    .text_color(text)
+                    .role(Role::MenuItem)
+                    .aria_label(item.label.clone())
+                    .children(
+                        item.icon
+                            .map(|icon_name| icon(icon_name).size(t.size.icon_md).color(glyph)),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(item.label));
+                let row = with_tooltip(row, item.tooltip, cx);
+                if item.disabled {
+                    return row.opacity(t.disabled_opacity).into_any_element();
                 }
+                let (nav, run) = (nav.clone(), run.clone());
+                row.on_mouse_move(move |_, _, cx| {
+                    if nav.read(cx).highlight != Some(index) {
+                        nav.update(cx, |nav, cx| {
+                            nav.highlight = Some(index);
+                            cx.notify();
+                        });
+                    }
+                })
+                .on_click(move |_, window, cx| run(index, window, cx))
+                .into_any_element()
+            };
+            let line = t.space.s4 * 2.0 + t.size.border;
+            let height = whole_rows(
+                entries.iter().map(|entry| match entry {
+                    Entry::Separator => line,
+                    Entry::Item(..) => t.height.menu_row,
+                }),
+                t.height.menu_max - t.space.s4 * 2.0,
+            );
+            let list = (!entries.is_empty()).then(|| {
+                ScrollArea::new("rows")
+                    .track(&scroll)
+                    .bar_stays()
+                    .max_h(height)
+                    .px(t.space.s4)
+                    .children(entries.into_iter().map(|entry| {
+                        match entry {
+                            Entry::Separator => div()
+                                .flex_none()
+                                .h(t.size.border)
+                                .my(t.space.s4)
+                                .bg(t.border)
+                                .into_any_element(),
+                            Entry::Item(index, item) => row((index, item)),
+                        }
+                    }))
+            });
+            let footer = (!footer.is_empty()).then(|| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .px(t.space.s4)
+                    .when(list.is_some(), |footer| {
+                        footer
+                            .mt(t.space.s4)
+                            .pt(t.space.s4)
+                            .border_t(t.size.border)
+                            .border_color(t.border)
+                    })
+                    .children(footer.into_iter().map(row))
             });
             div()
                 .id("menu")
@@ -292,13 +336,11 @@ impl RenderOnce for Menu {
                 .min_w(t.size.menu_min_w)
                 // A name someone typed can be any length: the row cuts it.
                 .max_w(t.size.card_min_w)
-                .max_h(t.height.menu_max)
-                .p(t.space.s4)
-                .overflow_y_scroll()
-                .track_scroll(&scroll)
+                .py(t.space.s4)
                 .text_spec(t.role(TextRole::Control))
                 .role(Role::Menu)
-                .children(rows)
+                .children(list)
+                .children(footer)
         };
         let mut popover = Popover::new(self.id, self.trigger)
             .state(&popover)
