@@ -1340,9 +1340,9 @@ git commit -m "feat(gui): advanced-active status hint for hidden features"
 Run: `make check`
 Expected: fmt clean, clippy `-D warnings` clean, all tests pass. Fix any unused `use`/`fn` clippy flags introduced by the removed Theme loop (toolbar.rs) or removed `section`/`channels_section` call sites (layout.rs) — delete only genuinely-unused imports; `channels_section` is still used by the Settings dialog.
 
-- [ ] **Step 2: Manual smoke (Xvfb screenshot harness or a live session)**
+- [ ] **Step 2: Manual smoke (headless screenshot harness or a live session)**
 
-Use `contrib/dev/uishot.sh` (or run `cargo run -p resonance-gui` with a daemon). Verify:
+Use `contrib/dev/ui` (or run `cargo run -p resonance-gui` with a daemon). Verify:
 - Fresh profile (clear egui storage): no Slope/Scope columns in the bands table, no Output section, no Channels section in the main view; the toolbar shows a gear icon.
 - Click the gear → Settings dialog opens with Advanced-features checkboxes, Channels controls, and the Theme picker. The overflow (☰) menu no longer lists Theme.
 - Toggle each advanced checkbox: the Slope column, Scope column, and Output section appear/disappear live.

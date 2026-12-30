@@ -146,7 +146,7 @@ footer: connection state only
   key absent); band→slider filter (PK/LS/HS in, HP/LP/notch/AP out);
   frequency label formatting; carousel ordering/wrap/dirty-marker.
 - `make check` green (fmt, clippy pedantic, tests).
-- Visual pass via the Xvfb screenshot harness (`contrib/dev/uishot.sh`)
+- Visual pass via the headless screenshot harness (`contrib/dev/ui`)
   for: Basic screen, first-run dialog, mode switch both directions, all
   themes spot-check.
 - No DSP or IPC changes → `resonance verify` not required.

@@ -1,0 +1,356 @@
+#!/usr/bin/env bash
+# ui: run a GUI program in a private headless Wayland compositor and use it the
+# way a person would: look at it, click, drag, scroll, type, record video. Nothing
+# here touches the desktop session you are logged in to.
+#
+#   ui start [WxH]             start the compositor (default 1400x900, scale 1);
+#                              when it already runs, only (re)apply the size
+#   ui run <cmd...>            run a program inside the session in the background;
+#                              prints its pid, output goes to <state>/app.log
+#   ui exec <cmd...>           same environment, but in the foreground
+#   ui env                     print the session environment for `eval "$(ui env)"`
+#   ui shot [-c] <out.png>     screenshot (-c: with the pointer)
+#   ui move X Y                pointer position, in output pixels
+#   ui click X Y [left|right|middle]
+#   ui dblclick X Y
+#   ui down|up [left|right|middle]
+#   ui drag X1 Y1 X2 Y2 [steps] [button]
+#   ui scroll X Y <dy> [dx]    wheel notches, positive = down / right
+#   ui key <combo>             ctrl+z, Escape, Tab, shift+Tab, Return, BackSpace ...
+#   ui type '<text>'
+#   ui record start <out.mp4>  video of the output (wf-recorder)
+#   ui record stop
+#   ui msg <swaymsg args>      talk to the compositor, e.g. `ui msg -t get_tree`
+#   ui stop                    end the programs and the compositor of this session
+#
+# Sessions: UI_SESSION (default "main") names an independent session, so several
+# can run side by side. State (logs, compositor config, fresh XDG config/data/
+# cache homes for the programs) lives in ${UI_STATE_DIR:-$XDG_RUNTIME_DIR/resonance-ui}/<session>.
+# Its `run` directory is the session's private XDG_RUNTIME_DIR; other services of
+# a test setup (a test daemon, a private bus) may put their sockets there too.
+#
+# Window: each window floats at 0,0 with the size of the output, so window
+# coordinates equal output coordinates, and the program decides about client-side
+# decorations as on a floating desktop. `ui start WxH` again puts a moved or
+# resized window back. To see the program on a tiling desktop (the compositor
+# then asks for no client-side decorations): ui msg '[shell=xdg_shell] floating disable'
+#
+# GPU: on a machine with several GPUs set UI_GPU to the PCI address of the one to
+# use (see /dev/dri/by-path, e.g. UI_GPU=0000:01:00.0). The compositor and every
+# program started by `ui run`/`ui exec` then run in a mount namespace where the
+# device nodes of all other GPUs are replaced by /dev/null.
+#
+# Needs: sway, grim, wf-recorder, python3, util-linux (unshare, setpriv).
+set -euo pipefail
+
+die() {
+    echo "ui: $*" >&2
+    exit 1
+}
+
+here=$(dirname "$(realpath "$0")")
+session=${UI_SESSION:-main}
+[[ $session =~ ^[A-Za-z0-9_-]{1,32}$ ]] || die "UI_SESSION must be 1-32 characters of A-Z a-z 0-9 _ -"
+state=${UI_STATE_DIR:-${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR is not set}/resonance-ui}/$session
+# Socket paths are limited to 107 bytes: programs get the runtime dir through a short link.
+run=${TMPDIR:-/tmp}/rsn-$UID-$session
+control=$run/ui-input.sock
+
+# --- GPU pinning -----------------------------------------------------------------
+
+if [[ ${1:-} == __pinned ]]; then
+    # Inside the new mount namespace: hide every GPU except $2, then drop privileges.
+    gpu=$2
+    shift 2
+    for node in /dev/dri/by-path/*; do
+        [[ $node == *"$gpu"* ]] || mount --bind /dev/null "$(realpath "$node")"
+    done
+    exec setpriv --inh-caps=-all --ambient-caps=-all "$@"
+fi
+
+gpu_check() {
+    local nodes=(/dev/dri/renderD*)
+    if [[ -z ${UI_GPU:-} ]]; then
+        ((${#nodes[@]} <= 1)) || die "several GPUs found: set UI_GPU to the PCI address of the one to use (ls /dev/dri/by-path)"
+    else
+        [[ -e /dev/dri/by-path/pci-$UI_GPU-render ]] || die "no GPU at $UI_GPU (ls /dev/dri/by-path)"
+    fi
+}
+
+# Replace this process by "$@", confined to the chosen GPU if one is set.
+pinned() {
+    if [[ -n ${UI_GPU:-} ]]; then
+        exec unshare --user --map-current-user --keep-caps --mount -- "$0" __pinned "$UI_GPU" "$@"
+    fi
+    exec "$@"
+}
+
+# --- session environment ---------------------------------------------------------
+
+alive() { [[ -s $state/$1.pid ]] && kill -0 "$(<"$state/$1.pid")" 2>/dev/null; }
+
+# Variables that would let a program reach the real desktop, its session bus or its audio.
+leaks=(DISPLAY XAUTHORITY WAYLAND_SOCKET DBUS_SESSION_BUS_ADDRESS PIPEWIRE_REMOTE
+    PIPEWIRE_RUNTIME_DIR PULSE_SERVER RESONANCE_SOCKET NIRI_SOCKET I3SOCK)
+
+# Nothing here may ever run with the runtime dir of the real desktop session.
+private() {
+    [[ $(realpath -m "$1") != "$(realpath -m "/run/user/$UID")" ]] ||
+        die "refusing to use the real runtime dir /run/user/$UID"
+}
+
+session_env() {
+    alive sway && [[ -s $state/display ]] || die "session '$session' is not running (ui start)"
+    private "$run"
+    unset "${leaks[@]}"
+    export XDG_RUNTIME_DIR=$run
+    # An absolute path: stays private even if XDG_RUNTIME_DIR is changed later.
+    WAYLAND_DISPLAY=$run/$(<"$state/display")
+    export WAYLAND_DISPLAY
+    export SWAYSOCK=$run/sway.sock
+    export XDG_CONFIG_HOME=$state/config XDG_DATA_HOME=$state/data XDG_CACHE_HOME=$state/cache
+    export XDG_CURRENT_DESKTOP=sway XDG_SESSION_DESKTOP=sway XDG_SESSION_TYPE=wayland
+}
+
+sway_cmd() { swaymsg -q -- "$@" || die "the compositor rejected: $*"; }
+
+button() {
+    case ${1:-left} in
+        left | middle | right) echo "${1:-left}" ;;
+        *) die "unknown button '$1' (left, right, middle)" ;;
+    esac
+}
+
+int() { [[ ${1:-} =~ ^-?[0-9]+$ ]] || die "expected a whole number, got '${1:-}'"; }
+
+# All input goes through the virtual devices, like input from hardware. (The
+# compositor's own `seat ... cursor` commands send no motion while a button is held.)
+input() { python3 "$here/ui-input.py" send "$control" "$@"; }
+
+# --- commands --------------------------------------------------------------------
+
+apply_size() {
+    local w=${1%x*} h=${1#*x}
+    [[ $1 =~ ^[0-9]+x[0-9]+$ ]] || die "size must be WxH, got '$1'"
+    local place="floating enable, resize set width $w px height $h px, move absolute position 0 0"
+    sway_cmd output HEADLESS-1 resolution "${w}x${h}" position 0 0 scale 1
+    # Quoted: over IPC a bare comma would end the rule after its first command.
+    sway_cmd "for_window [shell=xdg_shell] \"$place\""
+    swaymsg -q -- '[shell=xdg_shell]' "$place" 2>/dev/null || true # no window yet
+    echo "$w $h" >"$state/size"
+}
+
+cmd_start() {
+    local size=${1:-1400x900}
+    if alive sway; then
+        session_env
+        apply_size "$size"
+        return
+    fi
+    gpu_check
+    private "$state/run"
+    mkdir -p "$state/run" "$state/config" "$state/data" "$state/cache"
+    chmod 700 "$state/run"
+    if [[ -L $run ]]; then
+        [[ $(readlink "$run") == "$state/run" ]] || die "$run belongs to another session named '$session'"
+    else
+        ln -s "$state/run" "$run"
+    fi
+    private "$run"
+    cat >"$state/sway.conf" <<EOF
+xwayland disable
+swaybg_command -
+default_border none
+default_floating_border none
+focus_follows_mouse no
+exec sh -c 'printf %s "\$WAYLAND_DISPLAY" > "$state/display"'
+EOF
+    rm -f "$state/display" "$state/apps.pids" "$state/input.log"
+    (
+        unset WAYLAND_DISPLAY "${leaks[@]}"
+        export XDG_RUNTIME_DIR=$run SWAYSOCK=$run/sway.sock XDG_CONFIG_HOME=$state/config
+        export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1
+        if [[ -n ${UI_GPU:-} ]]; then
+            WLR_RENDER_DRM_DEVICE=$(realpath "/dev/dri/by-path/pci-$UI_GPU-render")
+            export WLR_RENDER_DRM_DEVICE
+        fi
+        rm -f "$SWAYSOCK"
+        pinned setsid sway -c "$state/sway.conf"
+    ) >"$state/sway.log" 2>&1 &
+    echo $! >"$state/sway.pid"
+    for _ in {1..100}; do
+        [[ -s $state/display ]] && break
+        alive sway || die "the compositor did not start, see $state/sway.log"
+        sleep 0.1
+    done
+    session_env
+    apply_size "$size"
+    setsid python3 "$here/ui-input.py" serve "$control" >"$state/input.log" 2>&1 &
+    echo $! >"$state/input.pid"
+    for _ in {1..50}; do
+        [[ -s $state/input.log ]] && break
+        sleep 0.1
+    done
+    grep -qx ready "$state/input.log" || die "no virtual input devices, see $state/input.log"
+    echo "session '$session': $size, state in $state" >&2
+}
+
+cmd_run() {
+    (($#)) || die "run: no command given"
+    session_env
+    gpu_check
+    (pinned setsid "$@") >"$state/app.log" 2>&1 &
+    echo $! >>"$state/apps.pids"
+    echo $!
+}
+
+cmd_exec() {
+    (($#)) || die "exec: no command given"
+    session_env
+    gpu_check
+    pinned "$@"
+}
+
+cmd_env() {
+    session_env
+    echo "unset ${leaks[*]};"
+    for var in XDG_RUNTIME_DIR WAYLAND_DISPLAY SWAYSOCK XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME; do
+        printf 'export %s=%q;\n' "$var" "${!var}"
+    done
+    [[ -z ${UI_GPU:-} ]] || echo "ui: note: only 'ui run' and 'ui exec' confine a program to the GPU at $UI_GPU" >&2
+}
+
+cmd_shot() {
+    local cursor=()
+    if [[ ${1:-} == -c ]]; then
+        cursor=(-c)
+        shift
+    fi
+    [[ -n ${1:-} ]] || die "shot: no output file given"
+    session_env
+    grim "${cursor[@]}" "$1"
+}
+
+cmd_move() {
+    int "${1:-}" && int "${2:-}"
+    session_env
+    # The pointer device reports a position as a fraction of the output size.
+    # shellcheck disable=SC2046
+    input move "$1" "$2" $(<"$state/size")
+}
+
+cmd_click() {
+    local b
+    b=$(button "${3:-}")
+    cmd_move "${1:-}" "${2:-}"
+    input button "$b" down
+    input button "$b" up
+}
+
+cmd_drag() {
+    local x1=${1:-} y1=${2:-} x2=${3:-} y2=${4:-} steps=${5:-20} b
+    int "$x2" && int "$y2" && int "$steps"
+    ((steps > 0)) || die "drag: steps must be at least 1"
+    b=$(button "${6:-}")
+    cmd_move "$x1" "$y1"
+    input button "$b" down
+    for ((i = 1; i <= steps; i++)); do
+        cmd_move $((x1 + (x2 - x1) * i / steps)) $((y1 + (y2 - y1) * i / steps))
+    done
+    sleep 0.05
+    input button "$b" up
+}
+
+cmd_record() {
+    case ${1:-} in
+        start)
+            [[ -n ${2:-} ]] || die "record start: no output file given"
+            session_env
+            ! alive rec || die "already recording"
+            rm -f "$2"
+            setsid wf-recorder -o HEADLESS-1 -f "$2" >"$state/rec.log" 2>&1 &
+            echo $! >"$state/rec.pid"
+            sleep 0.5
+            alive rec || die "the recorder did not start, see $state/rec.log"
+            ;;
+        stop)
+            alive rec || die "not recording"
+            local pid
+            pid=$(<"$state/rec.pid")
+            kill -INT "$pid"
+            # The recorder writes the end of the file on SIGINT: wait until it is gone.
+            for _ in {1..100}; do
+                kill -0 "$pid" 2>/dev/null || break
+                sleep 0.1
+            done
+            rm -f "$state/rec.pid"
+            ;;
+        *) die "record: start <out.mp4> | stop" ;;
+    esac
+}
+
+stop_pid() {
+    local pid=$1
+    kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || return 0
+    for _ in {1..30}; do
+        kill -0 "$pid" 2>/dev/null || return 0
+        sleep 0.1
+    done
+    kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+}
+
+cmd_stop() {
+    ! alive rec || cmd_record stop
+    if [[ -e $state/apps.pids ]]; then
+        while read -r pid; do stop_pid "$pid"; done <"$state/apps.pids"
+    fi
+    for name in input sway; do
+        ! alive "$name" || stop_pid "$(<"$state/$name.pid")"
+    done
+    # Only files this script made; the state and its run directory stay.
+    rm -f "$state"/{apps.pids,input.pid,sway.pid,display,size} "$state/run"/{ui-input.sock,sway.sock}
+    [[ ! -L $run ]] || rm -f "$run"
+}
+
+command=${1:-}
+shift || true
+case $command in
+    start) cmd_start "$@" ;;
+    run) cmd_run "$@" ;;
+    exec) cmd_exec "$@" ;;
+    env) cmd_env ;;
+    shot) cmd_shot "$@" ;;
+    move) cmd_move "$@" ;;
+    click) cmd_click "$@" ;;
+    dblclick)
+        cmd_click "${1:-}" "${2:-}"
+        cmd_click "$1" "$2"
+        ;;
+    down | up)
+        b=$(button "${1:-}")
+        session_env
+        input button "$b" "$command"
+        ;;
+    drag) cmd_drag "$@" ;;
+    scroll)
+        int "${3:-}" && int "${4:-0}"
+        cmd_move "${1:-}" "${2:-}"
+        input scroll "$3" "${4:-0}"
+        ;;
+    key)
+        [[ -n ${1:-} ]] || die "key: no key given"
+        session_env
+        input key "$1"
+        ;;
+    type)
+        session_env
+        input type "${1:-}"
+        ;;
+    record) cmd_record "$@" ;;
+    msg)
+        session_env
+        swaymsg "$@"
+        ;;
+    stop) cmd_stop ;;
+    *) sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0" ;;
+esac

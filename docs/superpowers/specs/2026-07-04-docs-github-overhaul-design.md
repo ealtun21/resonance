@@ -18,7 +18,7 @@ page modelled on <https://github.com/niri-wm/niri>, plus a real wiki.
    existing icon) with a "Resonance" wordmark and tagline
    *"System-wide equalizer & audio effects — Linux · macOS · Windows"*.
 2. **Screenshots** under `docs/media/`:
-   - GUI hero (Breeze Dark, preset loaded, FR curve) — Xvfb + `uishot.sh`.
+   - GUI hero (Breeze Dark, preset loaded, FR curve) — headless session via `contrib/dev/ui`.
    - Theme gallery: Gruvbox, Nord, Matrix, Light (matugen excluded).
    - TUI (EQ curve + panels) — real terminal (`kitty`/`foot`) under Xvfb → PNG.
    - CLI (`resonance status`) — terminal capture.

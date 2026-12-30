@@ -925,7 +925,7 @@ git commit -m "feat(gui): basic mode effect sliders"
 - Modify: `crates/resonance-gui/src/ui/basic.rs`
 
 **Interfaces:**
-- Consumes: everything above; `contrib/dev/uishot.sh` (Xvfb screenshot harness).
+- Consumes: everything above; `contrib/dev/ui` (headless screenshot harness).
 - Produces: finished feature.
 
 - [ ] **Step 1: Footer + macOS top padding**
@@ -967,7 +967,7 @@ And at the end of the column:
 
 - [ ] **Step 3: Screenshot pass**
 
-Read the header of `contrib/dev/uishot.sh` for its exact flags, then use it to capture and view: (1) Basic screen with a loaded preset, (2) first-run chooser (clear the eframe storage `.ron` first), (3) Advanced mode — confirm it is visually unchanged, (4) Basic in a couple of themes (switch theme in Advanced settings, return to Basic). Fix any layout breakage found.
+Read the header of `contrib/dev/ui` for its commands, then use it to capture and view: (1) Basic screen with a loaded preset, (2) first-run chooser (clear the eframe storage `.ron` first), (3) Advanced mode — confirm it is visually unchanged, (4) Basic in a couple of themes (switch theme in Advanced settings, return to Basic). Fix any layout breakage found.
 
 - [ ] **Step 4: Full check + final commit**
 
