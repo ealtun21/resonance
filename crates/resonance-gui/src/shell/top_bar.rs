@@ -134,8 +134,14 @@ fn chrome_width(window: &Window, cx: &App) -> f32 {
     } else if cfg!(target_os = "linux")
         && matches!(window.window_decorations(), Decorations::Client { .. })
     {
-        // Minimise, maximise and close, as `chrome::WindowButtons` draws them.
-        f32::from(t.size.icon_button * 3.0 + t.space.s2 * 2.0)
+        // Close, and what else `chrome::WindowButtons` draws on this desktop.
+        let controls = window.window_controls();
+        let extra = [controls.minimize, controls.maximize]
+            .into_iter()
+            .filter(|shown| *shown)
+            .map(|_| t.size.icon_button + t.space.s2)
+            .sum::<Pixels>();
+        f32::from(t.size.icon_button + extra)
     } else {
         0.0
     }
