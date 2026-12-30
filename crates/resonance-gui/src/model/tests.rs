@@ -722,6 +722,19 @@ fn one_service_action_runs_at_a_time() {
 }
 
 #[test]
+fn a_failed_start_is_remembered_until_the_daemon_answers() {
+    let mut rig = Rig::offline();
+    let failed = ServiceEvent::Finished {
+        action: ServiceAction::Start,
+        result: Err(io::Error::other("no bus")),
+    };
+    rig.model.apply_event(AppEvent::Service(failed));
+    assert_eq!(rig.model.start_error(), Some("no bus"));
+    rig.poll();
+    assert_eq!(rig.model.start_error(), None);
+}
+
+#[test]
 fn without_a_service_manager_the_daemon_is_stopped_directly() {
     let mut rig = Rig::new();
     let snapshot = ServiceSnapshot {
