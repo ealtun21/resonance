@@ -9,8 +9,8 @@ pub(crate) mod simple;
 pub(crate) mod tour;
 
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, Render, Window, div,
-    prelude::*,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, Render,
+    Window, actions, div, prelude::*,
 };
 
 use crate::app::AppHandle;
@@ -26,6 +26,11 @@ use reference::ReferenceBar;
 use simple::Simple;
 use tour::{Anchor, Part, Tour};
 
+actions!(equalize, [RemoveBand]);
+
+/// Where the page's keys work: anywhere on it but in a text field, which needs them itself.
+const KEYS: &str = "Equalize && !TextInput";
+
 pub(crate) struct Equalize {
     app: AppHandle,
     focus: FocusHandle,
@@ -40,6 +45,10 @@ pub(crate) struct Equalize {
 impl Equalize {
     pub(crate) fn new(app: AppHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         app.redraw_on(Changes::PREFS | Changes::STATE, cx);
+        cx.bind_keys([
+            KeyBinding::new("delete", RemoveBand, Some(KEYS)),
+            KeyBinding::new("backspace", RemoveBand, Some(KEYS)),
+        ]);
         let tour = cx.new(|cx| Tour::new(app.clone(), window, cx));
         Self {
             focus: cx.focus_handle(),
@@ -51,6 +60,19 @@ impl Equalize {
             tour,
             app,
         }
+    }
+
+    /// Delete and Backspace take the selected band away.
+    fn remove_band(&mut self, _: &RemoveBand, _: &mut Window, cx: &mut Context<Self>) {
+        // Simple mode shows no bands, and the tour is no place to lose one.
+        if self.app.read(cx).mode() != UiMode::Advanced || self.tour.read(cx).is_open() {
+            return;
+        }
+        self.app.update(cx, |session| {
+            if let Some((index, _)) = session.model.selected_band() {
+                session.model.remove_band(index);
+            }
+        });
     }
 
     /// How many bands there are and how their phase is kept.
@@ -129,6 +151,7 @@ impl Render for Equalize {
         let page = div()
             .track_focus(&self.focus)
             .key_context("Equalize")
+            .on_action(cx.listener(Self::remove_band))
             .debug_selector(|| "page-equalize".into())
             .relative()
             .size_full();
@@ -142,3 +165,6 @@ impl Render for Equalize {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

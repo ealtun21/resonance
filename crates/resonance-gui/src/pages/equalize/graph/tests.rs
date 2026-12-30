@@ -133,10 +133,10 @@ fn the_spectrum_is_smooth_between_its_columns() {
     let (height, level) = level_at(&columns, centre(1.0));
     assert!(close(height, columns[1].height, 1e-9));
     assert!((level - columns[1].level).abs() < 1e-6);
-    let (between, _) = level_at(&columns, (centre(0.0) + centre(1.0)) / 2.0);
+    let (between, _) = level_at(&columns, f64::midpoint(centre(0.0), centre(1.0)));
     assert!(close(
         between,
-        (columns[0].height + columns[1].height) / 2.0,
+        f64::midpoint(columns[0].height, columns[1].height),
         1e-9
     ));
     // Outside the outer centres the outer columns hold.

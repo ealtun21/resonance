@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, BorderStyle, Bounds, Context, Corners, CursorStyle, DispatchPhase, Div, ElementId, Entity,
-    Font, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, Path, PathBuilder, Pixels, Point, Render, Role, ScrollEvent,
-    ShapedLine, SharedString, StyleRefinement, Task, TextAlign, TextRun, Toggled, Window, canvas,
-    div, fill, font, point, prelude::*, quad, size,
+    FocusHandle, Font, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, Path, PathBuilder, Pixels, Point, Render, Role,
+    ScrollEvent, ShapedLine, SharedString, StyleRefinement, Task, TextAlign, TextRun, Toggled,
+    Window, canvas, div, fill, font, point, prelude::*, quad, size,
 };
 use resonance_ipc::{BandState, BandType};
 
@@ -652,7 +652,7 @@ impl Spectrum {
             this.fall = Some(cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor().timer(FALL_STEP).await;
-                    let Ok(true) = this.update(cx, |this, cx| this.advance(cx)) else {
+                    let Ok(true) = this.update(cx, Self::advance) else {
                         break;
                     };
                 }
@@ -708,6 +708,8 @@ struct Plot {
     app: AppHandle,
     spectrum: Entity<Spectrum>,
     tour: Entity<Tour>,
+    /// Taken on a press, so that the page's keys act on the band just clicked.
+    focus: FocusHandle,
     view: ViewRange,
     axis: DbAxis,
     /// Whether the axis has been put on the stop of real content yet.
@@ -748,6 +750,7 @@ impl Plot {
             app,
             spectrum,
             tour,
+            focus: cx.focus_handle(),
             view: ViewRange::FULL,
             axis: DbAxis::default(),
             axis_placed: false,
@@ -828,10 +831,11 @@ impl Plot {
 
     // ── Pointer ──────────────────────────────────────────────────────────
 
-    fn press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+    fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.gesture != Gesture::Idle || !self.is_laid_out() {
             return;
         }
+        window.focus(&self.focus, cx);
         let at = event.position;
         let frame = self.frame();
         match (event.button, self.node_at(at, cx)) {
@@ -1443,7 +1447,7 @@ fn listen(plot: &Entity<Plot>, hitbox: &Hitbox, window: &mut Window) {
         let (plot, hitbox) = (plot.clone(), hitbox.clone());
         move |event: &MouseDownEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
-                plot.update(cx, |this, cx| this.press(event, cx));
+                plot.update(cx, |this, cx| this.press(event, window, cx));
             }
         }
     });
@@ -1486,6 +1490,7 @@ impl Render for Plot {
         let t = cx.theme().clone();
         div()
             .debug_selector(|| "graph-plot".into())
+            .track_focus(&self.focus)
             .relative()
             .size_full()
             .overflow_hidden()
