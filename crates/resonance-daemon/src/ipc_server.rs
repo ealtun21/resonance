@@ -166,7 +166,7 @@ async fn dispatch_inner(cmd: Command, state: &SharedState) -> Response {
         }
         Command::ListPresets { dir } => Response::PresetList(list_presets(dir.as_deref())),
         Command::SaveProfile { name } => handle_save_profile(state, &name),
-        Command::LoadProfile { name } => handle_load_profile(state, name),
+        Command::LoadProfile { name } => handle_load_profile(state, &name),
         Command::DeleteProfile { name } => result_to_response(config::delete_profile(&name)),
         Command::DuplicateProfile { from, to } => handle_duplicate_profile(&from, &to),
         Command::ExportProfileNamed { name, path } => handle_export_profile_named(&name, &path),
@@ -490,18 +490,25 @@ async fn handle_import_preset(path: String, name: Option<String>) -> Response {
         .unwrap_or_else(|e| Response::Error(format!("import task failed: {e}")))
 }
 
-/// Persist the current live chain state as a named profile.
+/// Persist the current live chain state as a named profile. The chain belongs to
+/// that profile from then on, so it becomes the current preset.
 fn handle_save_profile(state: &SharedState, name: &str) -> Response {
     let profile = Profile::from_state(&state.snapshot());
-    result_to_response(config::save_profile(name, &profile))
+    match config::save_profile(name, &profile) {
+        Ok(()) => {
+            info!("profile saved: {name}");
+            state.0.lock().unwrap().current_preset = Some(config::stored_name(name));
+            Response::Ok
+        }
+        Err(e) => Response::Error(e),
+    }
 }
 
-/// Load a named profile, apply it, and record it as the current preset.
-fn handle_load_profile(state: &SharedState, name: String) -> Response {
-    match load_profile(&name, state) {
+/// Load a named profile and apply it.
+fn handle_load_profile(state: &SharedState, name: &str) -> Response {
+    match load_profile(name, state) {
         Ok(()) => {
             info!("profile loaded: {name}");
-            state.0.lock().unwrap().current_preset = Some(name);
             Response::Ok
         }
         Err(e) => Response::Error(e),
@@ -1280,6 +1287,7 @@ fn load_ir_reusing_live(state: &SharedState, path: &str) -> Option<std::sync::Ar
 fn load_profile(name: &str, state: &SharedState) -> Result<(), String> {
     let profile = config::load_profile(name)?;
     apply_profile_chain(&profile, state);
+    state.0.lock().unwrap().current_preset = Some(config::stored_name(name));
     Ok(())
 }
 
@@ -1436,6 +1444,67 @@ mod tests {
         assert!(!channel_indices_in_range(2, 2, 0));
         // Zero channels rejects everything.
         assert!(!channel_indices_in_range(0, 0, 0));
+    }
+
+    // ── Profiles ───────────────────────────────────────────────────────────
+
+    /// Runs itself again in a child process: the config directory comes from the
+    /// environment, and the real one must not be touched.
+    #[tokio::test]
+    async fn saving_loading_and_mapping_name_the_current_preset() {
+        const CHILD: &str = "RESONANCE_TEST_CONFIG_IS_TEMPORARY";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = std::env::temp_dir().join(format!("resonance-names-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "ipc_server::tests::saving_loading_and_mapping_name_the_current_preset",
+                ])
+                .env(CHILD, "1")
+                .env("XDG_CONFIG_HOME", &dir)
+                .status()
+                .unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert!(status.success());
+            return;
+        }
+        let (state, _rx) = test_state();
+        let named = || state.snapshot().current_preset;
+        let ok = async |cmd: Command| assert!(matches!(dispatch(cmd, &state).await, Response::Ok));
+        let save = |name: &str| Command::SaveProfile { name: name.into() };
+
+        ok(save("Late Night")).await;
+        assert_eq!(named().as_deref(), Some("Late Night"));
+        // Named the way the list of profiles does.
+        ok(save(" rock/pop ")).await;
+        assert_eq!(named().as_deref(), Some("rock_pop"));
+        assert!(config::list_profiles().contains(&"rock_pop".to_string()));
+        // Too long for a file: nothing was saved.
+        let failed = dispatch(save(&"x".repeat(300)), &state).await;
+        assert!(matches!(failed, Response::Error(_)));
+        assert_eq!(named().as_deref(), Some("rock_pop"));
+
+        let load = Command::LoadProfile {
+            name: "Late Night".into(),
+        };
+        ok(load).await;
+        assert_eq!(named().as_deref(), Some("Late Night"));
+        state.0.lock().unwrap().active_output = Some("sink".into());
+        let map = |node_name: &str, profile: &str| Command::MapOutputFor {
+            node_name: node_name.into(),
+            profile: profile.into(),
+        };
+        ok(map("sink", "rock_pop")).await;
+        assert_eq!(named().as_deref(), Some("rock_pop"));
+        // Only remembered: that device does not play now.
+        ok(map("other", "Late Night")).await;
+        assert_eq!(named().as_deref(), Some("rock_pop"));
+        let map_active = Command::MapOutput {
+            profile: "Late Night".into(),
+        };
+        ok(map_active).await;
+        assert_eq!(named().as_deref(), Some("Late Night"));
     }
 
     // ── Convolution end-to-end (real WAV file → dispatch → chain) ──────────
