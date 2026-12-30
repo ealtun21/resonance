@@ -175,6 +175,11 @@ pub(crate) struct Sizes {
     pub(crate) tooltip_max_w: Pixels,
     /// Narrowest a menu or dropdown list gets.
     pub(crate) menu_min_w: Pixels,
+    /// Narrowest a card gets before its grid drops a column.
+    pub(crate) card_min_w: Pixels,
+    /// Heights of the read-only plots inside cards.
+    pub(crate) mini_curve: Pixels,
+    pub(crate) channel_plot: Pixels,
     /// Text caret width, and the shortest a scrollbar thumb gets.
     pub(crate) caret: Pixels,
     pub(crate) thumb_min: Pixels,
@@ -487,6 +492,9 @@ const SIZES: Sizes = Sizes {
     toast_w: px(320.0),
     tooltip_max_w: px(280.0),
     menu_min_w: px(168.0),
+    card_min_w: px(320.0),
+    mini_curve: px(64.0),
+    channel_plot: px(120.0),
     caret: px(1.5),
     thumb_min: px(24.0),
     drag_slop: px(3.0),
