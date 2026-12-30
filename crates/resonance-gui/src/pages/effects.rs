@@ -19,12 +19,13 @@ use crate::kit::{
     Accordion, Align, Button, Card, Fill, Kicker, MiniPlot, Pill, PlotFill, Popover, ScrollArea,
     Series, Slider, SliderStyle, Toggle, ValueRange,
 };
+use crate::model::SlotContent;
 use crate::model::actions::Switch;
 use crate::model::browser::Purpose;
 use crate::model::event::Changes;
 use crate::model::format;
 use crate::model::labels::AdvancedFeature;
-use crate::model::library::slot_name;
+use crate::model::library::{other_slot, slot_name};
 use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint};
 
 const AMOUNT_STEP: f64 = 0.01;
@@ -144,7 +145,6 @@ impl Effects {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
                     .text_spec(t.role(TextRole::Help))
                     .child(
                         "FxSound-matched processing: imported .fac presets translate faithfully",
@@ -170,6 +170,16 @@ impl Effects {
         .content(move |_, cx| {
             let t = cx.theme();
             let slots = slot_controls(&app, None, cx);
+            // The words of the Presets page, which has the key.
+            let spare = other_slot(app.model(cx).edited_slot());
+            let hint = match app.model(cx).slot_content(spare) {
+                SlotContent::Empty => slots.hint,
+                SlotContent::Stored | SlotContent::Unknown => format!(
+                    "{} · hold Space on Presets to hear {}",
+                    slots.hint,
+                    slot_name(spare)
+                ),
+            };
             div()
                 .debug_selector(|| "slots".into())
                 .flex()
@@ -189,7 +199,7 @@ impl Effects {
                                 .child(slots.store),
                         ),
                 )
-                .child(div().text_spec(t.role(TextRole::Caption)).child(slots.hint))
+                .child(div().text_spec(t.role(TextRole::Caption)).child(hint))
                 .child(div().text_spec(t.role(TextRole::Help)).child(
                     "A slot holds the whole sound: EQ, preamp and effects. Undo goes back to \
                      what played before a switch.",
