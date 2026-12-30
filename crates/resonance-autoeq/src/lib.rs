@@ -515,9 +515,7 @@ fn grad(c: &Consts, x: &Wrt, g: &mut Wrt, sc: &mut Scratch) -> f32 {
     let r_k = 1.0 / K as f32;
 
     let pred_init = exp10(x.v[3 * n] / 10.0);
-    for k in 0..K {
-        sc.pred[k] = pred_init;
-    }
+    sc.pred[..K].fill(pred_init);
 
     for nn in 0..n {
         let f0 = x.v[nn].exp();

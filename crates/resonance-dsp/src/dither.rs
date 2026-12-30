@@ -86,9 +86,8 @@ impl DitherStage {
         let q = 1.0 / f64::from(1u32 << (bits - 1));
         let frames = samples.len() / channels;
         for frame in 0..frames {
-            for ch in 0..channels {
+            for (ch, rng) in self.rng.iter_mut().enumerate().take(channels) {
                 let idx = frame * channels + ch;
-                let rng = &mut self.rng[ch];
                 // Two independent uniforms → triangular in (−1, 1) LSB: TPDF.
                 let tpdf = rng.next_f64() - rng.next_f64();
                 samples[idx] = (samples[idx] / q + tpdf).round() * q;
