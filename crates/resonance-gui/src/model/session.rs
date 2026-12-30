@@ -339,9 +339,6 @@ impl Session {
                 }
                 if let Some(before) = self.put_back.take() {
                     self.model.play(before);
-                    // The variant that still played is not an edit.
-                    self.model.unsure = true;
-                    self.model.compare_with_saved();
                     self.model
                         .say("The listening test ended: the sound from before is back");
                 } else if let Some(variant) = self.playing() {

@@ -147,11 +147,28 @@ impl Rig {
             Op::Load { name, .. } => {
                 self.daemon.preamp_db = -9.0;
                 self.daemon.current_preset = Some(name.clone());
+                self.file_of(name);
             }
-            Op::MapDevice { .. } => self.daemon.preamp_db = -9.0,
+            Op::MapDevice { profile, .. } => {
+                self.daemon.preamp_db = -9.0;
+                self.file_of(profile);
+            }
             other => panic!("not played: {other:?}"),
         }
         Ok(OpOutput::Done)
+    }
+
+    /// The file of `name` holds what the daemon plays now.
+    fn file_of(&mut self, name: &str) {
+        let saved = SavedProfile::Ready(ProfileSummary::from(&self.daemon));
+        self.model.saved.insert(name.into(), saved);
+    }
+
+    /// Another program loads `name`, a profile with the sound the daemon plays now.
+    fn loaded_elsewhere(&mut self, name: &str) {
+        self.file_of(name);
+        self.daemon.current_preset = Some(name.into());
+        self.poll();
     }
 
     fn preamp(&self) -> f64 {
@@ -363,7 +380,7 @@ fn an_ignored_edit_gives_way_after_two_seconds_without_any_event() {
 }
 
 #[test]
-fn undo_and_redo_send_the_whole_chain_and_mark_it_unsaved() {
+fn undo_and_redo_send_the_whole_chain() {
     let mut rig = Rig::new();
     let before = rig.model.state().unwrap().preamp_db;
     rig.model.begin_gesture();
@@ -374,7 +391,6 @@ fn undo_and_redo_send_the_whole_chain_and_mark_it_unsaved() {
     rig.model.end_gesture();
     rig.model.set_dither(Some(16));
     rig.commands();
-    rig.model.dirty = false;
 
     rig.model.undo();
     assert!(matches!(
@@ -386,7 +402,7 @@ fn undo_and_redo_send_the_whole_chain_and_mark_it_unsaved() {
     ));
     rig.model.undo();
     assert!(near(rig.model.state().unwrap().preamp_db, before));
-    assert!(rig.model.is_dirty() && !rig.model.can_undo());
+    assert!(!rig.model.can_undo());
     rig.model.redo();
     assert!(near(rig.model.state().unwrap().preamp_db, -3.0));
     rig.model.redo();
@@ -493,7 +509,6 @@ fn undo_and_redo_say_what_they_changed() {
 
 #[test]
 fn only_quick_repeats_on_one_dial_are_one_step() {
-    // The unsaved mark stays after an undo, so only the sound is compared.
     let sound = |model: &Model| {
         model.shown().map(|mut shown| {
             shown.origin = undo::Origin::default();
@@ -853,10 +868,90 @@ fn edits_from_before_the_gui_started_are_unsaved() {
     rig.daemon = demo::state();
     rig.poll();
     assert!(!rig.model.is_dirty());
-    // Later changes made elsewhere are not the user's edits.
+    // Whoever changes the sound, a save would write it.
     rig.daemon.preamp_db += 1.0;
     rig.poll();
+    assert!(rig.model.is_dirty());
+}
+
+#[test]
+fn back_at_the_saved_sound_nothing_is_unsaved() {
+    let mut rig = Rig::new();
+    let saved = rig.preamp();
+    let agree = |rig: &Rig, dirty: bool| {
+        assert_eq!(rig.model.is_dirty(), dirty);
+        assert_eq!(rig.model.recent_changes().unwrap().is_empty(), !dirty);
+        assert_eq!(rig.model.request_quit() == QuitDecision::Close, !dirty);
+    };
+    rig.model.set_preamp(-3.0);
+    agree(&rig, true);
+    // Neither an older snapshot nor the confirmed edit changes that.
+    rig.poll();
+    agree(&rig, true);
+    rig.serve();
+    agree(&rig, true);
+    rig.model.undo();
+    agree(&rig, false);
+    rig.serve();
+    agree(&rig, false);
+    rig.model.redo();
+    rig.serve();
+    agree(&rig, true);
+    rig.wait(1000);
+    rig.model.set_preamp(saved);
+    rig.serve();
+    agree(&rig, false);
+
+    // Saved, the new sound is the one to come back to.
+    rig.wait(1000);
+    rig.model.set_preamp(-5.0);
+    rig.serve();
+    let Action::Confirm(confirm) = rig.model.save_profile("Reference") else {
+        panic!("must ask");
+    };
+    assert_eq!(rig.model.confirm(confirm), Action::Started);
+    rig.finish(Ok(OpOutput::Done));
+    // The files are read again only after this snapshot.
+    rig.poll();
+    agree(&rig, false);
+    rig.model.undo();
+    agree(&rig, true);
+}
+
+#[test]
+fn what_the_list_of_changes_leaves_out_is_unsaved_too() {
+    let mut rig = Rig::new();
+    let saved = rig.preamp();
+    assert_eq!(rig.model.no_changes_text(), "No changes since last save.");
+    rig.model.set_preamp(saved + 0.001);
+    assert_eq!(rig.model.recent_changes(), Some(Vec::new()));
+    assert!(rig.model.is_dirty());
+    assert_eq!(
+        rig.model.no_changes_text(),
+        "Only tiny changes since last save."
+    );
+    rig.model.undo();
     assert!(!rig.model.is_dirty());
+
+    // A save keeps the measurement with the profile, and undo does not bring the old one back.
+    rig.model.mark_measurement_changed();
+    rig.poll();
+    assert!(rig.model.is_dirty());
+    assert_eq!(
+        rig.model.no_changes_text(),
+        "The measurement changed since last save."
+    );
+    rig.model.set_preamp(-3.0);
+    rig.model.undo();
+    rig.serve();
+    assert!(rig.model.is_dirty());
+    // With another profile it is gone, and back with the way back.
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+    rig.serve();
+    assert_eq!(belongs(&rig), (Some("Late Night"), false));
+    rig.model.undo();
+    rig.serve();
+    assert_eq!(belongs(&rig), (Some("Reference"), true));
 }
 
 #[test]
@@ -994,8 +1089,7 @@ fn undo_across_an_import_or_a_device_switch_brings_back_the_profile() {
     rig.model.set_preamp(-3.0);
     rig.requests();
     rig.daemon.preamp_db = -7.0;
-    rig.daemon.current_preset = Some("Bass Heavy".into());
-    rig.poll();
+    rig.loaded_elsewhere("Bass Heavy");
     assert_eq!(belongs(&rig), (Some("Bass Heavy"), false));
     rig.model.undo();
     assert_eq!(belongs(&rig), (Some("Reference"), true));
@@ -1049,12 +1143,10 @@ fn a_load_over_unsaved_changes_says_how_to_get_them_back() {
     rig.model.set_preamp(-3.0);
     rig.requests();
     rig.model.say("");
-    rig.daemon.current_preset = Some("Late Night".into());
-    rig.poll();
+    rig.loaded_elsewhere("Late Night");
     assert!(hint(rig.text()), "{}", rig.text());
     rig.model.say("");
-    rig.daemon.current_preset = Some("Bass Heavy".into());
-    rig.poll();
+    rig.loaded_elsewhere("Bass Heavy");
     assert_eq!(rig.text(), "");
 }
 
@@ -1104,6 +1196,7 @@ fn a_device_switch_is_a_load_even_if_the_daemon_names_that_profile_already() {
     assert_eq!(rig.model.current_profile(), Some("Reference"));
     rig.daemon.active_output = Some("bluez.hd660s".into());
     rig.daemon.mapped_profile = Some("Late Night".into());
+    rig.daemon.preamp_db = -9.0;
     rig.poll();
     assert_eq!(rig.model.current_profile(), Some("Late Night"));
     assert!(!rig.model.is_dirty());
@@ -1139,8 +1232,7 @@ fn a_load_made_elsewhere_can_be_undone_and_is_clean() {
     rig.model.set_preamp(-3.0);
     rig.requests();
     rig.daemon.preamp_db = -7.0;
-    rig.daemon.current_preset = Some("Bass Heavy".into());
-    rig.poll();
+    rig.loaded_elsewhere("Bass Heavy");
     assert!(near(rig.preamp(), -7.0) && !rig.model.is_dirty());
     rig.model.undo();
     assert!(near(rig.preamp(), -3.0));
@@ -1387,10 +1479,12 @@ fn hearing_a_slot_for_a_moment_leaves_no_trace() {
     assert!(!rig.model.is_peeking());
     assert_eq!(rig.model.start_peek(), Action::Refused);
 
+    // Slot A holds the sound of the file.
     let mut rig = two_sounds();
-    rig.model.dirty = false;
+    rig.file_of("Reference");
+    rig.poll();
+    assert!(!rig.model.is_dirty());
     let changes = rig.model.recent_changes();
-    assert!(changes.as_ref().is_some_and(|c| !c.is_empty()));
     assert_eq!(rig.model.start_peek(), Action::Started);
     rig.serve();
     assert_eq!(rig.text(), "Playing B");
@@ -1398,6 +1492,7 @@ fn hearing_a_slot_for_a_moment_leaves_no_trace() {
     assert_eq!(rig.model.playing_slot(), AbSlot::B);
     assert_eq!(rig.model.edited_slot(), AbSlot::A);
     assert_eq!(rig.model.recent_changes(), changes);
+    assert!(!rig.model.is_dirty());
 
     // What plays is not the user's: nothing may change, save or replace it.
     rig.model.set_preamp(3.0);

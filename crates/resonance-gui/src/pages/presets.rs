@@ -841,10 +841,11 @@ impl Presets {
 
     fn render_activity(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
-        let changes = self.app.model(cx).recent_changes();
+        let model = self.app.model(cx);
+        let changes = model.recent_changes();
         let quiet = match &changes {
             None => Some("Load or save a profile to see what changes."),
-            Some(changes) if changes.is_empty() => Some("No changes since last save."),
+            Some(changes) if changes.is_empty() => Some(model.no_changes_text()),
             Some(_) => None,
         };
         let changes = changes.unwrap_or_default();
@@ -1402,8 +1403,17 @@ mod tests {
             DaemonEvent::State(Box::new(state))
         };
         let names = |names: Vec<String>| DaemonEvent::Profiles {
+            // Every file holds the sound that `loads` reports.
+            saved: Some(
+                names
+                    .iter()
+                    .map(|name| {
+                        let sound = ProfileSummary::from(&demo::state());
+                        (name.clone(), SavedProfile::Ready(sound))
+                    })
+                    .collect(),
+            ),
             names,
-            saved: Some(demo::saved()),
         };
         feed(loads("Reference"), cx);
         feed(names(demo::profiles()), cx);

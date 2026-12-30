@@ -176,6 +176,17 @@ impl Model {
         }
     }
 
+    /// What to say when [`Self::recent_changes`] has nothing to list.
+    pub(crate) const fn no_changes_text(&self) -> &'static str {
+        if !self.dirty {
+            "No changes since last save."
+        } else if self.measurement_changed {
+            "The measurement changed since last save."
+        } else {
+            "Only tiny changes since last save."
+        }
+    }
+
     /// Confirmed profile changes since the last call.
     pub(crate) fn take_profile_events(&mut self) -> Vec<ProfileEvent> {
         std::mem::take(&mut self.profile_events)
@@ -613,12 +624,24 @@ impl Model {
             Op::Save { name, then } => {
                 let name = name.to_string();
                 self.mark_saved(revision);
+                // The files are read again only after the next snapshot.
+                match self.shown().filter(|_| self.revision == revision) {
+                    Some(shown) => {
+                        let saved = SavedProfile::Ready(shown.into());
+                        self.saved.insert(name.clone(), saved);
+                    }
+                    None => {
+                        self.saved.remove(&name);
+                    }
+                }
                 if !self.trusts_profile() {
                     self.doubtful = None;
                 }
                 for step in self.history.origins() {
                     // The file no longer holds the sound of that load.
-                    step.dirty |= step.load != self.load && step.profile.as_ref() == Some(&name);
+                    let replaced = step.load != self.load && step.profile.as_ref() == Some(&name);
+                    step.dirty |= replaced;
+                    step.measurement_changed |= replaced;
                 }
                 self.say(format!("Saved '{name}'"));
                 self.current = Some(name.clone());
@@ -729,6 +752,7 @@ impl Model {
         }
         let profile = origin.profile.clone();
         (self.load, self.dirty) = (origin.load, origin.dirty);
+        self.measurement_changed = origin.measurement_changed;
         self.current.clone_from(&profile);
         let load = self.load;
         self.emit(ProfileEvent::Returned { profile, load });
@@ -748,6 +772,7 @@ impl Model {
     fn mark_saved(&mut self, revision: u64) {
         if self.revision == revision {
             self.dirty = false;
+            self.measurement_changed = false;
         }
         self.changes |= Changes::PROFILES | Changes::STATE;
     }
@@ -797,18 +822,32 @@ impl Model {
         }
     }
 
-    /// What played before the connection is unsaved if it differs from the profile's file.
+    /// The sound is unsaved exactly when it differs from the profile's file, whoever changed
+    /// it. Without a file to compare with, every edit counts.
     pub(super) fn compare_with_saved(&mut self) {
-        if self.unsure
-            && let Some(changes) = self.recent_changes()
-        {
-            self.unsure = false;
-            self.dirty = !changes.is_empty();
-            // Load 0 is what played before the GUI started.
-            if self.dirty && self.load == 0 {
-                self.doubtful = Some(self.load);
-            }
+        // A listening test and the other slot are not what a save would write.
+        if !matches!(self.hold, Hold::Free) {
+            return;
+        }
+        let Some(differs) = self.differs_from_saved() else {
+            return;
+        };
+        // Load 0 is what played before the GUI started.
+        if std::mem::take(&mut self.unsure) && differs && self.load == 0 {
+            self.doubtful = Some(self.load);
+        }
+        let dirty = differs || self.measurement_changed;
+        if self.dirty != dirty {
+            self.dirty = dirty;
             self.changes |= Changes::STATE;
+        }
+    }
+
+    /// Exact, unlike [`Self::recent_changes`], which lists what can be read.
+    fn differs_from_saved(&self) -> Option<bool> {
+        match self.saved.get(self.current_profile()?)? {
+            SavedProfile::Ready(saved) => Some(*saved != ProfileSummary::from(self.shown()?)),
+            SavedProfile::Unreadable { .. } => None,
         }
     }
 
@@ -845,6 +884,7 @@ impl Model {
         }
         self.overlay.clear_chain();
         self.dirty = false;
+        self.measurement_changed = false;
         // Whatever a peek or a switch would go back to is no longer what plays.
         self.hold = Hold::Free;
         self.changes |= Changes::STATE;

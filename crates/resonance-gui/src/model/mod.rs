@@ -204,7 +204,10 @@ pub(crate) struct Model {
     lock: Option<AxisLock>,
     history: History,
     dirty: bool,
-    /// Whether `dirty` waits for a comparison with the saved file.
+    /// The measurement a save would keep with the profile changed. No comparison of sounds
+    /// tells that.
+    measurement_changed: bool,
+    /// Whether the sound came with the connection and was not compared with its file yet.
     unsure: bool,
     /// The load whose profile only the daemon names, while the sound differs from its file. The
     /// daemon hears of no save under a new name and of no undo past a load, so that profile
@@ -295,6 +298,7 @@ impl Model {
             lock: None,
             history: History::default(),
             dirty: false,
+            measurement_changed: false,
             doubtful: None,
             unsure: false,
             revision: 0,
@@ -490,7 +494,6 @@ impl Model {
             }
         }
         self.refresh_view();
-        self.compare_with_saved();
     }
 
     /// Rebuild the shown state from the last snapshot and the pending edits.
@@ -512,6 +515,7 @@ impl Model {
         let bands = live.view.bands.len();
         self.selected = self.selected.min(bands.saturating_sub(1));
         self.lock = self.lock.filter(|l| l.band < bands);
+        self.compare_with_saved();
     }
 
     fn on_service(&mut self, event: ServiceEvent) {
@@ -811,6 +815,7 @@ impl Model {
             load: self.load,
             profile: self.current.clone(),
             dirty: self.dirty,
+            measurement_changed: self.measurement_changed,
         }
     }
 
@@ -891,7 +896,7 @@ impl Model {
         self.update_prefs(|prefs| prefs.edited_slot = slot);
     }
 
-    /// The chain now differs from what is saved.
+    /// The chain is about to differ from what is saved, as far as is known.
     const fn touch(&mut self) {
         self.dirty = true;
         self.revision += 1;
@@ -920,6 +925,11 @@ impl Model {
 
     fn expect(&mut self, values: impl IntoIterator<Item = Pending>) {
         let now = self.now();
+        let mut values = values.into_iter().peekable();
+        // The shown sound is not the new one yet: comparing it would say that nothing changed.
+        if values.peek().is_none() {
+            return;
+        }
         for value in values {
             self.overlay.set(value, now);
         }

@@ -1,6 +1,7 @@
 //! Read-only view of the daemon's saved profile files, for previews and the
 //! list of changes since the last save.
 
+use super::undo::Snapshot;
 use super::{format, labels};
 use resonance_ipc::{
     BandState, BandType, ChannelMask, ConvolutionState, DaemonState, EffectsState, FxEffectId,
@@ -138,6 +139,20 @@ impl From<&DaemonState> for ProfileSummary {
             effects: s.effects.clone(),
             phase: Phase::from_linear(s.phase_mode_linear),
             convolution: s.convolution.as_ref().map(IrRef::from),
+            dither_bits: s.dither_bits,
+        }
+    }
+}
+
+impl From<Snapshot> for ProfileSummary {
+    fn from(s: Snapshot) -> Self {
+        Self {
+            preamp_db: s.preamp_db,
+            enabled: s.enabled,
+            bands: s.bands,
+            effects: s.effects,
+            phase: s.phase,
+            convolution: s.convolution,
             dither_bits: s.dither_bits,
         }
     }

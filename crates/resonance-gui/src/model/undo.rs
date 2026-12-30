@@ -19,6 +19,7 @@ pub(crate) struct Origin {
     /// See [`Model::current`](super::Model).
     pub(crate) profile: Option<String>,
     pub(crate) dirty: bool,
+    pub(crate) measurement_changed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
