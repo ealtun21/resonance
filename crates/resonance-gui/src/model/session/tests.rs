@@ -44,7 +44,7 @@ impl Session {
             .into_iter()
             .filter_map(|request| match request {
                 Request::Send(command) => Some(command),
-                Request::Run { .. } | Request::RefreshMeta | Request::RefreshPresets => None,
+                _ => None,
             })
             .collect()
     }
@@ -403,6 +403,28 @@ fn a_running_listening_test_ends_with_the_program() {
         session.commands().as_slice(),
         [Command::ApplyState { .. }]
     ));
+}
+
+#[test]
+fn a_flush_waits_for_the_threads_and_not_for_stopped_ones() {
+    use std::task::{Context, Poll, Waker};
+    let mut session = connected();
+    session.start_listening_test();
+    session.shutdown();
+    let mut flush = std::pin::pin!(session.flush());
+    let mut cx = Context::from_waker(Waker::noop());
+    assert_eq!(flush.as_mut().poll(&mut cx), Poll::Pending);
+    assert!(matches!(
+        session.requests().as_slice(),
+        [
+            ..,
+            Request::Send(Command::ApplyState { .. }),
+            Request::Flush(_)
+        ]
+    ));
+    // The threads are gone.
+    session.workers = None;
+    assert_eq!(flush.as_mut().poll(&mut cx), Poll::Ready(()));
 }
 
 #[test]

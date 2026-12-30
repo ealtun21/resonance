@@ -38,7 +38,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 use undo::{History, Snapshot};
-use worker::{DaemonEvent, Op, Request};
+use worker::{DaemonEvent, Flushed, Op, Request};
 
 const STATUS_TTL: Duration = Duration::from_secs(4);
 const CLIP_HOLD: Duration = Duration::from_millis(250);
@@ -554,6 +554,16 @@ impl Model {
         {
             self.fail("Settings not saved", &e);
         }
+    }
+
+    /// Closed once the background threads have done what was asked of them so far.
+    fn flush(&self) -> [async_channel::Receiver<()>; 2] {
+        let (daemon, daemon_done) = Flushed::channel();
+        let (service, service_done) = Flushed::channel();
+        // A stopped thread has nothing left to do, and drops its end.
+        let _stopped = self.requests.send(Request::Flush(daemon));
+        let _stopped = self.service_requests.send(ServiceRequest::Flush(service));
+        [daemon_done, service_done]
     }
 
     /// The old GUI's reference settings as JSON, once, on the run that imports them.

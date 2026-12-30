@@ -64,7 +64,7 @@ impl Rig {
             .into_iter()
             .filter_map(|r| match r {
                 Request::Send(cmd) => Some(cmd),
-                Request::Run { .. } | Request::RefreshMeta | Request::RefreshPresets => None,
+                _ => None,
             })
             .collect()
     }

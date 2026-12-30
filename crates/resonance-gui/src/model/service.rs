@@ -1,6 +1,7 @@
 //! Worker thread for the daemon service and the tray, whose calls can take seconds.
 
 use super::event::AppEvent;
+use super::worker::Flushed;
 use async_channel::Sender;
 use resonance_ipc::service;
 use resonance_ipc::tray::{TrayConfig, autostart, control};
@@ -62,6 +63,8 @@ impl ServiceAction {
 pub(crate) enum ServiceRequest {
     Run(ServiceAction),
     SaveTray(TrayConfig),
+    /// Everything queued before this has been dealt with.
+    Flush(Flushed),
 }
 
 /// How the daemon's service can be controlled here.
@@ -162,6 +165,7 @@ fn run(
                 .save_tray(&config)
                 .err()
                 .map(ServiceEvent::TraySaveFailed),
+            Ok(ServiceRequest::Flush(_)) => None,
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return,
         };

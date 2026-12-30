@@ -274,6 +274,17 @@ impl Session {
         self.model.flush_prefs();
     }
 
+    /// Resolves once the commands and tray settings sent so far have left the program. The
+    /// quit hook awaits it after [`Self::shutdown`]; gpui ends that wait after 200 ms.
+    pub(crate) fn flush(&self) -> impl Future<Output = ()> + use<> {
+        let waits = self.model.flush();
+        async move {
+            for done in waits {
+                let _closed = done.recv().await;
+            }
+        }
+    }
+
     fn save_reference(&mut self) {
         self.last_save = self.model.now();
         match self.reference.save() {

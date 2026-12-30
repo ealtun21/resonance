@@ -33,7 +33,28 @@ pub(crate) enum Request {
     },
     RefreshMeta,
     RefreshPresets,
+    /// Everything queued before this has been dealt with.
+    Flush(Flushed),
 }
+
+/// Tells whoever holds the other end that a thread's queue is empty, also by being dropped.
+#[derive(Debug, Clone)]
+pub(crate) struct Flushed(Sender<()>);
+
+impl Flushed {
+    pub(super) fn channel() -> (Self, async_channel::Receiver<()>) {
+        let (done, wait) = async_channel::bounded(1);
+        (Self(done), wait)
+    }
+}
+
+impl PartialEq for Flushed {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.same_channel(&other.0)
+    }
+}
+
+impl Eq for Flushed {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AfterSave {
@@ -290,7 +311,7 @@ impl<L: Link, C: FnMut() -> Result<L, TransportError>> Worker<L, C> {
                     revision,
                     result: Err(CommandError::NotConnected),
                 })?,
-                Request::RefreshMeta | Request::RefreshPresets => {}
+                Request::RefreshMeta | Request::RefreshPresets | Request::Flush(_) => {}
             }
         }
         Ok(())
@@ -353,6 +374,8 @@ impl<L: Link, C: FnMut() -> Result<L, TransportError>> Worker<L, C> {
                 }
             }
             Request::RefreshMeta => self.last_meta = None,
+            // Dropping it is the answer.
+            Request::Flush(_) => {}
             Request::RefreshPresets => match link.request(Command::ListPresets { dir: None }) {
                 Ok(Response::PresetList(list)) => self.emit(DaemonEvent::Presets(list))?,
                 Ok(_) => {}
@@ -653,6 +676,24 @@ mod tests {
             events.extend(rig.step());
         }
         assert_eq!(events, ["disconnected"]);
+    }
+
+    #[test]
+    fn a_flush_is_answered_after_the_commands_before_it() {
+        for up in [true, false] {
+            let script = Script::default();
+            script.up.set(up);
+            let mut rig = rig(&script);
+            rig.step();
+            rig.log();
+            let (flushed, wait) = Flushed::channel();
+            rig.send(Request::Send(Command::SetPower { enabled: false }));
+            rig.send(Request::Flush(flushed));
+            assert_eq!(wait.try_recv(), Err(async_channel::TryRecvError::Empty));
+            rig.step();
+            assert_eq!(wait.try_recv(), Err(async_channel::TryRecvError::Closed));
+            assert_eq!(rig.log().contains(&"SetPower".to_owned()), up);
+        }
     }
 
     #[test]
