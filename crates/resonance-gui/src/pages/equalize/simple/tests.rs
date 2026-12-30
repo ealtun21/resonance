@@ -495,9 +495,12 @@ fn the_keyboard_alone_ends_the_test(cx: &mut TestAppContext) {
     assert_eq!(round(&app, cx), None);
     assert!(cx.read(|cx| app.model(cx).can_undo()));
     let said = cx.read(|cx| app.model(cx).status().map(|status| status.text.clone()));
-    assert_eq!(
-        said.as_deref(),
-        Some("Your listening test result is now part of your sound")
+    // The answers decide whether the preamp had to go down, which adds a sentence.
+    assert!(
+        said.as_deref().is_some_and(
+            |said| said.starts_with("Your listening test result is now part of your sound")
+        ),
+        "{said:?}"
     );
 }
 

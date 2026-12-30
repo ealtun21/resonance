@@ -155,6 +155,13 @@ impl History {
         self.grouping = Grouping::Timed { last_edit: None };
     }
 
+    /// What the gesture under way started from, once it changed something.
+    pub(crate) fn gesture_start(&self) -> Option<&Snapshot> {
+        matches!(self.grouping, Grouping::GestureRecorded)
+            .then(|| self.undo.back().map(|step| &step.target))
+            .flatten()
+    }
+
     /// Note an edit about to happen; `before` is the state it changes. A run of quick edits
     /// or single-edit gestures on one dial, such as wheel notches, is one step.
     pub(crate) fn record(&mut self, now: Instant, edit: Edit, before: impl FnOnce() -> Snapshot) {

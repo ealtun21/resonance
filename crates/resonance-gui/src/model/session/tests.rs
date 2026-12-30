@@ -407,6 +407,133 @@ fn tone_sliders_edit_their_own_bands() {
     assert_eq!(session.model.state().unwrap().bands.len(), others);
 }
 
+/// The loudest point of bands that act on every channel.
+fn peak(bands: &[BandState]) -> f64 {
+    use crate::curve::{Response, ViewRange};
+    Response::of(bands, 48_000.0)
+        .trace(ViewRange::FULL, 1000)
+        .into_iter()
+        .fold(f64::NEG_INFINITY, |peak, (_, db)| peak.max(db))
+}
+
+/// Connected, without any bands.
+fn flat(preamp_db: f64) -> Session {
+    let mut session = Session::offline();
+    session.connect(DaemonState {
+        preamp_db,
+        bands: Vec::new(),
+        ..demo::state()
+    });
+    // With the files known, being back at the start is seen as such.
+    session.apply_event(AppEvent::Daemon(DaemonEvent::Profiles {
+        names: demo::profiles(),
+        saved: Some(demo::saved()),
+    }));
+    session.requests();
+    session
+}
+
+fn preamp(session: &Session) -> f64 {
+    session.model.state().unwrap().preamp_db
+}
+
+#[test]
+fn a_tone_drag_takes_the_preamp_along_in_one_step() {
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} is not {b}");
+    let mut session = flat(0.0);
+    session.model.begin_gesture();
+    session.set_tone(ToneSlot::Voice, 2.0, EditPhase::Live);
+    // Adding the band and making room for it is one command.
+    near(session.sent_chain().preamp_db, -2.0);
+    session.set_tone(ToneSlot::Voice, 6.0, EditPhase::Live);
+    assert!(matches!(
+        session.commands().as_slice(),
+        [Command::SetPreamp { .. }, Command::SetBand { .. }]
+    ));
+    near(preamp(&session), -6.0);
+    // Back within the same drag, the preamp comes back too.
+    session.set_tone(ToneSlot::Voice, 3.0, EditPhase::Live);
+    assert!(matches!(
+        session.commands().as_slice(),
+        [Command::SetBand { .. }, Command::SetPreamp { .. }]
+    ));
+    assert_eq!(session.status_text(), None);
+    session.set_tone(ToneSlot::Voice, 3.0, EditPhase::Commit);
+    session.model.end_gesture();
+    near(preamp(&session), -3.0);
+    assert_eq!(
+        session.status_text(),
+        Some("Preamp lowered to \u{2212}3.0 dB to avoid clipping")
+    );
+
+    // A new drag down never raises it.
+    session.model.begin_gesture();
+    session.set_tone(ToneSlot::Voice, 1.0, EditPhase::Live);
+    session.set_tone(ToneSlot::Voice, 1.0, EditPhase::Commit);
+    session.model.end_gesture();
+    near(preamp(&session), -3.0);
+
+    session.model.undo();
+    session.model.undo();
+    near(preamp(&session), 0.0);
+    assert!(session.model.state().unwrap().bands.is_empty());
+    assert!(!session.model.can_undo());
+}
+
+#[test]
+fn a_drag_back_to_where_it_began_leaves_nothing_behind() {
+    let mut session = flat(0.0);
+    session.model.begin_gesture();
+    session.set_tone(ToneSlot::Voice, 6.0, EditPhase::Live);
+    session.set_tone(ToneSlot::Voice, 0.0, EditPhase::Live);
+    session.set_tone(ToneSlot::Voice, 0.0, EditPhase::Commit);
+    session.model.end_gesture();
+    assert!(preamp(&session).abs() < 1e-9 && !session.model.can_undo());
+    assert_eq!(session.status_text(), None);
+}
+
+#[test]
+fn a_preamp_with_room_to_spare_stays() {
+    let mut session = flat(-12.0);
+    session.set_tone(ToneSlot::Voice, 6.0, EditPhase::Commit);
+    session.use_starting_point(StartingPoint::Warm);
+    assert!((preamp(&session) + 12.0).abs() < 1e-9);
+    assert_eq!(session.status_text(), None);
+}
+
+#[test]
+fn a_starting_point_and_its_preamp_are_one_step() {
+    let mut session = flat(0.0);
+    session.use_starting_point(StartingPoint::BassBoost);
+    let chain = session.sent_chain();
+    assert!(chain.preamp_db < -5.0 && peak(&chain.bands) + chain.preamp_db < 0.02);
+    assert!(session.status_text().unwrap().starts_with("Preamp lowered"));
+    session.model.undo();
+    assert!(preamp(&session).abs() < 1e-9 && !session.model.can_undo());
+}
+
+#[test]
+fn a_kept_test_result_brings_its_preamp() {
+    let mut session = flat(0.0);
+    session.start_listening_test();
+    assert_eq!(
+        session.status_text(),
+        Some("Preamp lowered during the test to avoid clipping")
+    );
+    session.stop_listening_test();
+    session.requests();
+    assert!(preamp(&session).abs() < 1e-9);
+
+    finished_test(&mut session);
+    session.apply_listening_test();
+    let kept = session.sent_chain();
+    assert!(kept.preamp_db < 0.0 && peak(&kept.bands) + kept.preamp_db < 0.02);
+    let said = session.status_text().unwrap();
+    assert!(said.contains("part of your sound. Preamp lowered to \u{2212}"));
+    session.model.undo();
+    assert!(session.sent_chain().preamp_db.abs() < 1e-9 && !session.model.can_undo());
+}
+
 #[test]
 fn a_listening_test_plays_with_the_power_on_and_is_one_undo_step() {
     let mut session = Session::offline();
@@ -443,7 +570,7 @@ fn a_listening_test_plays_with_the_power_on_and_is_one_undo_step() {
     assert!(session.settle().contains(Changes::STATE));
     let kept = session.sent_chain();
     assert_eq!(ToneValues::read(&kept.bands), result);
-    assert!((kept.preamp_db - demo::state().preamp_db).abs() < 1e-9);
+    assert!(kept.preamp_db <= demo::state().preamp_db && peak(&kept.bands) + kept.preamp_db < 0.02);
     assert!(session.model.is_dirty());
 
     // Undo leads to the chain before the test, not to the last variant played.
