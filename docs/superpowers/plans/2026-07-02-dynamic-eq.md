@@ -200,7 +200,7 @@ adv hint: report when any band has dynamics set while the column is hidden
 (mirror the slope/scope hint lines).
 
 - [ ] **Steps:** implement (GUI has thin test coverage — follow the compile +
-  existing single GUI test), `cargo test -p resonance-gui` + `cargo clippy -p resonance-gui` PASS, screenshot via `contrib/dev/uishot.sh` for the PR.
+  existing single GUI test), `cargo test -p resonance-gui` + `cargo clippy -p resonance-gui` PASS, screenshot via `contrib/dev/ui` for the PR.
 - [ ] Commit `feat(gui): dynamic eq band controls behind advanced pref`.
 
 ### Task 8: TUI

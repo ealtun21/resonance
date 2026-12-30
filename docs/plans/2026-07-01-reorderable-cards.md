@@ -740,9 +740,11 @@ Then capture a demo screenshot and confirm the default arrangement matches the p
 
 Run:
 ```bash
-cargo build -p resonance-gui && RESONANCE_DEMO=1 UISHOT_OUT="$PWD/../shots_cards" contrib/dev/uishot.sh --wait 5 1240x760
+cargo build -p resonance-gui && contrib/dev/ui start 1240x760 \
+  && contrib/dev/ui run env RESONANCE_DEMO=1 target/debug/resonance-gui \
+  && sleep 5 && mkdir -p ../shots_cards && contrib/dev/ui shot ../shots_cards/ui_1240x760.png; contrib/dev/ui stop
 ```
-Expected: `wrote .../ui_1240x760.png`. Eyeball it — the left column shows Effects, the right column shows Applications, Outputs, Device→Profile, Profiles (same as before). Then `rm -rf ../shots_cards`.
+Expected: `../shots_cards/ui_1240x760.png` exists. Eyeball it — the left column shows Effects, the right column shows Applications, Outputs, Device→Profile, Profiles (same as before). Then `rm -rf ../shots_cards`.
 
 - [ ] **Step 7: Commit**
 
@@ -943,7 +945,9 @@ Expected: builds clean, no clippy errors/warnings. (If `clippy::similar_names` f
 
 Capture a screenshot in forced edit mode:
 ```bash
-cargo build -p resonance-gui && RESONANCE_DEMO=1 RESONANCE_EDIT_LAYOUT=1 UISHOT_OUT="$PWD/../shots_edit" contrib/dev/uishot.sh --wait 5 1240x760
+cargo build -p resonance-gui && contrib/dev/ui start 1240x760 \
+  && contrib/dev/ui run env RESONANCE_DEMO=1 RESONANCE_EDIT_LAYOUT=1 target/debug/resonance-gui \
+  && sleep 5 && mkdir -p ../shots_edit && contrib/dev/ui shot ../shots_edit/ui_1240x760.png; contrib/dev/ui stop
 ```
 Expected: the shot shows the "Arranging layout" banner with Done/Reset, and the side columns rendered as compact grip+name tiles (Effects on the left; Applications/Outputs/Device→Profile/Profiles on the right). Then `rm -rf ../shots_edit`.
 

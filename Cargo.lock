@@ -6671,9 +6671,11 @@ name = "resonance-gui"
 version = "0.11.2"
 dependencies = [
  "anyhow",
+ "async-channel",
  "gpui",
  "gpui_platform",
  "hound",
+ "log",
  "postcard",
  "resonance-autoeq",
  "resonance-dsp",

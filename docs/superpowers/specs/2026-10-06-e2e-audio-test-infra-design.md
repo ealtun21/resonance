@@ -37,7 +37,7 @@ Development is slowed by the build → deploy → test-on-physical-hardware loop
 
 - The physical DAC and the Bluetooth stack. No VM can test these. Bluetooth *formats* (16 kHz mono
   headset profile, 44.1 kHz A2DP) and mid-stream device switches are emulated instead.
-- GUI/TUI testing (sub-project 4 has `contrib/dev/uishot.sh`).
+- GUI/TUI testing (sub-project 4 has `contrib/dev/ui`).
 - DSP CPU benchmarks (criterion benches already exist).
 - Replacing `resonance verify`. It stays as the user-facing check on a real machine.
 

@@ -17,7 +17,7 @@
 - Functional style; match surrounding comment density and idiom.
 - No DSP/IPC/daemon/audio surface → no `resonance verify`.
 - Branch: `feat/gui-arrange-pane-management` (already created; spec committed there).
-- Screenshot verification uses an **isolated** `XDG_DATA_HOME` (never `UISHOT_REAL=1`) so the user's real `~/.local/share/resonance` is untouched. Storage file: `$XDG_DATA_HOME/resonance/app.ron`, a flat RON map of string values. Dev hooks: `RESONANCE_DEMO=1` (full UI, no daemon), `RESONANCE_EDIT_LAYOUT=1` (start in arrange mode), `RESONANCE_OPEN=settings` (open Settings dialog), `RESONANCE_WINDOW_SIZE=WxH`.
+- Screenshot verification uses an **isolated** `XDG_DATA_HOME` so the user's real `~/.local/share/resonance` is untouched. Storage file: `$XDG_DATA_HOME/resonance/app.ron`, a flat RON map of string values. Dev hooks: `RESONANCE_DEMO=1` (full UI, no daemon), `RESONANCE_EDIT_LAYOUT=1` (start in arrange mode), `RESONANCE_OPEN=settings` (open Settings dialog), `RESONANCE_WINDOW_SIZE=WxH`.
 
 ---
 

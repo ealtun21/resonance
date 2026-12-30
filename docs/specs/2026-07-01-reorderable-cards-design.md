@@ -116,8 +116,8 @@ Pure, egui-free functions carry the logic and are unit-tested:
 - serde round-trip of `CardLayout`.
 - `CardLayout` always contains exactly the 5 ids after any `move_card` (no loss/dup).
 
-The drag rendering itself isn't unit-testable; verify via the demo/Xvfb screenshot
-harness (`contrib/dev/uishot.sh` with `RESONANCE_DEMO=1`): default arrangement, edit-mode
+The drag rendering itself isn't unit-testable; verify via the demo/headless screenshot
+harness (`contrib/dev/ui` with `RESONANCE_DEMO=1`): default arrangement, edit-mode
 banner + grips visible, and a rearranged layout.
 
 `make check` (fmt + clippy `-D warnings` + `test --all`) must pass before every commit.

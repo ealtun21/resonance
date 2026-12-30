@@ -24,8 +24,10 @@ resonance-autoeq = { path = "../resonance-autoeq" }
 # Linux needs only the two display-server features (text is cosmic-text, drawing is wgpu).
 gpui = { version = "=0.3.0", default-features = false, features = ["wayland", "x11"] }
 gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
-# Caret movement by grapheme and word in text fields (already built for gpui).
-unicode-segmentation = "1.12"
+# Worker thread -> UI channel (gpui re-exports none), gpui's log output, text input cursor movement.
+async-channel = "2"
+log = "0.4"
+unicode-segmentation = "1"
 serde = { workspace = true }
 serde_json = { workspace = true }
 postcard = { workspace = true }
@@ -35,8 +37,8 @@ anyhow = { workspace = true }
 ureq = { workspace = true }
 
 [dev-dependencies]
-# Headless test windows with simulated mouse and keyboard, for the kit's interaction tests.
-gpui = { version = "=0.3.0", default-features = false, features = ["wayland", "x11", "test-support"] }
+# Headless test platform (TestAppContext, simulated input).
+gpui = { version = "=0.3.0", default-features = false, features = ["test-support"] }
 
 [lints]
 workspace = true

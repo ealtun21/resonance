@@ -421,9 +421,9 @@ Expected: fmt clean, clippy clean, tests pass.
 
 - [ ] **Step 7: Visual check (Settings order + persistence)**
 
-Render the Settings dialog without a daemon via the demo hook and the Xvfb screenshot harness:
+Render the Settings dialog without a daemon via the demo hook and the headless screenshot harness:
 
-Run: `RESONANCE_DEMO=1 contrib/dev/uishot.sh` (see `contrib/dev/uishot.sh` for the exact flags; it launches the GUI under Xvfb and captures a PNG). Open the Settings dialog (gear icon) in the captured run.
+Run the GUI with `RESONANCE_DEMO=1` in `contrib/dev/ui` (its header lists the commands; it runs the GUI in a private headless compositor and captures a PNG). Open the Settings dialog (gear icon) in the captured run.
 Expected: sections read top-to-bottom **Theme → Panes → Channels → Advanced features → EQ phase**; the Panes section lists 7 "visible" checkboxes (all checked) + a "Show all panes" button (disabled while none hidden).
 
 If the harness cannot open the dialog non-interactively, instead launch `RESONANCE_DEMO=1 cargo run -p resonance-gui`, open Settings, toggle a couple of Panes checkboxes off, close and relaunch, and confirm the toggles persisted (checkboxes still off). Nothing visually hides yet — that is Task 3.
@@ -760,7 +760,7 @@ Launch the demo GUI (renders the full UI without a daemon): `RESONANCE_DEMO=1 ca
 - Overflow menu (☰) → **Reset layout**: every pane returns; status toast reads "layout reset".
 - Settings → **Show all panes**: every pane returns and the button greys out.
 
-Optionally capture a before/after with `contrib/dev/uishot.sh` for the PR description.
+Optionally capture a before/after with `contrib/dev/ui` for the PR description.
 
 - [ ] **Step 11: Commit**
 
