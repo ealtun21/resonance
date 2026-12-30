@@ -5,7 +5,7 @@ use gpui::{
     Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
-use super::{OnClick, focus_handle, focus_ring, with_tooltip};
+use super::{OnClick, Spinner, focus_handle, focus_ring, with_tooltip};
 use crate::icons::{Icon, icon};
 use crate::theme::{ActiveTheme, ControlSize, TextStyleExt, Tint, Tokens};
 
@@ -88,6 +88,8 @@ pub(crate) struct Button {
     leading: Option<Icon>,
     trailing: Option<Icon>,
     full_width: bool,
+    pill: bool,
+    busy: bool,
     disabled: bool,
     tooltip: Option<SharedString>,
     on_click: Option<OnClick>,
@@ -103,6 +105,8 @@ impl Button {
             leading: None,
             trailing: None,
             full_width: false,
+            pill: false,
+            busy: false,
             disabled: false,
             tooltip: None,
             on_click: None,
@@ -150,6 +154,20 @@ impl Button {
         self
     }
 
+    /// Fully rounded, to sit in a row of pills.
+    #[must_use]
+    pub(crate) const fn pill(mut self) -> Self {
+        self.pill = true;
+        self
+    }
+
+    /// Work is running: a spinner takes the place of the icon, so the width stays.
+    #[must_use]
+    pub(crate) const fn busy(mut self) -> Self {
+        self.busy = true;
+        self
+    }
+
     #[must_use]
     pub(crate) const fn full_width(mut self) -> Self {
         self.full_width = true;
@@ -183,7 +201,11 @@ impl RenderOnce for Button {
         let focus = focus_handle(&self.id, window, cx);
         let t = cx.theme();
         let paint = self.style.paint(t);
-        let radius = self.size.radius(&t.radius);
+        let radius = if self.pill {
+            self.size.height() / 2.0
+        } else {
+            self.size.radius(&t.radius)
+        };
         let glyph = |glyph: Icon| icon(glyph).size(t.size.icon_sm);
         let control = div()
             .id(self.id)
@@ -205,7 +227,8 @@ impl RenderOnce for Button {
             .role(Role::Button)
             .aria_label(self.label.clone())
             .when(self.full_width, Styled::w_full)
-            .children(self.leading.map(glyph))
+            .children(self.busy.then(|| Spinner::new().size(t.size.icon_sm)))
+            .children(self.leading.filter(|_| !self.busy).map(glyph))
             .child(self.label)
             .children(self.trailing.map(glyph));
         let control = if self.disabled {
@@ -249,6 +272,7 @@ pub(crate) struct IconButton {
     icon: Icon,
     tooltip: SharedString,
     style: IconButtonStyle,
+    round: bool,
     small: bool,
     selected: bool,
     danger: bool,
@@ -267,6 +291,7 @@ impl IconButton {
             icon,
             tooltip: tooltip.into(),
             style: IconButtonStyle::default(),
+            round: false,
             small: false,
             selected: false,
             danger: false,
@@ -278,6 +303,13 @@ impl IconButton {
     #[must_use]
     pub(crate) const fn bordered(mut self) -> Self {
         self.style = IconButtonStyle::Bordered;
+        self
+    }
+
+    /// A circle, to sit in a row of pills.
+    #[must_use]
+    pub(crate) const fn round(mut self) -> Self {
+        self.round = true;
         self
     }
 
@@ -353,7 +385,11 @@ impl RenderOnce for IconButton {
             (false, IconButtonStyle::Bordered) => (t.accent_ramp.s700, t.accent_ramp.s200, fill),
         };
         let pressed = Tint::Halo.of(if self.danger { t.cut } else { t.neutral.s400 });
-        let radius = t.radius.field;
+        let radius = if self.round {
+            side / 2.0
+        } else {
+            t.radius.field
+        };
         let control = div()
             .id(self.id)
             .relative()
