@@ -35,6 +35,14 @@ pub(crate) enum TuneTab {
     ByEar,
 }
 
+/// The headphone "Tune for me" last tuned the EQ for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Tuned {
+    pub(crate) model: String,
+    /// Print of the bands that tune left, to tell whether it is still in place.
+    pub(crate) print: i64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub(crate) struct WindowSize {
     pub(crate) width: f32,
@@ -57,6 +65,7 @@ pub(crate) struct Prefs {
     pub(crate) tour_seen: bool,
     // a table must come last in TOML
     pub(crate) window_size: Option<WindowSize>,
+    pub(crate) tuned: Option<Tuned>,
 }
 
 impl Default for Prefs {
@@ -75,6 +84,7 @@ impl Default for Prefs {
             tune_tab: TuneTab::default(),
             tour_seen: false,
             window_size: None,
+            tuned: None,
         }
     }
 }
@@ -192,6 +202,7 @@ fn from_table(mut table: toml::Table) -> Prefs {
                 .iter()
                 .all(|v| v.is_finite() && *v > 0.0)
         }),
+        tuned: take(t, "tuned", d.tuned),
     }
 }
 
@@ -324,6 +335,10 @@ mod tests {
             window_size: Some(WindowSize {
                 width: 1240.0,
                 height: 760.5,
+            }),
+            tuned: Some(Tuned {
+                model: "Sennheiser HD 650".into(),
+                print: -7,
             }),
         };
         save(&dirs.prefs(), &prefs).unwrap();
