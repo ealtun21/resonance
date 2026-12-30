@@ -243,6 +243,30 @@ fn a_profile_keeps_its_measurement() {
 }
 
 #[test]
+fn undo_across_a_load_brings_back_a_measurement_that_was_never_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = connected();
+    session.load_measurement(&curve_file(&dir));
+    session.daemon_loads("Bass Heavy");
+    assert_eq!(session.reference().measurement_name(), None);
+    session.model.undo();
+    session.settle();
+    assert_eq!(session.model.current_profile(), Some("Reference"));
+    assert_eq!(session.reference().measurement_name(), Some("Acme One"));
+    session.model.redo();
+    session.settle();
+    assert_eq!(session.model.current_profile(), Some("Bass Heavy"));
+    assert_eq!(session.reference().measurement_name(), None);
+
+    // Within one profile a measurement is not an undo step.
+    session.model.set_preamp(-3.0);
+    session.load_measurement(&curve_file(&dir));
+    session.model.undo();
+    session.settle();
+    assert_eq!(session.reference().measurement_name(), Some("Acme One"));
+}
+
+#[test]
 fn a_save_is_handled_before_the_switch_that_follows_it() {
     let dir = tempfile::tempdir().unwrap();
     let mut session = connected();
@@ -252,6 +276,7 @@ fn a_save_is_handled_before_the_switch_that_follows_it() {
     session.model.profile_events = vec![
         ProfileEvent::Activated {
             name: "Rock".to_owned(),
+            load: 1,
         },
         ProfileEvent::Saved {
             name: "Mine".to_owned(),

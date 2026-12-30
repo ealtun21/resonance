@@ -17,7 +17,9 @@ use super::undo::Snapshot;
 use super::{Connection, Hold, Model};
 use async_channel::Sender as EventSender;
 use resonance_ipc::{Command, DaemonState};
+use resonance_reference::reference::MeasurementBundle;
 use serde::de::DeserializeOwned;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -110,6 +112,9 @@ pub(crate) struct Session {
     /// The chain from before a test the connection was lost in. The daemon may still play
     /// the variant, or bring it back when it restarts.
     put_back: Option<Snapshot>,
+    /// The load whose measurement is on screen, and those of the loads undo can go back to.
+    measured_load: u64,
+    left_measurements: HashMap<u64, Option<MeasurementBundle>>,
     /// Whether the reference layer knows which profile was loaded before the GUI started.
     profile_baseline: bool,
     last_save: Instant,
@@ -165,6 +170,8 @@ impl Session {
             pending: Changes::NONE,
             test: None,
             put_back: None,
+            measured_load: 0,
+            left_measurements: HashMap::new(),
             profile_baseline: false,
             last_save,
             save_failed: false,
@@ -449,15 +456,32 @@ impl Session {
                 ProfileEvent::Deleted { name } => {
                     self.reference.on_profile_deleted(&daemon_name(&name));
                 }
-                ProfileEvent::Activated { name } => {
+                ProfileEvent::Activated { name, load } => {
+                    self.leave_measurement(load);
                     // The test's variants are gone, and so is the reason to go back.
                     self.end_test();
                     self.put_back = None;
                     self.reference.on_profile_loaded(&daemon_name(&name));
                 }
+                ProfileEvent::Returned { profile, load } => {
+                    self.leave_measurement(load);
+                    let measurement = self.left_measurements.remove(&load).flatten();
+                    let profile = profile.as_deref().map(daemon_name);
+                    self.reference.on_profile_returned(profile, measurement);
+                }
             }
         }
         self.pending |= Changes::REFERENCE;
+    }
+
+    /// Keep the measurement on screen for the way back, as the sound of `load` takes over.
+    fn leave_measurement(&mut self, load: u64) {
+        let left = std::mem::replace(&mut self.measured_load, load);
+        self.left_measurements
+            .insert(left, self.reference.measurement());
+        let steps: HashSet<u64> = self.model.history.origins().map(|o| o.load).collect();
+        self.left_measurements
+            .retain(|left, _| *left == load || steps.contains(left));
     }
 
     fn on_picked_file(&mut self) {

@@ -590,6 +590,7 @@ mod tests {
             phase: crate::model::profiles::Phase::Minimum,
             convolution: None,
             slot: AbSlot::A,
+            origin: crate::model::undo::Origin::default(),
         }
     }
 

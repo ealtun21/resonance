@@ -37,7 +37,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
-use undo::{History, Snapshot};
+use undo::{History, Origin, Snapshot};
 use worker::{DaemonEvent, Flushed, Op, Request};
 
 const STATUS_TTL: Duration = Duration::from_secs(4);
@@ -184,6 +184,9 @@ pub(crate) struct Model {
     seen_preset: SeenPreset,
     /// Profile or preset file the chain came from, also after a save or rename.
     current: Option<String>,
+    /// The load the chain came from, and how many there were.
+    load: u64,
+    loads: u64,
     profile_events: Vec<ProfileEvent>,
     slots: Slots,
     hold: Hold,
@@ -270,6 +273,8 @@ impl Model {
             presets: Vec::new(),
             seen_preset: SeenPreset::NotYet,
             current: None,
+            load: 0,
+            loads: 0,
             profile_events: Vec::new(),
             slots: Slots::UNKNOWN,
             hold: Hold::Free,
@@ -440,7 +445,7 @@ impl Model {
         self.frame_print = print;
 
         self.overlay.settle(&raw);
-        self.follow_preset(raw.current_preset.clone());
+        self.follow_daemon(&raw);
         if let Connection::Connected(live) = &mut self.connection {
             live.raw = raw;
         } else {
@@ -757,11 +762,21 @@ impl Model {
                 None => state.convolution.as_ref().map(IrRef::from),
             },
             slot: self.edited_slot(),
+            origin: self.origin(),
         })
+    }
+
+    fn origin(&self) -> Origin {
+        Origin {
+            load: self.load,
+            profile: self.current.clone(),
+            dirty: self.dirty,
+        }
     }
 
     fn apply_snapshot(&mut self, target: Snapshot) {
         self.touch();
+        self.return_to(&target.origin);
         self.edit_in(target.slot);
         self.play(target);
     }
@@ -785,6 +800,7 @@ impl Model {
             phase,
             convolution: _,
             slot: _,
+            origin: _,
         } = target;
         self.send_with(
             Command::ApplyState {

@@ -664,15 +664,18 @@ fn a_load_is_announced_once_whoever_made_it() {
     let mut rig = Rig::new();
     // The profile loaded before the GUI started is not news.
     assert!(rig.model.take_profile_events().is_empty());
-    let activated = |name: &str| [ProfileEvent::Activated { name: name.into() }];
+    let activated = |name: &str, load| {
+        let name = name.into();
+        [ProfileEvent::Activated { name, load }]
+    };
     assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
     rig.finish(Ok(OpOutput::Done));
     rig.daemon.current_preset = Some("Late Night".into());
     rig.poll();
-    assert_eq!(rig.model.take_profile_events(), activated("Late Night"));
+    assert_eq!(rig.model.take_profile_events(), activated("Late Night", 1));
     rig.daemon.current_preset = Some("Bass Heavy".into());
     assert!(rig.poll().contains(Changes::PROFILE_EVENTS));
-    assert_eq!(rig.model.take_profile_events(), activated("Bass Heavy"));
+    assert_eq!(rig.model.take_profile_events(), activated("Bass Heavy", 2));
 }
 
 #[test]
@@ -686,6 +689,135 @@ fn undo_after_a_load_brings_the_edits_back() {
     rig.model.undo();
     rig.serve();
     assert!(near(rig.preamp(), -3.0));
+}
+
+/// The profile the chain belongs to, and whether it has unsaved edits.
+fn belongs(rig: &Rig) -> (Option<&str>, bool) {
+    (rig.model.current_profile(), rig.model.is_dirty())
+}
+
+#[test]
+fn undo_and_redo_across_a_load_bring_back_the_profile_and_its_unsaved_mark() {
+    let mut rig = Rig::new();
+    rig.model.set_preamp(-3.0);
+    rig.serve();
+    for name in ["Late Night", "Bass Heavy"] {
+        assert_eq!(rig.model.load_profile(name), Action::Started);
+        rig.serve();
+    }
+    rig.model.undo();
+    rig.serve();
+    assert_eq!(belongs(&rig), (Some("Late Night"), false));
+    rig.model.undo();
+    rig.serve();
+    // The daemon still names the profile it loaded last.
+    rig.poll();
+    assert!(near(rig.preamp(), -3.0));
+    assert_eq!(belongs(&rig), (Some("Reference"), true));
+    let QuitDecision::Ask { suggested_name } = rig.model.request_quit() else {
+        panic!("must ask");
+    };
+    assert_eq!(suggested_name, "Reference");
+    rig.model.redo();
+    rig.serve();
+    assert!(near(rig.preamp(), -9.0));
+    assert_eq!(belongs(&rig), (Some("Late Night"), false));
+}
+
+#[test]
+fn undo_across_an_import_or_a_device_switch_brings_back_the_profile() {
+    let mut rig = Rig::new();
+    assert_eq!(
+        rig.model.import_preset("/x/Rock.fac".into()),
+        Action::Started
+    );
+    rig.finish(Ok(OpOutput::Imported("Rock".into())));
+    rig.model.undo();
+    assert_eq!(belongs(&rig), (Some("Reference"), false));
+
+    rig.model.set_preamp(-3.0);
+    rig.requests();
+    rig.daemon.preamp_db = -7.0;
+    rig.daemon.current_preset = Some("Bass Heavy".into());
+    rig.poll();
+    assert_eq!(belongs(&rig), (Some("Bass Heavy"), false));
+    rig.model.undo();
+    assert_eq!(belongs(&rig), (Some("Reference"), true));
+}
+
+#[test]
+fn undo_after_a_load_knows_what_happened_to_the_profile_meanwhile() {
+    let away = |then: fn(&mut Model) -> Action| {
+        let mut rig = Rig::new();
+        assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+        rig.serve();
+        let action = match then(&mut rig.model) {
+            Action::Confirm(confirm) => rig.model.confirm(confirm),
+            action => action,
+        };
+        assert_eq!(action, Action::Started);
+        rig.finish(Ok(OpOutput::Done));
+        rig.model.profiles.push("Ref".into());
+        rig.model.undo();
+        rig
+    };
+    let renamed = away(|model| model.rename_profile("Reference", "Ref"));
+    assert_eq!(belongs(&renamed), (Some("Ref"), false));
+    let deleted = away(|model| model.delete_profile("Reference"));
+    assert_eq!(belongs(&deleted), (None, false));
+    // Its file holds another sound now.
+    let replaced = away(|model| model.save_profile("Reference"));
+    assert_eq!(belongs(&replaced), (Some("Reference"), true));
+}
+
+#[test]
+fn undo_after_saving_under_another_name_stays_with_that_profile() {
+    let mut rig = Rig::new();
+    rig.model.set_preamp(-3.0);
+    assert_eq!(rig.model.save_profile("Late Night 2"), Action::Started);
+    rig.finish(Ok(OpOutput::Done));
+    rig.model.profiles.push("Late Night 2".into());
+    rig.model.undo();
+    assert_eq!(belongs(&rig), (Some("Late Night 2"), true));
+}
+
+#[test]
+fn a_device_switch_is_a_load_even_if_the_daemon_names_that_profile_already() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+    rig.serve();
+    rig.model.undo();
+    rig.serve();
+    assert_eq!(rig.model.current_profile(), Some("Reference"));
+    rig.daemon.active_output = Some("bluez.hd660s".into());
+    rig.daemon.mapped_profile = Some("Late Night".into());
+    rig.poll();
+    assert_eq!(rig.model.current_profile(), Some("Late Night"));
+    assert!(!rig.model.is_dirty());
+}
+
+#[test]
+fn a_restarted_daemon_says_what_it_loaded() {
+    for event in [DaemonEvent::Reconnecting, DaemonEvent::Disconnected] {
+        let mut rig = Rig::new();
+        assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+        rig.serve();
+        rig.model.undo();
+        rig.serve();
+        rig.daemon(event);
+        rig.daemon.preamp_db = -9.0;
+        rig.poll();
+        assert_eq!(rig.model.current_profile(), Some("Late Night"));
+    }
+    // After a stall it still plays the sound that was brought back.
+    let mut rig = Rig::new();
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+    rig.serve();
+    rig.model.undo();
+    rig.serve();
+    rig.daemon(DaemonEvent::Reconnecting);
+    rig.poll();
+    assert_eq!(rig.model.current_profile(), Some("Reference"));
 }
 
 #[test]
