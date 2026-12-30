@@ -21,7 +21,7 @@ use crate::kit::{
 use crate::model::browser::{Browser, Choice, FileDialog, Item, ItemKind, Purpose, home_dir};
 use crate::model::event::Changes;
 use crate::model::labels::plural_s;
-use crate::model::library::Action;
+use crate::model::library::{Accept, Action};
 use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint};
 
 /// Rows Page Up and Page Down move by.
@@ -243,8 +243,10 @@ impl FileBrowser {
         self.follow_up(action, window, cx);
     }
 
-    fn accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let action = self.app.update(cx, |session| session.model.accept_dialog());
+    fn accept(&mut self, accept: Accept, window: &mut Window, cx: &mut Context<Self>) {
+        let action = self
+            .app
+            .update(cx, |session| session.model.accept_dialog(accept));
         self.follow_up(action, window, cx);
     }
 
@@ -293,7 +295,7 @@ impl FileBrowser {
             "end" => self.move_cursor(isize::MAX, cx),
             // A held key must not run through folder after folder.
             "enter" if event.is_held => {}
-            "enter" if on_name => self.accept(window, cx),
+            "enter" if on_name => self.accept(Accept::Key, window, cx),
             "enter" if on_list || on_search => self.enter_row(window, cx),
             "backspace" if on_list && !event.is_held => {
                 self.change(cx, |dialog| dialog.browser.go_to_parent());
@@ -320,7 +322,7 @@ impl FileBrowser {
         match kind {
             Some(ItemKind::File) if self.purpose.is_save() => {
                 self.change(cx, |dialog| dialog.select(cursor));
-                self.accept(window, cx);
+                self.accept(Accept::Key, window, cx);
             }
             Some(ItemKind::File | ItemKind::Folder | ItemKind::Parent) => {
                 self.activate(cursor, window, cx);
@@ -656,6 +658,9 @@ impl FileBrowser {
                 t.cut,
             ),
             Choice::Save(path) => (format!("→ {}", shown_path(path)), t.text_muted),
+            Choice::Nothing if self.browser(cx).is_some_and(Browser::is_loading) => {
+                ("Reading the folder…".to_owned(), t.text_muted)
+            }
             Choice::Nothing | Choice::Load(_) => ("Type a name".to_owned(), t.text_muted),
         };
         div()
@@ -741,7 +746,9 @@ impl FileBrowser {
                         .style(style)
                         .size(ControlSize::H30)
                         .when(*choice == Choice::Nothing, Button::disabled)
-                        .on_click(cx.listener(|this, _, window, cx| this.accept(window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.accept(Accept::Button, window, cx);
+                        })),
                 ),
             )
     }
@@ -945,5 +952,16 @@ mod tests {
             fs::read_to_string(dir.path().join("treble.toml")).unwrap(),
             "preamp_db = -1.0\n"
         );
+    }
+
+    #[gpui::test]
+    fn the_overwrite_button_does_not_ask_again(cx: &mut TestAppContext) {
+        let dir = folder();
+        let purpose = Purpose::Export(ExportSource::Live);
+        let (_app, cx) = show_on(cx, &purpose, dir.path());
+        cx.simulate_keystrokes("t r e b l e");
+        cx.run_until_parked();
+        testing::click(cx, "file-accept");
+        assert!(!testing::shown(cx, "dialog-file-browser"));
     }
 }

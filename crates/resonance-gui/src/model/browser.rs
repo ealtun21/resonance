@@ -13,6 +13,7 @@ use resonance_preset::{apo::parse_apo, fac::parse_fac, graphic::graphic_eq_summa
 use std::collections::HashSet;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 
 const PRESET_EXTS: &[&str] = &["fac", "txt", "toml"];
@@ -24,6 +25,8 @@ const PREVIEW_CURVE_POINTS: usize = 160;
 /// The rate a preview's curve is drawn for; the file does not name one.
 const PREVIEW_RATE: f64 = 48_000.0;
 const MAX_PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
+/// Shared by all dialogs, so an answer for a closed one never fits the next.
+static NEXT_TICKET: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ExportSource {
@@ -181,7 +184,6 @@ pub(crate) struct Browser {
     preview: Preview,
     search: String,
     error: Option<String>,
-    next_ticket: u64,
     /// Set while a folder is being read.
     list_ticket: Option<u64>,
     preview_ticket: Option<u64>,
@@ -205,7 +207,6 @@ impl Browser {
             preview: Preview::default(),
             search: String::new(),
             error: None,
-            next_ticket: 0,
             list_ticket: None,
             preview_ticket: None,
         };
@@ -296,7 +297,7 @@ impl Browser {
 
     /// Enter in the path field.
     pub(crate) fn go_to_typed(&mut self, text: &str) {
-        let ticket = self.ticket();
+        let ticket = next_ticket();
         self.list_ticket = Some(ticket);
         self.submit(FsJob::Typed {
             ticket,
@@ -359,7 +360,7 @@ impl Browser {
     }
 
     fn list(&mut self, dir: PathBuf, missing: Missing) {
-        let ticket = self.ticket();
+        let ticket = next_ticket();
         self.list_ticket = Some(ticket);
         self.submit(FsJob::List {
             ticket,
@@ -367,11 +368,6 @@ impl Browser {
             missing,
             filter: self.filter,
         });
-    }
-
-    const fn ticket(&mut self) -> u64 {
-        self.next_ticket += 1;
-        self.next_ticket
     }
 
     fn submit(&mut self, job: FsJob) {
@@ -411,7 +407,7 @@ impl Browser {
                 ItemKind::Folder => vec![format!("▸ {}/", item.name)],
                 ItemKind::File => {
                     let path = item.path.clone();
-                    let ticket = self.ticket();
+                    let ticket = next_ticket();
                     self.preview_ticket = Some(ticket);
                     self.submit(FsJob::Preview { ticket, path });
                     Vec::new()
@@ -420,6 +416,10 @@ impl Browser {
             None => vec!["(nothing selected)".to_owned()],
         };
     }
+}
+
+fn next_ticket() -> u64 {
+    NEXT_TICKET.fetch_add(1, Ordering::Relaxed)
 }
 
 /// An open file dialog: what it is for, where it is, and the name being typed.
@@ -481,6 +481,10 @@ impl FileDialog {
                 Some(item) if item.kind == ItemKind::File => Choice::Load(item.path.clone()),
                 _ => Choice::Nothing,
             };
+        }
+        // Until the folder is read, nobody knows which names are taken.
+        if self.browser.is_loading() {
+            return Choice::Nothing;
         }
         let suffix = self.purpose.save_suffix();
         let typed = self.filename.trim();
@@ -901,6 +905,30 @@ mod tests {
         rig.dialog.apply(latest);
         rig.dialog.apply(slow);
         assert_eq!(rig.dialog.browser.cwd(), zeta);
+    }
+
+    #[test]
+    fn an_answer_for_a_closed_dialog_is_not_for_the_next() {
+        let mut closed = Rig::new(Purpose::LoadPreset);
+        let mut rig = Rig::new(Purpose::LoadPreset);
+        let typed = closed.path("b.fac").display().to_string();
+        closed.dialog.browser.go_to_typed(&typed);
+        rig.dialog.browser.navigate(rig.path("alpha"));
+        let late = run_job(closed.jobs.recv().unwrap());
+        assert_eq!(rig.dialog.apply(late), None);
+        rig.settle();
+        assert_eq!(rig.dialog.browser.cwd(), rig.path("alpha"));
+    }
+
+    #[test]
+    fn nothing_is_exported_into_a_folder_that_is_still_being_read() {
+        let mut rig = Rig::new(Purpose::Export(ExportSource::Live));
+        fs::write(rig.path("alpha").join("name.toml"), "").unwrap();
+        rig.dialog.browser.navigate(rig.path("alpha"));
+        assert_eq!(rig.dialog.choice(), Choice::Nothing);
+        rig.settle();
+        let taken = rig.path("alpha").join("name.toml");
+        assert_eq!(rig.dialog.choice(), Choice::Overwrite(taken));
     }
 
     #[test]

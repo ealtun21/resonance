@@ -20,6 +20,15 @@ pub(crate) enum Action {
     Refused,
 }
 
+/// How the main button of a file dialog was used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Accept {
+    /// Clicked. Over an existing file it reads "Overwrite", so that was the question.
+    Button,
+    /// Enter elsewhere in the dialog.
+    Key,
+}
+
 /// A slot heard only while a key is held: letting go leads back to `back`, with the
 /// unsaved mark as it was.
 #[derive(Debug)]
@@ -364,14 +373,17 @@ impl Model {
         self.changes |= Changes::FILES;
     }
 
-    /// The dialog's main button.
-    pub(crate) fn accept_dialog(&mut self) -> Action {
+    /// Do what the dialog's main button says.
+    pub(crate) fn accept_dialog(&mut self, accept: Accept) -> Action {
         let Some(dialog) = &self.dialog else {
             return Action::Refused;
         };
         match (dialog.choice(), dialog.purpose().clone()) {
             (Choice::Load(path), purpose) => self.load_picked(purpose, path),
             (Choice::Save(path), Purpose::Export(source)) => self.export_to(source, path),
+            (Choice::Overwrite(path), Purpose::Export(source)) if accept == Accept::Button => {
+                self.export_to(source, path)
+            }
             // The dialog stays open, so "no" lets the user pick another name.
             (Choice::Overwrite(path), Purpose::Export(source)) => {
                 Action::Confirm(Confirm::OverwriteFile { source, path })
@@ -526,8 +538,13 @@ impl Model {
                 self.say(format!("Deleted '{name}'"));
                 self.emit(ProfileEvent::Deleted { name });
             }
-            Op::ExportLive { path } | Op::ExportSaved { path, .. } | Op::ExportApo { path } => {
-                self.say(format!("Exported {}", file_name(&path)));
+            Op::ExportSaved { name, path } => self.say(format!("Exported '{name}' to {path}")),
+            Op::ExportLive { path } | Op::ExportApo { path } => {
+                let text = match self.current_profile() {
+                    Some(name) => format!("Exported '{name}' to {path}"),
+                    None => format!("Exported to {path}"),
+                };
+                self.say(text);
             }
             Op::StoreSlot(slot) => {
                 match slot {

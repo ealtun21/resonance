@@ -1,7 +1,7 @@
 use super::actions::{Axis, Switch};
 use super::browser::ExportSource;
 use super::labels::AdvancedFeature;
-use super::library::QuitDecision;
+use super::library::{Accept, QuitDecision};
 use super::prefs::{Loaded, UiMode};
 use super::profiles::{Change, Phase, ProfileSummary};
 use super::service::ServiceManager;
@@ -735,7 +735,7 @@ fn exports_ask_before_replacing_a_file() {
         browser::Missing::UseParent,
     ));
     settle(&mut rig);
-    let Action::Confirm(confirm) = rig.model.accept_dialog() else {
+    let Action::Confirm(confirm) = rig.model.accept_dialog(Accept::Key) else {
         panic!("must ask");
     };
     assert_eq!(confirm.title(), "Overwrite file");
@@ -747,6 +747,19 @@ fn exports_ask_before_replacing_a_file() {
         rig.requests().as_slice(),
         [Request::Run { op: Op::ExportLive { path: p }, .. }] if *p == path
     ));
+
+    // The button says "Overwrite": clicking it is the answer.
+    rig.model.dialog = Some(FileDialog::open_at(
+        rig.model.file_jobs.clone(),
+        Purpose::Export(ExportSource::Saved("Late Night".into())),
+        "Reference".into(),
+        dir.path().to_owned(),
+        browser::Missing::UseParent,
+    ));
+    settle(&mut rig);
+    assert_eq!(rig.model.accept_dialog(Accept::Button), Action::Started);
+    rig.finish(Ok(OpOutput::Done));
+    assert_eq!(rig.text(), format!("Exported 'Late Night' to {path}"));
 }
 
 #[test]
@@ -762,7 +775,7 @@ fn a_picked_measurement_is_handed_over_not_sent() {
         browser::Missing::UseParent,
     ));
     settle(&mut rig);
-    assert_eq!(rig.model.accept_dialog(), Action::Refused);
+    assert_eq!(rig.model.accept_dialog(Accept::Key), Action::Refused);
     assert_eq!(rig.model.activate_dialog_row(1), Action::Started);
     let picked = (Purpose::LoadMeasurement, dir.path().join("m.csv"));
     assert_eq!(rig.model.take_picked_file(), Some(picked));
