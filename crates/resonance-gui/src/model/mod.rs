@@ -802,20 +802,28 @@ impl Model {
     pub(crate) fn undo(&mut self) {
         if self.check_editable()
             && let Some(current) = self.shown()
-            && let Some(Step { label, target }) = self.history.undo(current)
         {
-            self.apply_snapshot(target);
-            self.say(format!("Undone: {label}"));
+            match self.history.undo(current) {
+                Some(Step { label, target }) => {
+                    self.apply_snapshot(target);
+                    self.say(format!("Undone: {label}"));
+                }
+                None => self.say("Nothing to undo"),
+            }
         }
     }
 
     pub(crate) fn redo(&mut self) {
         if self.check_editable()
             && let Some(current) = self.shown()
-            && let Some(Step { label, target }) = self.history.redo(current)
         {
-            self.apply_snapshot(target);
-            self.say(format!("Redone: {label}"));
+            match self.history.redo(current) {
+                Some(Step { label, target }) => {
+                    self.apply_snapshot(target);
+                    self.say(format!("Redone: {label}"));
+                }
+                None => self.say("Nothing to redo"),
+            }
         }
     }
 

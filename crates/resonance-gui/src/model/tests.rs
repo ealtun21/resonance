@@ -476,16 +476,50 @@ fn a_gesture_that_ends_where_it_began_leaves_no_step() {
 #[test]
 fn undo_and_redo_say_what_they_changed() {
     type Act = fn(&mut Model);
-    let acts: [(Act, &str); 14] = [
+    let acts: [(Act, &str); 20] = [
         (|m| m.set_preamp(-2.0), "preamp"),
         (|m| m.set_power(Switch::Off), "power"),
         (|m| m.set_dither(Some(16)), "dither"),
         (|m| m.set_phase(Phase::Linear), "phase mode"),
-        (|m| m.set_band_gain(2, -7.0), "band 3"),
+        (|m| m.set_band_gain(2, -7.0), "band 3 gain"),
+        (|m| m.set_band_freq(2, 700.0), "band 3 frequency"),
+        (|m| m.set_band_q(2, 3.3), "band 3 Q"),
+        (|m| m.drag_band(2, 700.0, -7.0), "band 3"),
+        (
+            |m| {
+                let gain = m.state().unwrap().bands[2].gain_db;
+                // Up and back down on the way: only where the drag ends counts.
+                m.begin_gesture();
+                m.drag_band(2, 600.0, gain + 1.0);
+                m.drag_band(2, 700.0, gain);
+                m.end_gesture();
+            },
+            "band 3 frequency",
+        ),
+        (
+            |m| {
+                let freq = m.state().unwrap().bands[2].freq;
+                m.drag_band(2, freq, -7.0);
+            },
+            "band 3 gain",
+        ),
         (|m| m.set_band_type(2, BandType::Notch), "band 3 type"),
         (
             |m| m.set_band_dynamics(1, Some(BandDynamics::DEFAULT)),
             "band 2 dynamics",
+        ),
+        (
+            |m| {
+                let set = |ms| {
+                    Some(BandDynamics {
+                        attack_ms: ms,
+                        ..BandDynamics::DEFAULT
+                    })
+                };
+                m.set_band_dynamics(1, set(5.0));
+                m.set_band_dynamics(1, set(50.0));
+            },
+            "band 2 attack",
         ),
         (|m| m.remove_band(0), "removed band 1"),
         (
@@ -530,6 +564,13 @@ fn undo_and_redo_say_what_they_changed() {
         rig.model.redo();
         assert_eq!(rig.text(), format!("Redone: {label}"));
     }
+
+    let mut rig = Rig::new();
+    rig.model.undo();
+    assert_eq!(rig.text(), "Nothing to undo");
+    rig.model.redo();
+    assert_eq!(rig.text(), "Nothing to redo");
+    assert!(rig.requests().is_empty() && !rig.model.is_dirty());
 
     // Made by another client, and from a file.
     let mut rig = Rig::new();
