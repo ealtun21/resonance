@@ -36,6 +36,11 @@ impl Step {
     }
 }
 
+/// Whether a key press belongs to a shortcut and not to the focused control.
+pub(crate) const fn is_combination(modifiers: Modifiers) -> bool {
+    modifiers.control || modifiers.alt || modifiers.platform
+}
+
 /// Where a slider's fill starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Fill {
@@ -471,6 +476,9 @@ fn slider_root(
         .on_key_down({
             let gesture = gesture.clone();
             move |event: &KeyDownEvent, window, cx| {
+                if is_combination(event.keystroke.modifiers) {
+                    return;
+                }
                 let step = Step::for_modifiers(event.keystroke.modifiers);
                 if let Some(next) = range.key_target(&event.keystroke.key, value, step) {
                     cx.stop_propagation();

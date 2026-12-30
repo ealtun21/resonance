@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use super::scroll::wheel_is_free;
-use super::slider::{Gesture, Step, ValueRange, Wheel, differs};
+use super::slider::{Gesture, Step, ValueRange, Wheel, differs, is_combination};
 use super::{TextInput, TextInputState, focus_handle, focus_ring};
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt};
 
@@ -464,6 +464,9 @@ impl RenderOnce for NumberField {
                     if key == "enter" && !event.keystroke.modifiers.modified() {
                         cx.stop_propagation();
                         start_editing(&state, number.clone(), window, cx);
+                        return;
+                    }
+                    if is_combination(event.keystroke.modifiers) {
                         return;
                     }
                     let step = Step::for_modifiers(event.keystroke.modifiers);

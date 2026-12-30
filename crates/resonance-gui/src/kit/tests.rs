@@ -1717,3 +1717,20 @@ fn the_wheel_still_works_after_a_key_press(cx: &mut TestAppContext) {
         assert!(close(value, 52.0), "{control}: {value}");
     }
 }
+
+#[gpui::test]
+fn key_combinations_are_not_for_the_control(cx: &mut TestAppContext) {
+    let (host, cx) = pair(cx, 50.0, PERCENT, Fill::FromMin);
+    for control in ["slider", "number"] {
+        let at = center(cx, control);
+        cx.simulate_click(at, Modifiers::none());
+        set_value(cx, &host, 50.0);
+        cx.simulate_keystrokes("ctrl-home alt-left cmd-up ctrl-shift-end");
+        host.read_with(cx, |host, _| {
+            assert_eq!(host.state.gesture.changes, Vec::<f64>::new(), "{control}");
+        });
+        cx.simulate_keystrokes("home");
+        let value = host.read_with(cx, |host, _| host.state.gesture.value);
+        assert!(close(value, 0.0), "{control}: {value}");
+    }
+}
