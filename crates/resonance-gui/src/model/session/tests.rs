@@ -1,0 +1,419 @@
+use super::*;
+use crate::model::prefs::Loaded;
+use crate::model::reference::RefOption;
+use crate::model::worker::{DaemonEvent, Op, OpOutput, Request};
+use crate::model::{Source, StatusKind, demo};
+use resonance_ipc::DaemonState;
+use resonance_reference::reference::TargetSel;
+use std::path::PathBuf;
+use std::sync::mpsc;
+
+/// A measurement file with a tilt worth correcting.
+fn curve_file(dir: &tempfile::TempDir) -> PathBuf {
+    let path = dir.path().join("Acme One.txt");
+    let lines: Vec<String> = (0..40)
+        .map(|i| {
+            let hz = 20.0 * 1000f64.powf(f64::from(i) / 39.0);
+            format!("{hz:.1} {:.2}", 80.0 + 6.0 * (hz / 1000.0).log10())
+        })
+        .collect();
+    std::fs::write(&path, lines.join("\n")).unwrap();
+    path
+}
+
+fn connected() -> Session {
+    let mut session = Session::offline();
+    session.connect(demo::state());
+    session.apply_event(AppEvent::Daemon(DaemonEvent::Profiles {
+        names: demo::profiles(),
+        saved: Some(demo::saved()),
+    }));
+    session.settle();
+    session.requests();
+    session
+}
+
+impl Session {
+    fn requests(&self) -> Vec<Request> {
+        let workers = self.workers.as_ref().expect("a session without workers");
+        workers.requests.try_iter().collect()
+    }
+
+    fn commands(&self) -> Vec<Command> {
+        self.requests()
+            .into_iter()
+            .filter_map(|request| match request {
+                Request::Send(command) => Some(command),
+                Request::Run { .. } | Request::RefreshMeta | Request::RefreshPresets => None,
+            })
+            .collect()
+    }
+
+    /// The one whole-chain command that was sent.
+    fn sent_chain(&self) -> Snapshot {
+        let mut commands = self.commands();
+        assert_eq!(commands.len(), 1, "one command expected: {commands:?}");
+        chain_of(commands.remove(0), None).expect("a whole-chain command")
+    }
+
+    /// Answer the one queued operation with success.
+    fn finish(&mut self) -> Changes {
+        let mut runs = self.requests().into_iter().filter_map(|r| match r {
+            Request::Run { op, revision } => Some((op, revision)),
+            _ => None,
+        });
+        let (op, revision) = runs.next().expect("no operation was queued");
+        self.feed(AppEvent::Daemon(DaemonEvent::OpDone {
+            op,
+            revision,
+            result: Ok(OpOutput::Done),
+        }))
+    }
+
+    fn daemon_loads(&mut self, profile: &str) {
+        let state = DaemonState {
+            current_preset: Some(profile.to_owned()),
+            ..demo::state()
+        };
+        self.connect(state);
+    }
+
+    fn feed(&mut self, event: AppEvent) -> Changes {
+        self.apply_event(event);
+        self.settle()
+    }
+
+    fn status_text(&self) -> Option<&str> {
+        self.model.status().map(|status| status.text.as_str())
+    }
+}
+
+#[test]
+fn hooks_use_the_names_of_the_settings_file() {
+    let text = |value: &str| Some(value.to_owned());
+    let forced = Forced::from_vars(text("Simple"), text("mixer"), text("light"));
+    assert_eq!(forced.mode, Some(UiMode::Simple));
+    assert_eq!(forced.page, Some(Page::Mixer));
+    assert_eq!(forced.theme.as_deref(), Some("light"));
+    let unknown = Forced::from_vars(text("expert"), text("eq"), None);
+    assert!(unknown.is_empty());
+}
+
+#[test]
+fn a_forced_look_is_never_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gui.toml");
+    let start = |forced: &Forced| {
+        let (model, workers) = Model::new(Source::Daemon, Loaded::default(), Some(path.clone()));
+        let mut session = Session::assemble(model, ReferenceModel::in_memory(|_| {}));
+        session.workers = Some(workers);
+        session.force(forced);
+        session
+    };
+
+    let mut session = start(&Forced {
+        mode: Some(UiMode::Advanced),
+        page: Some(Page::Presets),
+        theme: Some("gruvbox".to_owned()),
+    });
+    assert_eq!(session.mode(), UiMode::Advanced);
+    assert_eq!(session.page(), Page::Presets);
+    assert_eq!(session.model.prefs().theme, "gruvbox");
+    session.go_to(Page::Mixer);
+    assert!(session.settle().contains(Changes::PREFS));
+    session.shutdown();
+    assert!(!path.exists());
+
+    let mut session = start(&Forced::default());
+    session.set_mode(UiMode::Advanced);
+    session.shutdown();
+    assert!(std::fs::read_to_string(&path).unwrap().contains("advanced"));
+}
+
+#[test]
+fn the_old_reference_state_is_imported_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("reference.json");
+    let legacy = r#"{"enabled":true,"show_measurement":true,"normalized":false,"channel":0,
+        "iem":false,"smoothing_oct":0.0416,"meas_name":"Acme One",
+        "meas_left":{"points":[[20.0,80.0],[20000.0,70.0]]},"meas_right":null,
+        "target_kind":0,"target_name":"","adj":[0.0,0.0,0.0,0.0]}"#;
+    let start = |legacy: &str| {
+        let loaded = Loaded {
+            legacy_reference: Some(legacy.to_owned()),
+            ..Loaded::default()
+        };
+        let (model, workers) = Model::new(Source::Daemon, loaded, None);
+        let (reference, problem) = ReferenceModel::open(path.clone(), |_| {});
+        assert!(problem.is_none());
+        let mut session = Session::assemble(model, reference);
+        session.workers = Some(workers);
+        session.import_legacy();
+        session
+    };
+
+    let mut session = start(legacy);
+    assert_eq!(session.reference().measurement_name(), Some("Acme One"));
+    assert!(session.status_text().is_none());
+    session.shutdown();
+    assert!(path.exists());
+
+    // The state file exists now: old settings no longer replace it.
+    let session = start(&legacy.replace("Acme One", "Acme Two"));
+    assert_eq!(session.reference().measurement_name(), Some("Acme One"));
+}
+
+#[test]
+fn the_reference_state_is_saved_on_a_timer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("reference.json");
+    let (model, workers) = Model::new(Source::Daemon, Loaded::default(), None);
+    let (reference, _) = ReferenceModel::open(path.clone(), |_| {});
+    let mut session = Session::assemble(model, reference);
+    session.workers = Some(workers);
+
+    session.reference_mut().toggle(RefOption::Bounds);
+    assert!(session.settle().contains(Changes::REFERENCE));
+    session.tick();
+    assert!(!path.exists());
+    session.model.skew = SAVE_EVERY;
+    session.tick();
+    assert!(path.exists());
+}
+
+#[test]
+fn a_profile_keeps_its_measurement() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = connected();
+    session.load_measurement(&curve_file(&dir));
+    assert_eq!(session.reference().measurement_name(), Some("Acme One"));
+    assert!(session.model.is_dirty());
+
+    // The name is stored the way the daemon cleans it.
+    assert_eq!(
+        session.model.save_profile("Night/1"),
+        crate::model::library::Action::Started
+    );
+    assert!(session.finish().contains(Changes::REFERENCE));
+    assert!(!session.model.is_dirty());
+
+    session.daemon_loads("Rock");
+    assert_eq!(session.reference().measurement_name(), None);
+    session.daemon_loads("Night_1");
+    assert_eq!(session.reference().measurement_name(), Some("Acme One"));
+}
+
+#[test]
+fn a_save_is_handled_before_the_switch_that_follows_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = connected();
+    session.load_measurement(&curve_file(&dir));
+    session.settle();
+
+    session.model.profile_events = vec![
+        ProfileEvent::Activated {
+            name: "Rock".to_owned(),
+        },
+        ProfileEvent::Saved {
+            name: "Mine".to_owned(),
+        },
+    ];
+    session.model.changes |= Changes::PROFILE_EVENTS;
+    session.settle();
+    assert_eq!(session.reference().measurement_name(), None);
+    session.daemon_loads("Mine");
+    assert_eq!(session.reference().measurement_name(), Some("Acme One"));
+}
+
+#[test]
+fn the_startup_profile_is_only_a_baseline() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = Session::offline();
+    session.load_measurement(&curve_file(&dir));
+    // "Reference" was loaded before the GUI started: the measurement on screen stays.
+    session.connect(demo::state());
+    assert_eq!(session.reference().measurement_name(), Some("Acme One"));
+    // The first load made while the GUI runs is a real switch.
+    session.daemon_loads("Rock");
+    assert_eq!(session.reference().measurement_name(), None);
+}
+
+#[test]
+fn a_picked_measurement_file_is_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = connected();
+    session.model.picked = Some((Purpose::LoadMeasurement, curve_file(&dir)));
+    session.model.changes |= Changes::FILES;
+    let changes = session.settle();
+    assert!(changes.contains(Changes::REFERENCE | Changes::STATE));
+    assert_eq!(session.reference().measurement_name(), Some("Acme One"));
+    assert!(session.model.is_dirty());
+
+    session.model.picked = Some((Purpose::LoadMeasurement, dir.path().join("missing.txt")));
+    session.model.changes |= Changes::FILES;
+    assert!(session.settle().contains(Changes::STATUS));
+    assert_eq!(
+        session.model.status().map(|s| s.kind),
+        Some(StatusKind::Error)
+    );
+}
+
+#[test]
+fn a_fit_is_one_undo_step_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let (events, fitted) = mpsc::channel();
+    let (model, workers) = Model::new(Source::Daemon, Loaded::default(), None);
+    let reference = ReferenceModel::in_memory(move |event| events.send(event).unwrap());
+    let mut session = Session::assemble(model, reference);
+    session.workers = Some(workers);
+    session.connect(demo::state());
+    session.requests();
+
+    session.auto_eq();
+    assert_eq!(session.status_text(), Some("load a measurement first"));
+    session.load_measurement(&curve_file(&dir));
+    session.reference_mut().select_target(TargetSel::Ultra);
+    session.auto_eq();
+    assert_eq!(session.status_text(), Some("Auto-EQ: fitting…"));
+    assert!(session.reference().is_fitting());
+
+    let event = fitted.recv_timeout(Duration::from_secs(120)).unwrap();
+    let changes = session.feed(AppEvent::Reference(event));
+    assert!(changes.contains(Changes::REFERENCE | Changes::STATE | Changes::STATUS));
+    let fit = session.sent_chain();
+    assert!(fit.enabled && !fit.bands.is_empty());
+    assert_eq!(
+        session.status_text(),
+        Some(format!("Auto-EQ: fitted {} bands", fit.bands.len()).as_str())
+    );
+
+    // An edit right after the fit does not merge into its step.
+    session.model.set_preamp(-3.0);
+    session.requests();
+    session.model.undo();
+    assert_eq!(session.sent_chain().bands, fit.bands);
+    session.model.undo();
+    assert_eq!(session.sent_chain().bands, demo::state().bands);
+}
+
+#[test]
+fn tone_sliders_edit_their_own_bands() {
+    let mut session = Session::sample();
+    let others = session.model.state().unwrap().bands.len();
+    session.model.begin_gesture();
+    session.set_tone(ToneSlot::Air, 2.0, EditPhase::Live);
+    session.set_tone(ToneSlot::Air, 3.0, EditPhase::Live);
+    session.set_tone(ToneSlot::Air, 3.0, EditPhase::Commit);
+    session.model.end_gesture();
+    assert!((session.tone().get(ToneSlot::Air) - 3.0).abs() < 1e-9);
+    assert_eq!(session.model.state().unwrap().bands.len(), others + 1);
+    assert!(session.settle().contains(Changes::STATE));
+
+    // The whole drag is one step.
+    session.model.undo();
+    assert_eq!(session.model.state().unwrap().bands.len(), others);
+    assert!(!session.model.can_undo());
+
+    session.use_starting_point(StartingPoint::Warm);
+    assert_eq!(
+        StartingPoint::matching(&session.tone()),
+        Some(StartingPoint::Warm)
+    );
+    session.model.undo();
+    assert_eq!(session.model.state().unwrap().bands.len(), others);
+}
+
+#[test]
+fn a_listening_test_turns_the_power_on_and_is_one_undo_step() {
+    let mut session = Session::offline();
+    session.connect(DaemonState {
+        enabled: false,
+        ..demo::state()
+    });
+    session.requests();
+    let before = demo::state().bands;
+
+    session.start_listening_test();
+    assert_eq!(session.playing(), Some(Variant::A));
+    let commands = session.commands();
+    assert!(matches!(
+        commands.as_slice(),
+        [
+            Command::SetPower { enabled: true },
+            Command::ApplyState { enabled: true, .. }
+        ]
+    ));
+
+    session.set_tone(ToneSlot::Bass, 2.0, EditPhase::Commit);
+    assert_eq!(session.status_text(), Some(TEST_RUNNING));
+    session.play_variant(Variant::B);
+    assert_eq!(session.playing(), Some(Variant::B));
+    for _ in 0..ListeningTest::ROUNDS {
+        session.answer(Choice::PreferA);
+    }
+    let test = session.listening_test().unwrap();
+    assert_eq!(test.progress(), tone::TestProgress::Finished);
+    let result = test.result();
+    session.requests();
+
+    session.apply_listening_test();
+    assert!(session.listening_test().is_none());
+    assert!(session.settle().contains(Changes::STATE));
+    let kept = session.sent_chain();
+    assert_eq!(ToneValues::read(&kept.bands), result);
+    assert!((kept.preamp_db - demo::state().preamp_db).abs() < 1e-9);
+    assert!(session.model.is_dirty());
+
+    // Undo leads to the chain before the test, not to the last variant played.
+    session.model.undo();
+    let undone = session.sent_chain();
+    assert!(undone.bands == before && undone.enabled);
+}
+
+#[test]
+fn a_stopped_listening_test_leaves_no_trace() {
+    let mut session = connected();
+    session.start_listening_test();
+    session.answer(Choice::PreferB);
+    session.requests();
+
+    session.stop_listening_test();
+    assert!(session.listening_test().is_none() && session.playing().is_none());
+    let back = session.sent_chain();
+    assert_eq!(back.bands, demo::state().bands);
+    assert!((back.preamp_db - demo::state().preamp_db).abs() < 1e-9);
+    assert!(!session.model.can_undo() && !session.model.is_dirty());
+
+    // A test the daemon did not survive has nothing to put back.
+    session.start_listening_test();
+    session.requests();
+    let changes = session.feed(AppEvent::Daemon(DaemonEvent::Disconnected));
+    assert!(changes.contains(Changes::CONNECTION | Changes::STATE));
+    assert!(session.listening_test().is_none());
+    assert!(session.commands().is_empty());
+}
+
+#[test]
+fn a_running_listening_test_ends_with_the_program() {
+    let mut session = connected();
+    session.start_listening_test();
+    session.requests();
+    session.shutdown();
+    assert!(matches!(
+        session.commands().as_slice(),
+        [Command::ApplyState { .. }]
+    ));
+}
+
+#[test]
+fn save_requests_reach_the_daemon_with_a_cleaned_name() {
+    let mut session = connected();
+    let _started = session.model.save_profile(" a\\b ");
+    assert!(matches!(
+        session.requests().as_slice(),
+        [Request::Run { op: Op::Save { name, .. }, .. }] if name.as_str() == "a_b"
+    ));
+    assert_eq!(daemon_name(" a\\b "), "a_b");
+    assert_eq!(daemon_name("/home/me/preset.fac"), "_home_me_preset.fac");
+    assert_eq!(daemon_name(".."), "..");
+}

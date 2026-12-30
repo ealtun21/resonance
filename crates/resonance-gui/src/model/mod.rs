@@ -14,6 +14,7 @@ pub(crate) mod prefs;
 pub(crate) mod profiles;
 pub(crate) mod reference;
 pub(crate) mod service;
+pub(crate) mod session;
 pub(crate) mod startup;
 pub(crate) mod tone;
 pub(crate) mod undo;
