@@ -26,7 +26,7 @@ impl Shell {
                 .text_spec(t.role(TextRole::Help))
                 .text_color(t.cut)
                 .text_center()
-                .child(error.to_owned())
+                .child(format!("{}: {error}", ServiceAction::Start.failed_text()))
         });
         // Not asked yet counts as there: the button then says what is wrong.
         let (hint, autostart) = match model.service().map(|service| service.daemon) {
