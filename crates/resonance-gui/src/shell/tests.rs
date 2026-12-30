@@ -622,7 +622,7 @@ fn the_zoom_keys_work_everywhere_and_stop_at_the_limits(cx: &mut TestAppContext)
     assert_eq!(
         cx.read(|cx| app.model(cx).status().map(|status| status.text.clone()))
             .as_deref(),
-        Some("Zoom 110 %")
+        Some("Interface size 110 %")
     );
     assert_eq!(press(cx, with_modifier!("+")), 120);
     assert!(bounds(cx, "rail-mixer").size.width > rail.width * 1.15);

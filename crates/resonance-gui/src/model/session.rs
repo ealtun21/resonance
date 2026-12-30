@@ -229,7 +229,8 @@ impl Session {
     pub(crate) fn zoom(&mut self, step: ZoomStep) {
         let zoom = self.model.prefs().zoom.stepped(step);
         self.model.update_prefs(|prefs| prefs.zoom = zoom);
-        self.model.say(format!("Zoom {} %", zoom.percent()));
+        self.model
+            .say(format!("Interface size {} %", zoom.percent()));
     }
 
     /// The page on screen; it is also the one the next start opens.
