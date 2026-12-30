@@ -118,7 +118,7 @@ impl Curves {
             .map(|channel| {
                 let response = Response::of_channel(&state.bands, channel, state.sample_rate);
                 let points = response
-                    .sample(view, CURVE_POINTS)
+                    .trace(view, CURVE_POINTS)
                     .into_iter()
                     .map(|(log_f, db)| {
                         peak = peak.max(db.abs());

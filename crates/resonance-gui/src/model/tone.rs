@@ -157,7 +157,7 @@ impl ToneValues {
             .into_iter()
             .map(|slot| slot.band(self.get(slot)))
             .collect();
-        Response::of(&bands, sample_rate).sample(view, n)
+        Response::of(&bands, sample_rate).trace(view, n)
     }
 
     /// `bands` with the tone bands changed to these values. Everything else keeps its place.

@@ -91,20 +91,18 @@ impl From<StartError> for io::Error {
     }
 }
 
-/// Start the daemon and the tray as needed, on a thread of its own. `on_failure` hears
-/// why the daemon did not come up.
+/// Start the daemon and the tray as needed, on a thread of its own. `on_daemon` hears
+/// how the daemon start went; it is not called when the mode starts nothing.
 pub(crate) fn start_background(
     mode: RunMode,
-    on_failure: impl FnOnce(io::Error) + Send + 'static,
+    on_daemon: impl FnOnce(io::Result<()>) + Send + 'static,
 ) -> io::Result<()> {
     match mode {
         RunMode::NoAutostart | RunMode::Demo => Ok(()),
         RunMode::Normal => std::thread::Builder::new()
             .name("resonance-daemon-spawner".into())
             .spawn(|| {
-                if let Err(e) = start_daemon() {
-                    on_failure(e);
-                }
+                on_daemon(start_daemon());
                 start_tray();
             })
             .map(drop),

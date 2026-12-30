@@ -604,6 +604,12 @@ impl Model {
         self.request_service(ServiceRequest::Run(action));
     }
 
+    /// The app is starting the daemon itself: no service action until it says how it went.
+    pub(crate) fn expect_launch_start(&mut self) {
+        self.service_busy = Some(ServiceAction::Start);
+        self.changes |= Changes::SERVICE;
+    }
+
     /// Stop the daemon, also where no service manager runs it.
     pub(crate) fn stop_daemon(&mut self) {
         match self.service.map(|s| s.daemon) {

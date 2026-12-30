@@ -88,6 +88,8 @@ pub(crate) enum ServiceEvent {
         result: io::Result<()>,
     },
     TraySaved(io::Result<()>),
+    /// The start the app makes at launch is over.
+    LaunchStarted(io::Result<()>),
 }
 
 /// The system calls, separated so tests never touch the real service.

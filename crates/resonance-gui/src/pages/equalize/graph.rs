@@ -437,6 +437,41 @@ fn paint_text(
 
 // ── Background layers ──────────────────────────────────────────────────────
 
+/// Where each region's name starts, or `None` when it does not fit. A region is `(left,
+/// right, name width)`. The widest regions are placed first; a name may reach past its region
+/// while its middle stays inside, and never comes within `gap` of another.
+fn place_names(
+    regions: &[(Pixels, Pixels, Pixels)],
+    (min, max): (Pixels, Pixels),
+    gap: Pixels,
+) -> Vec<Option<Pixels>> {
+    let mut order: Vec<_> = regions.iter().enumerate().collect();
+    order.sort_by(|(_, a), (_, b)| f32::from(b.1 - b.0).total_cmp(&f32::from(a.1 - a.0)));
+    let mut placed: Vec<Option<Pixels>> = vec![None; regions.len()];
+    for (index, &(left, right, width)) in order {
+        let middle = (left + right) / 2.0;
+        let (mut from, mut to) = (min, max);
+        for (&other, &(a, b, taken)) in placed.iter().zip(regions) {
+            let Some(at) = other else { continue };
+            if (a + b) / 2.0 < middle {
+                from = from.max(at + taken + gap);
+            } else {
+                to = to.min(at - gap);
+            }
+        }
+        if to - from < width {
+            continue;
+        }
+        let at = (middle - width / 2.0).max(from).min(to - width);
+        if (left..=right).contains(&(at + width / 2.0))
+            && let Some(slot) = placed.get_mut(index)
+        {
+            *slot = Some(at);
+        }
+    }
+    placed
+}
+
 /// Every other tonal region shaded, with its name where it fits.
 fn paint_regions(
     bounds: Bounds<Pixels>,
@@ -448,6 +483,8 @@ fn paint_regions(
     let spec = t.role(TextRole::MonoAxis);
     // The dB labels have the left edge to themselves.
     let gutter = bounds.left() + t.space.s16 * 2.0;
+    let mut names = Vec::new();
+    let mut regions = Vec::new();
     for (index, region) in TONAL_REGIONS.iter().enumerate() {
         let left = frame.x(log_freq(region.lo_hz)).max(bounds.left());
         let right = frame.x(log_freq(region.hi_hz)).min(bounds.right());
@@ -459,17 +496,14 @@ fn paint_regions(
                 Bounds::from_corners(point(left, bounds.top()), point(right, bounds.bottom()));
             window.paint_quad(fill(band, Tint::Spectrum.of(t.neutral.s500)));
         }
-        let label = shape(region.label, spec, t.neutral.s600, window);
-        let left = left.max(gutter);
-        if right - left > label.width() + t.space.s12 {
-            let x = left + (right - left - label.width()) / 2.0;
-            paint_text(
-                &label,
-                point(x, bounds.top() + t.space.s3),
-                spec,
-                window,
-                cx,
-            );
+        let name = shape(region.label, spec, t.neutral.s600, window);
+        regions.push((left.max(gutter), right, name.width()));
+        names.push(name);
+    }
+    let places = place_names(&regions, (gutter, bounds.right()), t.space.s4);
+    for (name, x) in names.iter().zip(places) {
+        if let Some(x) = x {
+            paint_text(name, point(x, bounds.top() + t.space.s3), spec, window, cx);
         }
     }
 }
@@ -1301,6 +1335,9 @@ impl Plot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
+        // In a narrow window a column would cover the curves: one strip along the top does not.
+        let plot = window.viewport_size().width - t.height.rail;
+        let narrow = plot < t.size.card_min_w * 3.0;
         if self.curves.legend.is_empty() {
             return None;
         }
@@ -1355,8 +1392,16 @@ impl Plot {
                 .top(t.space.s18 + t.space.s6)
                 .right(t.space.s10)
                 .occlude()
+                .debug_selector(|| "graph-legend".into())
                 .flex()
-                .flex_col()
+                .map(|legend| {
+                    if narrow {
+                        // Clear of the dB labels; more rows than fit one line wrap.
+                        legend.flex_wrap().justify_end().max_w(plot * 0.8)
+                    } else {
+                        legend.flex_col()
+                    }
+                })
                 .p(t.space.s4)
                 .bg(t.card)
                 .border(t.size.border)

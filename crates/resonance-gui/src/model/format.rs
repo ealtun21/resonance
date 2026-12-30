@@ -1,5 +1,7 @@
 //! Every number format the UI shows. Negative numbers use U+2212.
 
+use resonance_ipc::FxEffectId;
+
 fn typographic(text: &str) -> String {
     text.replace('-', "\u{2212}")
 }
@@ -54,9 +56,21 @@ pub(crate) fn q(value: f64) -> String {
     format!("{value:.2}")
 }
 
-/// Effect intensity as a signed percentage: `+72%`, `−50%`, `+0%`.
+/// Signed percentage: `+72%`, `−50%`, `0%`.
 pub(crate) fn percent(fraction: f64) -> String {
-    format!("{}%", signed(fraction * 100.0, 0))
+    match signed(fraction * 100.0, 0).as_str() {
+        "+0" => "0%".to_owned(),
+        value => format!("{value}%"),
+    }
+}
+
+/// An effect's amount: only a two-way effect carries a sign.
+pub(crate) fn effect_amount(effect: FxEffectId, amount: f64) -> String {
+    if effect.is_bipolar() {
+        percent(amount)
+    } else {
+        volume(amount)
+    }
 }
 
 /// Volume: `85%`.
@@ -146,7 +160,10 @@ mod tests {
     fn percentages_and_q() {
         assert_eq!(percent(0.72), "+72%");
         assert_eq!(percent(-0.5), "\u{2212}50%");
-        assert_eq!(percent(-0.001), "+0%");
+        assert_eq!(percent(-0.001), "0%");
+        assert_eq!(effect_amount(FxEffectId::Fidelity, 0.7), "70%");
+        assert_eq!(effect_amount(FxEffectId::Bass, 0.5), "+50%");
+        assert_eq!(effect_amount(FxEffectId::Surround, 0.0), "0%");
         assert_eq!(volume(0.851), "85%");
         assert_eq!(q(0.55), "0.55");
         assert_eq!(load(0.014), "  1%");

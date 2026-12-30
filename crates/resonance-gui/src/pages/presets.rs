@@ -678,7 +678,7 @@ impl Presets {
         let Some(rate) = model.state().map(|state| state.sample_rate) else {
             return;
         };
-        let curve = Response::of(&summary.bands, rate).sample(ViewRange::FULL, CURVE_POINTS);
+        let curve = Response::of(&summary.bands, rate).trace(ViewRange::FULL, CURVE_POINTS);
         self.previewed = Some(Previewed {
             name,
             summary: summary.clone(),

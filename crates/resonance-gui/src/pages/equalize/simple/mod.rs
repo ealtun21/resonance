@@ -483,7 +483,7 @@ fn curve_x(hz: f64) -> f32 {
 fn curve(bands: &[BandState], sample_rate: f64) -> Vec<(f32, f32)> {
     let view = ViewRange::FULL;
     Response::of(bands, sample_rate)
-        .sample(view, CURVE_POINTS)
+        .trace(view, CURVE_POINTS)
         .into_iter()
         .map(|(log_hz, db)| (((log_hz - view.lo()) / view.span()) as f32, db as f32))
         .collect()

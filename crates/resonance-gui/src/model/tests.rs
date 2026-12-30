@@ -1151,6 +1151,18 @@ fn a_failed_start_is_remembered_until_the_daemon_answers() {
 }
 
 #[test]
+fn start_cannot_be_pressed_while_the_launch_start_runs() {
+    let mut rig = Rig::offline();
+    rig.model.expect_launch_start();
+    rig.model.run_service(ServiceAction::Start);
+    assert_eq!(rig.workers.service.try_iter().count(), 0);
+    let done = ServiceEvent::LaunchStarted(Ok(()));
+    rig.model.apply_event(AppEvent::Service(done));
+    assert_eq!(rig.model.service_busy(), None);
+    assert!(rig.model.status().is_none());
+}
+
+#[test]
 fn a_tray_setting_still_waiting_to_be_saved_is_not_read_back() {
     let mut rig = Rig::new();
     let poll = rig.model.tray().poll_secs + 1;
