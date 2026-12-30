@@ -16,9 +16,8 @@ use crate::kit::{
     Button, Dialog, DialogAction, Divider, EmptyState, Kicker, Pill, ScrollArea, SearchBox, Select,
     SelectItem, Spinner, TextInputState, VirtualList, dialog,
 };
-use crate::model::StatusKind;
 use crate::model::event::Changes;
-use crate::model::reference::{RefError, ReferenceModel, SourceSelection};
+use crate::model::reference::{Asker, DownloadOutcome, RefError, ReferenceModel, SourceSelection};
 use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint};
 
 /// Rows Page Up and Page Down move by.
@@ -216,12 +215,20 @@ pub(super) fn models<'a>(reference: &'a ReferenceModel, query: &str) -> Vec<&'a 
     }
 }
 
-/// Ask for the catalogue when a dialog opens; a failure goes to the status line.
+/// Ask for the catalogue when a dialog opens, which starts without old messages.
 pub(super) fn request_catalogue(app: &AppHandle, cx: &mut App) {
+    forget_status(app, cx);
     report(app, cx, ReferenceModel::ensure_catalogue);
 }
 
-/// Run a downloader request; `false` when it failed, which the status line then says.
+/// What was said about the last search says nothing about the next one.
+pub(super) fn forget_status(app: &AppHandle, cx: &mut App) {
+    app.update(cx, |session| {
+        session.reference_mut().forget_download_status();
+    });
+}
+
+/// Run a downloader request; `false` when it failed, which a toast then says.
 pub(super) fn report(
     app: &AppHandle,
     cx: &mut App,
@@ -257,22 +264,23 @@ pub(super) fn counted(count: usize, noun: &str) -> String {
     format!("{count} {noun}{plural}")
 }
 
-/// What the downloader is doing or said last (an error of the app first), and a count.
-pub(super) fn status_line(app: &AppHandle, count: String, cx: &App) -> impl IntoElement + use<> {
+/// What the downloader is doing or said last to this dialog, and a count.
+pub(super) fn status_line(
+    app: &AppHandle,
+    asker: Asker,
+    count: String,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let t = cx.theme();
-    let session = app.read(cx);
-    let reference = session.reference();
-    let error = session
-        .model
-        .status()
-        .filter(|status| status.kind == StatusKind::Error)
-        .map(|status| status.text.clone());
+    let reference = app.read(cx).reference();
     let busy = reference.is_downloading();
-    let failed = error.is_some();
-    let text = error.unwrap_or_else(|| match reference.download_status() {
-        "" if busy => "loading…".to_owned(),
-        said => said.to_owned(),
-    });
+    let said = reference.download_status(asker);
+    let failed = said.is_some_and(|said| said.outcome == DownloadOutcome::Failed);
+    let text = match said {
+        Some(said) => said.text.clone(),
+        None if busy => "loading…".to_owned(),
+        None => String::new(),
+    };
     div()
         .flex()
         .flex_none()
@@ -465,7 +473,6 @@ impl gpui::Global for LastQuery {}
 impl SquigBrowser {
     pub(crate) fn new(app: AppHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         request_catalogue(&app, cx);
-        app.redraw_on(Changes::STATUS, cx);
         app.subscribe_in(window, cx, |this, changes, window, cx| {
             if changes.contains(Changes::REFERENCE) {
                 this.reference_changed(window, cx);
@@ -543,6 +550,7 @@ impl SquigBrowser {
     fn search_changed(&mut self, cx: &mut Context<Self>) {
         let query = self.search.read(cx).text().to_string();
         cx.set_global(LastQuery(query));
+        forget_status(&self.app, cx);
         let items = self.matching(cx);
         self.results.replace(items.into_iter());
         cx.notify();
@@ -665,7 +673,7 @@ impl Render for SquigBrowser {
                     .child(filter)
                     .child(refresh_button(&self.app, cx)),
             )
-            .child(status_line(&self.app, count, cx))
+            .child(status_line(&self.app, Asker::Measurements, count, cx))
             .child(list)
             .child(sources_footer(&self.app, window, cx))
     }
@@ -681,7 +689,7 @@ pub(super) mod tests {
         Catalog, DlCmd, DlEvent, Fetched, ModelEntry, SourceMeta, TargetEntry,
     };
 
-    use super::{counted, open, ordered};
+    use super::{Asker, counted, open, ordered};
     use crate::app::AppHandle;
     use crate::model::event::AppEvent;
     use crate::model::reference::RefEvent;
@@ -813,6 +821,42 @@ pub(super) mod tests {
         });
         cx.run_until_parked();
         assert!(testing::shown(cx, "no-results"), "the search is kept");
+    }
+
+    #[gpui::test]
+    fn each_dialog_shows_its_own_messages_and_a_new_search_starts_clean(cx: &mut TestAppContext) {
+        let (session, _requests) = session();
+        let (app, _bar, cx) = testing::open(cx, session, ReferenceBar::new);
+        cx.simulate_resize(size(px(1200.0), px(900.0)));
+        cx.update(|window, cx| open(&app, window, cx));
+        cx.run_until_parked();
+        hear_catalogue(&app, cx);
+        let said = |cx: &mut VisualTestContext, asker| {
+            cx.read(|cx| {
+                let said = app.read(cx).reference().download_status(asker);
+                said.map(|said| said.text.clone())
+            })
+        };
+        let fail = |cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("enter");
+            hear(&app, DlEvent::Status("fetch failed".to_owned()), cx);
+            hear(&app, DlEvent::Busy(false), cx);
+        };
+        fail(cx);
+        assert_eq!(
+            said(cx, Asker::Measurements).as_deref(),
+            Some("fetch failed")
+        );
+        assert_eq!(said(cx, Asker::Targets), None);
+        cx.simulate_input("s");
+        assert_eq!(said(cx, Asker::Measurements), None);
+        fail(cx);
+        cx.update(|window, cx| {
+            crate::kit::dialog::close(window, cx);
+            open(&app, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(said(cx, Asker::Measurements), None);
     }
 
     #[gpui::test]

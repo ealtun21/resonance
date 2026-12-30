@@ -426,7 +426,9 @@ impl Shell {
             .status()
             .filter(|status| matches!(status.kind, StatusKind::Error))
             .map(|status| status.text.clone());
-        if error != self.toasted {
+        // The bar goes on showing the error, so the same one can be news again.
+        let again = error.is_some() && !self.status.read(cx).leaves_to_toast();
+        if error != self.toasted || again {
             dialog::clear_error_toasts(cx);
             if let Some(text) = &error {
                 dialog::toast(text.clone(), ToastTone::Error, cx);

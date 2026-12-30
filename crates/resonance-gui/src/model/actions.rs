@@ -129,6 +129,7 @@ impl Model {
     /// The measurement bundled with the loaded profile changed.
     pub(crate) const fn mark_measurement_changed(&mut self) {
         if self.current.is_some() {
+            self.measurement_changed = true;
             self.touch();
         }
     }

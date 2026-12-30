@@ -10,8 +10,8 @@ use gpui::{
 use resonance_reference::reference::LibEntry;
 
 use super::squig::{
-    Item, Results, content_height, counted, models, no_results, refresh_button, report,
-    request_catalogue, sources_footer, status_line,
+    Item, Results, content_height, counted, forget_status, models, no_results, refresh_button,
+    report, request_catalogue, sources_footer, status_line,
 };
 use crate::app::AppHandle;
 use crate::icons::Icon;
@@ -20,6 +20,7 @@ use crate::kit::{
     Segmented, Spinner, Tag, TextInputState, dialog,
 };
 use crate::model::event::Changes;
+use crate::model::reference::Asker;
 use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt};
 
 /// Open the target library.
@@ -117,7 +118,6 @@ pub(crate) struct ManageTargets {
 impl ManageTargets {
     pub(crate) fn new(app: AppHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         request_catalogue(&app, cx);
-        app.redraw_on(Changes::STATUS, cx);
         app.subscribe_in(window, cx, |this, changes, _, cx| {
             if changes.contains(Changes::REFERENCE) {
                 this.reference_changed(cx);
@@ -199,6 +199,7 @@ impl ManageTargets {
             models: self.models.read(cx).text(),
         };
         cx.set_global(last);
+        forget_status(&self.app, cx);
         let items = self.matching(cx);
         self.results.replace(items.into_iter());
         cx.notify();
@@ -434,7 +435,7 @@ impl Render for ManageTargets {
                     .child(self.tab.hint()),
             )
             .child(controls)
-            .child(status_line(&self.app, count, cx));
+            .child(status_line(&self.app, Asker::Targets, count, cx));
         match self.tab {
             Tab::Targets | Tab::Measurements => body
                 .child(self.catalogue(cx))

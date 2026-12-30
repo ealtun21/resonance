@@ -204,7 +204,10 @@ pub(crate) struct Model {
     lock: Option<AxisLock>,
     history: History,
     dirty: bool,
-    /// Whether `dirty` waits for a comparison with the saved file.
+    /// The measurement a save would keep with the profile changed. No comparison of sounds
+    /// tells that.
+    measurement_changed: bool,
+    /// Whether the sound came with the connection and was not compared with its file yet.
     unsure: bool,
     /// The load whose profile only the daemon names, while the sound differs from its file. The
     /// daemon hears of no save under a new name and of no undo past a load, so that profile
@@ -295,6 +298,7 @@ impl Model {
             lock: None,
             history: History::default(),
             dirty: false,
+            measurement_changed: false,
             doubtful: None,
             unsure: false,
             revision: 0,
@@ -363,8 +367,12 @@ impl Model {
     /// Expire timed things. Call about every 100 ms, as no event may arrive while offline.
     pub(crate) fn tick(&mut self) -> Changes {
         let now = self.now();
-        if self.status.as_ref().is_some_and(|(_, until)| now >= *until) {
-            self.status = None;
+        // An error stays until the next message. Offline, the lost connection is the news.
+        let stays = self.connection.is_connected();
+        let over = |(status, until): &mut (Status, Instant)| {
+            now >= *until && !(stays && status.kind == StatusKind::Error)
+        };
+        if self.status.take_if(over).is_some() {
             self.changes |= Changes::STATUS;
         }
         if self.clip_until.is_some_and(|until| now >= until) {
@@ -415,6 +423,8 @@ impl Model {
             }
             DaemonEvent::Profiles { names, saved } => {
                 self.profiles = names;
+                self.profiles
+                    .sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));
                 if let Some(saved) = saved {
                     self.saved = saved;
                 }
@@ -481,6 +491,10 @@ impl Model {
             if self.start_failure().is_some() {
                 self.service_failure = None;
             }
+            let solved = |(status, _): &mut (Status, Instant)| status.text == NOT_CONNECTED;
+            if self.status.take_if(solved).is_some() {
+                self.changes |= Changes::STATUS;
+            }
             self.changes |= Changes::CONNECTION;
             // Which sound plays after the loss is anyone's guess.
             if let Hold::Peek(peek) = &self.hold {
@@ -490,7 +504,6 @@ impl Model {
             }
         }
         self.refresh_view();
-        self.compare_with_saved();
     }
 
     /// Rebuild the shown state from the last snapshot and the pending edits.
@@ -512,6 +525,7 @@ impl Model {
         let bands = live.view.bands.len();
         self.selected = self.selected.min(bands.saturating_sub(1));
         self.lock = self.lock.filter(|l| l.band < bands);
+        self.compare_with_saved();
     }
 
     fn on_service(&mut self, event: ServiceEvent) {
@@ -642,7 +656,7 @@ impl Model {
 
     // ── Status line ──────────────────────────────────────────────────────────
 
-    /// Show a message for four seconds.
+    /// Show a message for four seconds; an error stays until the next one.
     pub(crate) fn say(&mut self, text: impl Into<String>) {
         self.set_status(StatusKind::Info, text.into());
     }
@@ -811,6 +825,7 @@ impl Model {
             load: self.load,
             profile: self.current.clone(),
             dirty: self.dirty,
+            measurement_changed: self.measurement_changed,
         }
     }
 
@@ -891,7 +906,7 @@ impl Model {
         self.update_prefs(|prefs| prefs.edited_slot = slot);
     }
 
-    /// The chain now differs from what is saved.
+    /// The chain is about to differ from what is saved, as far as is known.
     const fn touch(&mut self) {
         self.dirty = true;
         self.revision += 1;
@@ -920,6 +935,11 @@ impl Model {
 
     fn expect(&mut self, values: impl IntoIterator<Item = Pending>) {
         let now = self.now();
+        let mut values = values.into_iter().peekable();
+        // The shown sound is not the new one yet: comparing it would say that nothing changed.
+        if values.peek().is_none() {
+            return;
+        }
         for value in values {
             self.overlay.set(value, now);
         }

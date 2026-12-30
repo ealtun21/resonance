@@ -87,7 +87,11 @@ impl Equalize {
             past_selections: VecDeque::new(),
             focus: cx.focus_handle(),
             graph: cx.new(|cx| Graph::new(app.clone(), tour.clone(), window, cx)),
-            reference: cx.new(|cx| ReferenceBar::new(app.clone(), window, cx)),
+            reference: cx.new(|cx| {
+                let mut bar = ReferenceBar::new(app.clone(), window, cx);
+                bar.show_to(tour.clone());
+                bar
+            }),
             editor: cx.new(|cx| BandEditor::new(app.clone(), window, cx)),
             strip: cx.new(|cx| BandStrip::new(app.clone(), window, cx)),
             simple: cx.new(|cx| Simple::new(app.clone(), window, cx)),
@@ -176,7 +180,6 @@ impl Equalize {
             })
             .tall_head()
             .head_right(self.reference.clone())
-            .head_right(anchor(Part::Reference))
             .flush()
             .flex_1()
             .min_h_0()

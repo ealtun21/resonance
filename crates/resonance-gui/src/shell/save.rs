@@ -97,7 +97,7 @@ pub(super) fn ask_for_name(app: &AppHandle, window: &mut Window, cx: &mut App) {
 /// The window is closing with unsaved changes: save them, drop them, or stay.
 pub(super) fn ask_before_quit(app: &AppHandle, suggested: &str, window: &mut Window, cx: &mut App) {
     let dialog = Dialog::new("Unsaved changes")
-        .message("You have unsaved EQ changes. Save them as a profile before quitting?")
+        .message("You have unsaved changes. Save them as a profile before quitting?")
         .action(DialogAction::cancel("Cancel").tooltip("Keep the window open"))
         // Closing never stops the daemon or the tray: only this window goes.
         .action(
@@ -110,7 +110,7 @@ pub(super) fn ask_before_quit(app: &AppHandle, suggested: &str, window: &mut Win
         |name| {
             let name = name.clone();
             DialogAction::confirm("Save and quit")
-                .tooltip("Save the current EQ as this profile, then close")
+                .tooltip("Save the current sound as this profile, then close")
                 .disabled_when(move |cx| ProfileName::parse(&name.read(cx).text()).is_err())
         },
         suggested,

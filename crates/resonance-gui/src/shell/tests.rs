@@ -406,9 +406,31 @@ fn an_error_is_shown_as_a_toast_once(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(toasts(cx), 0);
     assert!(shown(cx, "status"));
+    // The same thing failing again is news again.
+    say(cx, true);
+    assert_eq!(toasts(cx), 1);
     // Another error while a toast is up is a toast of its own; news is not held back.
     say(cx, false);
     assert!(shown(cx, "status"));
+}
+
+#[gpui::test]
+fn an_error_of_many_lines_fits_the_status_bar(cx: &mut TestAppContext) {
+    let (app, _shell, cx) = shell(cx, Session::sample());
+    cx.update(|_, cx| {
+        app.update(cx, |session| {
+            session
+                .model
+                .say_error("Bad file: line 1\n  |\n1 | [\n  | ^");
+        });
+    });
+    cx.run_until_parked();
+    let lifetime = cx.update(|_, cx| cx.theme().motion.toast);
+    cx.executor()
+        .advance_clock(lifetime + std::time::Duration::from_millis(50));
+    cx.run_until_parked();
+    let (bar, status) = (bounds(cx, "status-bar"), bounds(cx, "status"));
+    assert!(bar.top() <= status.top() && status.bottom() <= bar.bottom());
 }
 
 #[gpui::test]
@@ -600,7 +622,7 @@ fn the_zoom_keys_work_everywhere_and_stop_at_the_limits(cx: &mut TestAppContext)
     assert_eq!(
         cx.read(|cx| app.model(cx).status().map(|status| status.text.clone()))
             .as_deref(),
-        Some("Zoom 110 %")
+        Some("Interface size 110 %")
     );
     assert_eq!(press(cx, with_modifier!("+")), 120);
     assert!(bounds(cx, "rail-mixer").size.width > rail.width * 1.15);

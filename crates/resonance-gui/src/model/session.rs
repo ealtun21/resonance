@@ -229,7 +229,8 @@ impl Session {
     pub(crate) fn zoom(&mut self, step: ZoomStep) {
         let zoom = self.model.prefs().zoom.stepped(step);
         self.model.update_prefs(|prefs| prefs.zoom = zoom);
-        self.model.say(format!("Zoom {} %", zoom.percent()));
+        self.model
+            .say(format!("Interface size {} %", zoom.percent()));
     }
 
     /// The page on screen; it is also the one the next start opens.
@@ -339,9 +340,6 @@ impl Session {
                 }
                 if let Some(before) = self.put_back.take() {
                     self.model.play(before);
-                    // The variant that still played is not an edit.
-                    self.model.unsure = true;
-                    self.model.compare_with_saved();
                     self.model
                         .say("The listening test ended: the sound from before is back");
                 } else if let Some(variant) = self.playing() {
@@ -675,6 +673,8 @@ impl Session {
                 self.model.history.announce(Some("listening test".into()));
                 self.model.history.record_alone(run.before);
                 self.model.apply_snapshot(result);
+                self.model
+                    .say("Your listening test result is now part of your sound");
             }
             Ok(_) | Err(_) => self.model.play(run.before),
         }

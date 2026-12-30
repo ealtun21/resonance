@@ -800,7 +800,10 @@ fn downloads_report_failures_and_added_targets() {
         assert!(
             matches!(end, Some(RefUpdate::Failed(RefError::Download { detail })) if detail == "fetch failed: gone")
         );
-        assert_eq!(r.model.download_status(), "fetch failed: gone");
+        let said = r.model.download_status(Asker::Measurements).unwrap();
+        assert_eq!(said.text, "fetch failed: gone");
+        assert_eq!(said.outcome, DownloadOutcome::Failed);
+        assert!(r.model.download_status(Asker::Targets).is_none());
 
         r.model.fetch_measurement_as_target(&entry("A")).unwrap();
         let curve = line(1.0, 2.0);
