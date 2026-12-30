@@ -4,8 +4,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, Render, SharedString,
-    Window, div, prelude::*,
+    AnyElement, App, ClickEvent, Context, DispatchPhase, Entity, FocusHandle, Focusable,
+    IntoElement, MouseMoveEvent, Pixels, Point, Render, SharedString, Window, anchored, canvas,
+    deferred, div, point, prelude::*,
 };
 use resonance_ipc::tray::{LeftClick, RECENT_MAX};
 use resonance_ipc::{DaemonState, service};
@@ -127,8 +128,17 @@ impl Render for Load {
     }
 }
 
+/// The size button clicked last. Everything moves with the size, so a copy of the button stays
+/// under the pointer until the pointer leaves it: the next click then lands too.
+#[derive(Debug, Clone, Copy)]
+struct HeldButton {
+    step: ZoomStep,
+    at: Point<Pixels>,
+}
+
 pub(crate) struct Setup {
     app: AppHandle,
+    held: Option<HeldButton>,
     focus: FocusHandle,
     load: Entity<Load>,
 }
@@ -183,12 +193,13 @@ impl Setup {
         });
         Self {
             app,
+            held: None,
             focus: cx.focus_handle(),
             load,
         }
     }
 
-    fn appearance(&self, cx: &App) -> Card {
+    fn appearance(&self, cx: &Context<Self>) -> Card {
         let t = cx.theme();
         let current = theme::current(cx);
         let pills = Theme::ALL.into_iter().map(|choice| {
@@ -207,33 +218,29 @@ impl Setup {
                 )
         });
         card("Appearance", cx)
+            // Above the themes: they wrap differently at another size and would push it away.
+            .child(self.zoom(cx))
             .child(div().flex().flex_wrap().gap(t.space.s8).children(pills))
             .child(note(
                 "Native follows your desktop's accent and light/dark mode; Matugen live-reloads \
                  from a matugen / pywal colors file.",
                 cx,
             ))
-            .child(self.zoom(cx))
     }
 
-    fn zoom(&self, cx: &App) -> impl IntoElement + use<> {
+    fn zoom(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
         let zoom = self.app.model(cx).prefs().zoom;
-        let step = |step: ZoomStep| {
-            let app = self.app.clone();
-            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-                app.update(cx, |s| s.zoom(step));
-            }
-        };
         let mark = |mark: &'static str| div().debug_selector(move || mark.into());
         kit::FormRow::new("Interface size")
-            .child(
-                mark("zoom-out").child(
-                    IconButton::new("zoom-out", Icon::Minus, "Smaller")
-                        .when(zoom == Zoom::MIN, IconButton::disabled)
-                        .on_click(step(ZoomStep::Out)),
-                ),
-            )
+            // First: the right edge stays put, so the steps next to it move the least.
+            .child(mark("zoom-reset").child({
+                let app = self.app.clone();
+                Button::new("zoom-reset", "Reset")
+                    .when(zoom == Zoom::default(), Button::disabled)
+                    .on_click(move |_, _, cx| app.update(cx, |s| s.zoom(ZoomStep::Reset)))
+            }))
+            .child(mark("zoom-out").child(self.zoom_button("zoom-out", ZoomStep::Out, cx)))
             .child(
                 // Room for three digits, so that the buttons stay under the pointer.
                 div()
@@ -243,19 +250,57 @@ impl Setup {
                     .child(format!("{} %", zoom.percent())),
             )
             .child(
-                mark("zoom-in").child(
-                    IconButton::new("zoom-in", Icon::Plus, "Larger")
-                        .when(zoom == Zoom::MAX, IconButton::disabled)
-                        .on_click(step(ZoomStep::In)),
-                ),
+                mark("zoom-in")
+                    .child(self.zoom_button("zoom-in", ZoomStep::In, cx))
+                    // Takes no room here.
+                    .children(self.held.map(|held| self.held_button(held, cx))),
             )
-            .child(
-                mark("zoom-reset").child(
-                    Button::new("zoom-reset", "Reset")
-                        .when(zoom == Zoom::default(), Button::disabled)
-                        .on_click(step(ZoomStep::Reset)),
-                ),
-            )
+    }
+
+    fn zoom_button(&self, id: &'static str, step: ZoomStep, cx: &Context<Self>) -> IconButton {
+        let zoom = self.app.model(cx).prefs().zoom;
+        let (icon, tip) = match step {
+            ZoomStep::In => (Icon::Plus, "Larger"),
+            ZoomStep::Out | ZoomStep::Reset => (Icon::Minus, "Smaller"),
+        };
+        IconButton::new(id, icon, tip)
+            .when(zoom.stepped(step) == zoom, IconButton::disabled)
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                this.held = event.mouse_position().map(|at| HeldButton { step, at });
+                this.app.update(cx, |s| s.zoom(step));
+                cx.notify();
+            }))
+    }
+
+    fn held_button(&self, held: HeldButton, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let t = cx.theme();
+        let half = t.size.icon_button / 2.0;
+        let page = cx.weak_entity();
+        let leave = canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && !bounds.contains(&event.position) {
+                        let _closed = page.update(cx, |page, cx| {
+                            page.held = None;
+                            cx.notify();
+                        });
+                    }
+                });
+            },
+        );
+        deferred(
+            anchored().position(held.at - point(half, half)).child(
+                div()
+                    .debug_selector(|| "zoom-held".into())
+                    .relative()
+                    .occlude()
+                    .rounded(t.radius.small)
+                    .bg(t.card)
+                    .child(self.zoom_button("zoom-held", held.step, cx))
+                    .child(leave.absolute().top_0().left_0().size_full()),
+            ),
+        )
     }
 
     fn phase(&self, cx: &App) -> Card {
@@ -797,7 +842,7 @@ mod tests {
     use crate::model::service::{ServiceEvent, ServiceRequest};
     use crate::model::session::Session;
     use crate::testing::{self, click, shown};
-    use gpui::TestAppContext;
+    use gpui::{Modifiers, TestAppContext, px};
     use resonance_ipc::service::Status;
     use resonance_ipc::tray::control::TrayStatus;
 
@@ -824,6 +869,24 @@ mod tests {
         assert_eq!(after("zoom-in"), 110);
         assert_eq!(after("zoom-reset"), 100);
         assert_eq!(after("zoom-out"), 90);
+    }
+
+    #[gpui::test]
+    fn a_size_button_stays_under_the_pointer(cx: &mut TestAppContext) {
+        let (app, _page, cx) = testing::open(cx, Session::sample(), Setup::new);
+        for (button, percent) in [("zoom-in", 150), ("zoom-out", 100)] {
+            let pointer = testing::bounds(cx, button).center();
+            for _ in 0..5 {
+                cx.simulate_mouse_move(pointer, None, Modifiers::default());
+                cx.simulate_click(pointer, Modifiers::default());
+                cx.run_until_parked();
+            }
+            assert_eq!(cx.read(|cx| app.model(cx).prefs().zoom.percent()), percent);
+            assert!(shown(cx, "zoom-held"));
+            cx.simulate_mouse_move(point(px(5.0), px(5.0)), None, Modifiers::default());
+            cx.run_until_parked();
+            assert!(!shown(cx, "zoom-held"));
+        }
     }
 
     #[gpui::test]
