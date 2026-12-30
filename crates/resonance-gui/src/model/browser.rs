@@ -549,7 +549,9 @@ impl FileDialog {
     pub(crate) fn choice(&self) -> Choice {
         if !self.purpose.is_save() {
             return match self.browser.selected() {
-                Some(item) if item.kind == ItemKind::File => Choice::Load(item.path.clone()),
+                Some(item) if item.kind == ItemKind::File && self.browser.problem().is_none() => {
+                    Choice::Load(item.path.clone())
+                }
                 _ => Choice::Nothing,
             };
         }
@@ -1027,6 +1029,21 @@ mod tests {
         rig.settle();
         let taken = rig.path("alpha").join("name.toml");
         assert_eq!(rig.dialog.choice(), Choice::Overwrite(taken));
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_cannot_be_loaded() {
+        let mut rig = Rig::new(Purpose::LoadIr);
+        rig.dialog.browser.move_cursor(3);
+        assert!(matches!(rig.dialog.choice(), Choice::Load(_)));
+        rig.settle();
+        assert!(rig.dialog.browser.preview()[0].starts_with("Cannot read WAV"));
+        assert_eq!(rig.dialog.choice(), Choice::Nothing);
+        // Curve files are not looked at, so they are not refused here either.
+        let mut curves = Rig::new(Purpose::LoadMeasurement);
+        curves.dialog.browser.move_cursor(4);
+        curves.settle();
+        assert_eq!(curves.dialog.choice(), Choice::Load(curves.path("b.fac")));
     }
 
     #[test]
