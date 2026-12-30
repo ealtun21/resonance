@@ -3,11 +3,12 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Display, Div, Element, ElementId, Entity, FocusHandle,
-    Global, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent,
-    LayoutId, MouseButton, ParentElement, Pixels, Point, Position, RenderOnce, Size,
-    StatefulInteractiveElement, Style, StyleRefinement, Styled, WeakEntity, Window, canvas,
-    deferred, div, point, prelude::FluentBuilder, size,
+    AnyElement, App, Bounds, Context, DispatchPhase, Display, Div, Element, ElementId, Entity,
+    FocusHandle, Global, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
+    InteractiveElement, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, Point, Position, RenderOnce, Size, StatefulInteractiveElement, Style,
+    StyleRefinement, Styled, WeakEntity, Window, canvas, deferred, div, point,
+    prelude::FluentBuilder, size,
 };
 
 use super::{FocusNext, FocusPrev, ScrollArea, focus_next_within, focus_prev_within};
@@ -80,7 +81,9 @@ pub(crate) fn place(
     }
 }
 
-/// Lays its child out at its natural size and paints it where [`place`] says.
+/// Lays its child out at its natural size and paints it where [`place`] says. It keeps the
+/// mouse from everything behind it: a press beside the child only closes the popover, and
+/// the wheel does nothing there.
 struct Floating {
     child: AnyElement,
     /// Read when placing: by then the trigger has been laid out for this frame.
@@ -93,7 +96,7 @@ struct Floating {
 
 impl Element for Floating {
     type RequestLayoutState = LayoutId;
-    type PrepaintState = ();
+    type PrepaintState = Hitbox;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -127,20 +130,26 @@ impl Element for Floating {
         child: &mut LayoutId,
         window: &mut Window,
         cx: &mut App,
-    ) {
+    ) -> Hitbox {
+        let viewport = Bounds::new(Point::default(), window.viewport_size());
+        let behind = window.insert_hitbox(viewport, HitboxBehavior::BlockMouse);
         let content = window.layout_bounds(*child).size;
         let placement = place(
             self.state.read(cx).anchor(),
             content,
-            window.viewport_size(),
+            viewport.size,
             self.side,
             self.align,
             self.gap,
             self.margin,
         );
+        self.state.update(cx, |state, _| {
+            state.card = Bounds::new(placement.origin, content);
+        });
         let offset = placement.origin - bounds.origin;
         let offset = point(offset.x.round(), offset.y.round());
         window.with_element_offset(offset, |window| self.child.prepaint(window, cx));
+        behind
     }
 
     fn paint(
@@ -149,38 +158,45 @@ impl Element for Floating {
         _inspector_id: Option<&InspectorElementId>,
         _bounds: Bounds<Pixels>,
         _child: &mut LayoutId,
-        _prepaint: &mut (),
+        behind: &mut Hitbox,
         window: &mut Window,
         cx: &mut App,
     ) {
+        let (state, behind) = (self.state.clone(), behind.clone());
+        window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble && behind.is_hovered(window) {
+                cx.stop_propagation();
+                state.update(cx, |state, cx| state.close(window, cx));
+            }
+        });
         self.child.paint(window, cx);
     }
 }
 
-/// The popover that is open, so a new one, a dialog or a menu item can close it.
+/// The popovers that are open, each inside the card of the one before it, so a new one or
+/// a dialog can close them.
 #[derive(Default)]
-struct Active(Option<WeakEntity<PopoverState>>);
+struct Active(Vec<WeakEntity<PopoverState>>);
 
 impl Global for Active {}
 
-/// Closes the popover, menu or select that is open, if any.
+fn active(cx: &App) -> Vec<Entity<PopoverState>> {
+    cx.try_global::<Active>()
+        .map_or_default(|active| active.0.iter().filter_map(WeakEntity::upgrade).collect())
+}
+
+/// Closes every popover, menu and select that is open.
 pub(crate) fn dismiss(window: &mut Window, cx: &mut App) {
-    let open = cx
-        .try_global::<Active>()
-        .and_then(|active| active.0.as_ref()?.upgrade());
-    if let Some(open) = open {
+    for open in active(cx).into_iter().rev() {
         open.update(cx, |state, cx| state.close(window, cx));
     }
 }
 
-/// Whether the popover that is open belongs to the control at `trigger`.
+/// Whether a popover that is open belongs to the control at `trigger`.
 pub(super) fn is_open_at(trigger: Bounds<Pixels>, cx: &App) -> bool {
-    cx.try_global::<Active>()
-        .and_then(|active| active.0.as_ref()?.upgrade())
-        .is_some_and(|state| {
-            let state = state.read(cx);
-            state.open && state.anchor.contains(&trigger.center())
-        })
+    active(cx)
+        .iter()
+        .any(|state| state.read(cx).anchor.contains(&trigger.center()))
 }
 
 /// Interaction state of one popover.
@@ -188,14 +204,14 @@ pub(crate) struct PopoverState {
     open: bool,
     /// The trigger's bounds as last painted.
     anchor: Bounds<Pixels>,
+    /// The card's bounds as last painted.
+    card: Bounds<Pixels>,
     /// Where a context menu was asked for.
     at: Option<Point<Pixels>>,
     /// The card, and a marker after its content: the ends of its tab order.
     focus: FocusHandle,
     end: FocusHandle,
     return_focus: Option<FocusHandle>,
-    /// The press that closed the popover was on its trigger: that click must not reopen it.
-    swallow_click: bool,
 }
 
 impl PopoverState {
@@ -203,11 +219,11 @@ impl PopoverState {
         Self {
             open: false,
             anchor: Bounds::default(),
+            card: Bounds::default(),
             at: None,
             focus: cx.focus_handle(),
             end: cx.focus_handle(),
             return_focus: None,
-            swallow_click: false,
         }
     }
 
@@ -231,31 +247,47 @@ impl PopoverState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let this = cx.weak_entity();
-        let other = cx
-            .try_global::<Active>()
-            .and_then(|active| active.0.clone())
-            .filter(|open| *open != this)
-            .and_then(|open| open.upgrade());
-        if let Some(other) = other {
-            other.update(cx, |other, cx| other.close(window, cx));
+        self.at = at;
+        let trigger = self.anchor().center();
+        Self::leave_active(cx);
+        // One whose card holds this trigger stays open around it.
+        for other in active(cx).into_iter().rev() {
+            if !other.read(cx).card.contains(&trigger) {
+                other.update(cx, |other, cx| other.close(window, cx));
+            }
         }
-        cx.set_global(Active(Some(this)));
+        let this = cx.weak_entity();
+        cx.default_global::<Active>().0.push(this);
         if !self.open {
             self.return_focus = window.focused(cx);
         }
         self.open = true;
-        self.at = at;
         window.focus(focus.unwrap_or(&self.focus), cx);
         cx.notify();
     }
 
-    /// Closes and gives focus back to where it was, unless it has already moved on.
+    /// Takes this popover off the list of open ones, and returns those opened inside it.
+    fn leave_active(cx: &mut Context<Self>) -> Vec<WeakEntity<Self>> {
+        let this = cx.weak_entity();
+        let open = &mut cx.default_global::<Active>().0;
+        let Some(at) = open.iter().position(|open| *open == this) else {
+            return Vec::new();
+        };
+        open.split_off(at).split_off(1)
+    }
+
+    /// Closes, with what was opened inside, and gives focus back to where it was, unless it
+    /// has already moved on.
     pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.open {
             return;
         }
         self.open = false;
+        for inner in Self::leave_active(cx).into_iter().rev() {
+            if let Some(inner) = inner.upgrade() {
+                inner.update(cx, |inner, cx| inner.close(window, cx));
+            }
+        }
         let inside = self.focus.contains_focused(window, cx) || window.focused(cx).is_none();
         if let Some(back) = self.return_focus.take().filter(|_| inside) {
             window.focus(&back, cx);
@@ -280,7 +312,8 @@ type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 /// A floating card anchored to a trigger element.
 ///
 /// Opens below (or above) the trigger and flips to stay inside the window. Closes on a
-/// click outside, on Escape and through [`dismiss`], and returns focus to the trigger.
+/// press outside, which does nothing else, on Escape and through [`dismiss`], and returns
+/// focus to the trigger. One opened from inside another leaves that one open.
 /// Tab moves between the controls inside it. Size the wrapper like any element.
 #[derive(IntoElement)]
 pub(crate) struct Popover {
@@ -434,17 +467,6 @@ impl RenderOnce for Popover {
                 .border_color(t.border_strong)
                 .rounded(t.radius.control)
                 .shadow(t.shadow_popover())
-                .on_mouse_down_out({
-                    let state = state.clone();
-                    move |event, window, cx| {
-                        state.update(cx, |state, cx| {
-                            state.swallow_click = state.at.is_none()
-                                && event.button == MouseButton::Left
-                                && state.anchor.contains(&event.position);
-                            state.close(window, cx);
-                        });
-                    }
-                })
                 .on_key_down({
                     let (close, on_key) = (close.clone(), self.on_key);
                     move |event, window, cx| {
@@ -490,9 +512,6 @@ impl RenderOnce for Popover {
             let state = state.clone();
             move |at: Option<Point<Pixels>>, window: &mut Window, cx: &mut App| {
                 state.update(cx, |state, cx| {
-                    if std::mem::take(&mut state.swallow_click) {
-                        return;
-                    }
                     if state.open {
                         state.close(window, cx);
                     } else {
@@ -501,29 +520,22 @@ impl RenderOnce for Popover {
                 });
             }
         };
-        let probe = {
-            let state = state.clone();
-            canvas(
-                move |bounds, _, cx| {
-                    if state.read(cx).anchor != bounds {
-                        state.update(cx, |state, _| state.anchor = bounds);
-                    }
-                },
-                |_, (), _, _| {},
-            )
-            .absolute()
-            .size_full()
-        };
+        let probe = canvas(
+            move |bounds, _, cx| {
+                if state.read(cx).anchor != bounds {
+                    state.update(cx, |state, _| state.anchor = bounds);
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size_full();
         self.base
             .id(self.id)
             .relative()
             .flex()
             .child(self.trigger)
             .child(probe)
-            // The press that closed the card ended elsewhere: no click follows to swallow.
-            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
-                state.update(cx, |state, _| state.swallow_click = false);
-            })
             .map(|wrapper| match self.open_on {
                 OpenOn::Click => {
                     let (by_click, by_key) = (toggle.clone(), toggle);
