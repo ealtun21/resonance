@@ -1734,3 +1734,37 @@ fn key_combinations_are_not_for_the_control(cx: &mut TestAppContext) {
         assert!(close(value, 0.0), "{control}: {value}");
     }
 }
+
+#[gpui::test]
+fn a_right_click_does_not_end_a_left_drag(cx: &mut TestAppContext) {
+    let (host, cx) = pair(cx, 50.0, PERCENT, Fill::FromMin);
+    let ends = |cx: &mut VisualTestContext| {
+        host.read_with(cx, |host, _| {
+            let gesture = &host.state.gesture;
+            (gesture.begins, gesture.ends.len())
+        })
+    };
+    for control in ["slider", "number"] {
+        set_value(cx, &host, 50.0);
+        let at = center(cx, control);
+        let away = |x: f32| at + point(px(x), px(0.0));
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        drag_to(cx, away(10.0));
+        // Wayland reports the last button only, and none once that one is up.
+        cx.simulate_mouse_down(away(10.0), MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_move(away(12.0), MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(away(12.0), MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_move(away(24.0), None, Modifiers::none());
+        assert_eq!(ends(cx), (1, 0), "{control} ended early");
+        let value = host.read_with(cx, |host, _| host.state.gesture.value);
+        assert!(value > 55.0, "{control} stopped at {value}");
+        cx.simulate_mouse_up(away(24.0), MouseButton::Left, Modifiers::none());
+        assert_eq!(ends(cx), (1, 1), "{control}");
+
+        // A release that never arrived is still noticed.
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        drag_to(cx, away(10.0));
+        cx.simulate_mouse_move(away(12.0), None, Modifiers::none());
+        assert_eq!(ends(cx), (2, 2), "{control}");
+    }
+}

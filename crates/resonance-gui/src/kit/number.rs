@@ -74,6 +74,9 @@ struct Drag {
     last: f64,
     /// Past the slop: the press has become a drag and `on_begin` was sent.
     moved: bool,
+    /// Another button was used meanwhile. Wayland then stops reporting the left one, so
+    /// only its release ends the drag.
+    chorded: bool,
 }
 
 struct NumberState {
@@ -282,6 +285,7 @@ fn pointer_layer(
                             origin: event.position.x,
                             last: gesture.value,
                             moved: false,
+                            chorded: false,
                         });
                     });
                 }
@@ -295,7 +299,7 @@ fn pointer_layer(
                     let Some(drag) = state.read(cx).drag else {
                         return;
                     };
-                    if event.pressed_button != Some(MouseButton::Left) {
+                    if event.pressed_button.is_none() && !drag.chorded {
                         // The release was lost (it happened outside the window).
                         state.update(cx, |state, _| state.drag = None);
                         if drag.moved {
@@ -325,7 +329,15 @@ fn pointer_layer(
                 }
             });
             window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                if event.button != MouseButton::Left {
+                    state.update(cx, |state, _| {
+                        if let Some(drag) = &mut state.drag {
+                            drag.chorded = true;
+                        }
+                    });
                     return;
                 }
                 if let Some(drag) = state.update(cx, |state, _| state.drag.take())

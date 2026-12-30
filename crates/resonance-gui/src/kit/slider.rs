@@ -304,6 +304,9 @@ struct Drag {
     origin_value: f64,
     origin: Pixels,
     last: f64,
+    /// Another button was used meanwhile. Wayland then stops reporting the left one, so
+    /// only its release ends the drag.
+    chorded: bool,
 }
 
 #[derive(Default)]
@@ -383,6 +386,7 @@ fn pointer_layer(
                             origin_value: start,
                             origin: at,
                             last: start,
+                            chorded: false,
                         });
                         cx.notify();
                     });
@@ -397,7 +401,7 @@ fn pointer_layer(
                     let Some(drag) = state.read(cx).drag else {
                         return;
                     };
-                    if event.pressed_button != Some(MouseButton::Left) {
+                    if event.pressed_button.is_none() && !drag.chorded {
                         // The release was lost (it happened outside the window).
                         state.update(cx, |state, cx| {
                             state.drag = None;
@@ -422,7 +426,15 @@ fn pointer_layer(
                 }
             });
             window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                if event.button != MouseButton::Left {
+                    state.update(cx, |state, _| {
+                        if let Some(drag) = &mut state.drag {
+                            drag.chorded = true;
+                        }
+                    });
                     return;
                 }
                 let drag = state.update(cx, |state, cx| {
