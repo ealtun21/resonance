@@ -699,6 +699,7 @@ pub(crate) struct VSlider {
     default: Option<f64>,
     label: Option<SharedString>,
     disabled: bool,
+    grow: bool,
     gesture: Gesture,
 }
 
@@ -711,6 +712,7 @@ impl VSlider {
             default: None,
             label: None,
             disabled: false,
+            grow: false,
             gesture: Gesture {
                 value,
                 on_begin: None,
@@ -737,6 +739,14 @@ impl VSlider {
     #[must_use]
     pub(crate) const fn disabled(mut self) -> Self {
         self.disabled = true;
+        self
+    }
+
+    /// Takes the spare height of a flex column, from the usual 120 px track up to
+    /// `vtrack_max_h`.
+    #[must_use]
+    pub(crate) const fn grow(mut self) -> Self {
+        self.grow = true;
         self
     }
 
@@ -822,9 +832,16 @@ impl RenderOnce for VSlider {
         let root = div()
             .id(self.id)
             .relative()
-            .flex_none()
             .w(knob)
-            .h(t.size.vtrack_h + knob)
+            .map(|root| {
+                if self.grow {
+                    root.flex_1()
+                        .min_h(t.size.vtrack_h + knob)
+                        .max_h(t.size.vtrack_max_h + knob)
+                } else {
+                    root.flex_none().h(t.size.vtrack_h + knob)
+                }
+            })
             .child(rail);
         if self.disabled {
             return root.opacity(t.disabled_opacity);

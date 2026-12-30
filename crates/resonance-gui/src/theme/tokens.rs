@@ -152,6 +152,14 @@ pub(crate) struct Sizes {
     pub(crate) vtrack_w: Pixels,
     pub(crate) vtrack_h: Pixels,
     pub(crate) vknob: Pixels,
+    /// Tallest the tone slider's track gets when it grows with its column.
+    pub(crate) vtrack_max_h: Pixels,
+    /// Simple mode: the hero and tone curve wells, an A / B answer card, and the width
+    /// below which the two cards under the hero stack.
+    pub(crate) simple_hero_plot: Pixels,
+    pub(crate) simple_tone_plot: Pixels,
+    pub(crate) simple_answer_card: Pixels,
+    pub(crate) simple_card_min_w: Pixels,
     pub(crate) meter: Pixels,
     pub(crate) progress: Pixels,
     pub(crate) scrollbar: Pixels,
@@ -485,6 +493,11 @@ const SIZES: Sizes = Sizes {
     vtrack_w: px(8.0),
     vtrack_h: px(120.0),
     vknob: px(18.0),
+    vtrack_max_h: px(340.0),
+    simple_hero_plot: px(150.0),
+    simple_tone_plot: px(96.0),
+    simple_answer_card: px(64.0),
+    simple_card_min_w: px(420.0),
     meter: px(5.0),
     progress: px(4.0),
     scrollbar: px(8.0),

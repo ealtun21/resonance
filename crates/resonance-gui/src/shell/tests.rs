@@ -125,7 +125,9 @@ fn every_dialog_opens_and_escape_closes_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_keyboard_works_the_rail_and_stays_on_it(cx: &mut TestAppContext) {
     let (app, shell, cx) = shell(cx, Session::sample());
-    // From the page: mode switch, then the rail from the top.
+    // From the frame, whatever the page holds: mode switch, then the rail from the top.
+    let frame = cx.read(|cx| shell.read(cx).focus.clone());
+    cx.update(|window, cx| window.focus(&frame, cx));
     cx.simulate_keystrokes("tab tab tab");
     press(cx, "enter");
     assert_eq!(cx.read(|cx| app.read(cx).page()), Page::Effects);
