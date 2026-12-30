@@ -472,7 +472,12 @@ impl ReferenceState {
         for &(f, db) in &curve.points {
             writeln!(body, "{f:.2},{db:.3}").unwrap();
         }
-        if std::fs::write(dir.join(format!("{name}.txt")), body).is_err() {
+        // Write beside the file, then rename: a full disk never leaves half a curve.
+        let temporary = dir.join(format!("{name}.txt.tmp"));
+        let written = std::fs::write(&temporary, body)
+            .and_then(|()| std::fs::rename(&temporary, dir.join(format!("{name}.txt"))));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temporary);
             return None;
         }
         if self.hidden.remove(&name) {
