@@ -193,7 +193,13 @@ impl RenderOnce for Button {
         let t = cx.theme();
         let paint = self.style.paint(t);
         let radius = self.size.radius(&t.radius);
-        let glyph = |glyph: Icon| icon(glyph).size(t.size.icon_sm);
+        // A value button stands next to selects: same caret.
+        let glyph_size = if self.mono.is_some() {
+            t.size.icon_xs
+        } else {
+            t.size.icon_sm
+        };
+        let glyph = |glyph: Icon| icon(glyph).size(glyph_size);
         let control = div()
             .id(self.id)
             .relative()
@@ -201,7 +207,11 @@ impl RenderOnce for Button {
             .flex_none()
             .items_center()
             .justify_center()
-            .gap(t.space.s6)
+            .gap(if self.mono.is_some() {
+                t.space.s8
+            } else {
+                t.space.s6
+            })
             .h(self.size.height())
             .px(self.size.pad_x())
             .rounded(radius)
