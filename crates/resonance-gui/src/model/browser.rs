@@ -517,8 +517,15 @@ pub(crate) enum Choice {
 }
 
 impl FileDialog {
-    pub(crate) fn open(jobs: Sender<FsJob>, purpose: Purpose, filename: String) -> Self {
-        let (start, missing) = purpose.start();
+    /// Starts in `folder`, or where the purpose says.
+    pub(super) fn open(
+        jobs: Sender<FsJob>,
+        purpose: Purpose,
+        filename: String,
+        folder: Option<PathBuf>,
+    ) -> Self {
+        let (start, missing) =
+            folder.map_or_else(|| purpose.start(), |dir| (dir, Missing::UseParent));
         Self::open_at(jobs, purpose, filename, start, missing)
     }
 

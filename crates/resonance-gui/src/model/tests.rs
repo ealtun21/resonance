@@ -1346,6 +1346,21 @@ fn exports_ask_before_replacing_a_file() {
     assert_eq!(rig.text(), format!("Exported 'Late Night' to {path}"));
 }
 
+fn opens_in(rig: &mut Rig, purpose: Purpose) -> PathBuf {
+    rig.model.open_dialog(purpose);
+    rig.model.dialog().unwrap().browser.cwd().to_owned()
+}
+
+#[test]
+fn the_impulse_response_dialog_opens_next_to_the_loaded_file() {
+    let mut rig = Rig::new();
+    assert_eq!(opens_in(&mut rig, Purpose::LoadIr), browser::home_dir());
+    rig.daemon.convolution = Some(impulse("/rooms/hall/a.wav"));
+    rig.poll();
+    let there = PathBuf::from("/rooms/hall");
+    assert_eq!(opens_in(&mut rig, Purpose::LoadIr), there);
+}
+
 #[test]
 fn a_picked_measurement_is_handed_over_not_sent() {
     let dir = tempfile::tempdir().unwrap();

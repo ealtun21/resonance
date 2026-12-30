@@ -472,8 +472,18 @@ impl Model {
             | Purpose::LoadMeasurement
             | Purpose::ImportTarget => String::new(),
         };
-        self.dialog = Some(FileDialog::open(self.file_jobs.clone(), purpose, filename));
+        let folder = self.folder_for(&purpose);
+        let jobs = self.file_jobs.clone();
+        self.dialog = Some(FileDialog::open(jobs, purpose, filename, folder));
         self.changes |= Changes::FILES;
+    }
+
+    /// Where a dialog starts, if not in its usual folder.
+    fn folder_for(&self, purpose: &Purpose) -> Option<PathBuf> {
+        let loaded = self.shown()?.convolution;
+        loaded
+            .filter(|_| *purpose == Purpose::LoadIr)
+            .and_then(|ir| Some(Path::new(&ir.path).parent()?.to_owned()))
     }
 
     pub(crate) const fn dialog(&self) -> Option<&FileDialog> {
