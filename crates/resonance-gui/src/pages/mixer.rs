@@ -190,6 +190,21 @@ pub(super) fn output_icon(node: &str, label: &str) -> Icon {
     }
 }
 
+/// Adds the first entry of an output picker: follow the system's choice, and while that is
+/// so, show what it is. The top bar has the same.
+pub(crate) fn follow_system(select: Select, state: Option<&DaemonState>) -> Select {
+    const AUTOMATIC: &str = "Automatic (follow system)";
+    let followed = state
+        .filter(|state| state.preferred_output.is_none())
+        .and_then(|state| Some(state.sink_label(state.active_output.as_ref()?)));
+    match followed {
+        Some(output) => select
+            .prefix("Auto · ")
+            .item(SelectItem::new(output).meta(AUTOMATIC)),
+        None => select.item(SelectItem::new(AUTOMATIC)),
+    }
+}
+
 fn output_label(sink: &SinkVolume) -> &str {
     if sink.description.is_empty() {
         &sink.name
@@ -302,12 +317,6 @@ impl Mixer {
             None => Some(0),
             Some(node) => sinks.iter().position(|sink| sink == node).map(|at| at + 1),
         };
-        let automatic = match (&state.preferred_output, &state.active_output) {
-            (None, Some(node)) => {
-                SelectItem::new(format!("Automatic · {}", state.sink_label(node)))
-            }
-            (None | Some(_), _) => SelectItem::new("Automatic"),
-        };
         let app = self.app.clone();
         let select = Select::new("output", selected)
             .label("Output device")
@@ -318,7 +327,7 @@ impl Mixer {
                     .as_ref()
                     .map_or_default(|node| state.sink_label(node)),
             )
-            .item(automatic.meta("Follow the system's output"));
+            .map(|select| follow_system(select, Some(state)));
         let select = sinks
             .iter()
             .fold(select, |select, node| {

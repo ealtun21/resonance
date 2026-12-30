@@ -12,12 +12,13 @@ use super::{MODIFIER, Shell, save};
 use crate::dialogs::confirm;
 use crate::icons::{Icon, icon};
 use crate::kit::{
-    self, Align, Divider, Fill, IconButton, Menu, MenuItem, NumberField, Segmented, Select,
-    SelectItem, Slider, SliderStyle, ValueRange, chrome,
+    self, Align, Divider, Fill, IconButton, Menu, MenuItem, NumberField, Segmented, Select, Slider,
+    SliderStyle, ValueRange, chrome,
 };
 use crate::model::actions::{PREAMP_DB, Switch};
 use crate::model::prefs::UiMode;
 use crate::model::{Connection, format};
+use crate::pages::mixer::follow_system;
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint, Tokens};
 
 const POWER_H: Pixels = px(32.0);
@@ -358,7 +359,6 @@ impl Shell {
     /// The output device. The first entry follows the system's choice and shows what
     /// that is; the others pin one device, which may be unplugged now.
     fn device(&self, squeeze: Squeeze, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        const AUTOMATIC: &str = "Automatic (follow system)";
         let t = cx.theme();
         let live = self.app.model(cx).connection().is_connected();
         let state = self.app.model(cx).state();
@@ -367,12 +367,6 @@ impl Shell {
         let selected = match pinned {
             Some(node) => sinks.iter().position(|sink| sink == node).map(|at| at + 1),
             None => state.map(|_| 0),
-        };
-        let following = match state.and_then(|state| state.active_output.as_ref()) {
-            Some(node) if pinned.is_none() => {
-                state.map(|state| SelectItem::new(state.sink_label(node)).meta(AUTOMATIC))
-            }
-            Some(_) | None => None,
         };
         let unplugged = state.and_then(unplugged);
         let named = squeeze.keeps(Squeeze::DeviceName);
@@ -391,9 +385,8 @@ impl Shell {
                     "Not connected".to_owned()
                 }
             }))
-            .when(following.is_some(), |select| select.prefix("Auto · "))
             .when(!named, Select::icon_only)
-            .item(following.unwrap_or_else(|| SelectItem::new(AUTOMATIC)))
+            .map(|select| follow_system(select, state))
             .items(
                 sinks
                     .iter()
