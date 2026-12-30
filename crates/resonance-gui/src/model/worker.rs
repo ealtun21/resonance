@@ -70,6 +70,7 @@ pub(crate) enum Op {
     },
     Load {
         name: String,
+        before: Snapshot,
     },
     Rename {
         from: String,
@@ -87,6 +88,9 @@ pub(crate) enum Op {
     /// Store a preset file as a profile, then load it.
     Import {
         path: String,
+        /// A free profile name; `None` leaves the choice to the daemon.
+        name: Option<String>,
+        before: Snapshot,
     },
     /// Apply a preset file without storing it.
     LoadFile {
@@ -104,11 +108,60 @@ pub(crate) enum Op {
     ExportApo {
         path: String,
     },
-    StoreSlot(AbSlot),
+    StoreSlot {
+        slot: AbSlot,
+        step: SlotStep,
+    },
     RecallSlot {
         slot: AbSlot,
+        step: SlotStep,
         before: Snapshot,
     },
+    /// Load `profile` whenever `node` becomes active, and now if it is.
+    MapDevice {
+        node: String,
+        profile: String,
+        before: Snapshot,
+    },
+}
+
+/// What a slot is stored or recalled for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlotStep {
+    /// Only keep the sound there.
+    Store,
+    /// Go on editing in the other slot.
+    Switch,
+    /// Hear the other slot for a moment.
+    Hear,
+    /// Back from hearing it.
+    Return,
+}
+
+impl Op {
+    /// Whether it saves, exports or replaces what plays now. The steps of an A/B switch
+    /// check that themselves.
+    pub(super) const fn uses_live_chain(&self) -> bool {
+        match self {
+            Self::Save { .. }
+            | Self::Load { .. }
+            | Self::Import { .. }
+            | Self::LoadFile { .. }
+            | Self::ExportLive { .. }
+            | Self::ExportApo { .. }
+            | Self::MapDevice { .. }
+            | Self::StoreSlot {
+                step: SlotStep::Store,
+                ..
+            } => true,
+            Self::Rename { .. }
+            | Self::Duplicate { .. }
+            | Self::Delete { .. }
+            | Self::ExportSaved { .. }
+            | Self::StoreSlot { .. }
+            | Self::RecallSlot { .. } => false,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -395,7 +448,7 @@ impl<L: Link, C: FnMut() -> Result<L, TransportError>> Worker<L, C> {
             Op::Save { name, .. } => Command::SaveProfile {
                 name: name.to_string(),
             },
-            Op::Load { name } => Command::LoadProfile { name },
+            Op::Load { name, .. } => Command::LoadProfile { name },
             Op::Rename { from, to } => Command::RenameProfile {
                 from,
                 to: to.to_string(),
@@ -408,9 +461,13 @@ impl<L: Link, C: FnMut() -> Result<L, TransportError>> Worker<L, C> {
             Op::ExportLive { path } => Command::ExportProfile { path },
             Op::ExportSaved { name, path } => Command::ExportProfileNamed { name, path },
             Op::ExportApo { path } => Command::ExportApo { path },
-            Op::StoreSlot(slot) => Command::StoreSlot { slot },
+            Op::StoreSlot { slot, .. } => Command::StoreSlot { slot },
             Op::RecallSlot { slot, .. } => Command::RecallSlot { slot },
-            Op::Import { path } => return Ok(import(link, path)),
+            Op::MapDevice { node, profile, .. } => Command::MapOutputFor {
+                node_name: node,
+                profile,
+            },
+            Op::Import { path, name, .. } => return Ok(import(link, path, name)),
             Op::Delete { name, mapped } => {
                 if let Err(e) = expect_ok(link, Command::DeleteProfile { name }) {
                     return Ok(Err(e));
@@ -463,8 +520,12 @@ fn expect_ok(link: &mut impl Link, cmd: Command) -> Result<(), CommandError> {
     }
 }
 
-fn import(link: &mut impl Link, path: String) -> Result<OpOutput, CommandError> {
-    let name = match link.request(Command::ImportPreset { path, name: None }) {
+fn import(
+    link: &mut impl Link,
+    path: String,
+    name: Option<String>,
+) -> Result<OpOutput, CommandError> {
+    let name = match link.request(Command::ImportPreset { path, name }) {
         Ok(Response::Imported(name)) => name,
         Ok(Response::Error(message)) => return Err(CommandError::Daemon(message)),
         Ok(_) => return Err(CommandError::UnexpectedReply),
@@ -516,6 +577,19 @@ mod tests {
                 Command::ImportPreset { .. } => Response::Imported("Rock".into()),
                 _ => Response::Ok,
             })
+        }
+    }
+
+    fn before() -> Snapshot {
+        Snapshot {
+            preamp_db: 0.0,
+            enabled: true,
+            bands: Vec::new(),
+            effects: resonance_ipc::EffectsState::default(),
+            dither_bits: None,
+            phase: crate::model::profiles::Phase::Minimum,
+            convolution: None,
+            slot: AbSlot::A,
         }
     }
 
@@ -719,7 +793,10 @@ mod tests {
         let mut rig = rig(&script);
         rig.step();
         rig.send(Request::Send(Command::SetPower { enabled: false }));
-        rig.run(Op::Load { name: "A".into() });
+        rig.run(Op::Load {
+            name: "A".into(),
+            before: before(),
+        });
         script.up.set(true);
         let events = rig.step();
         assert_eq!(
@@ -763,12 +840,17 @@ mod tests {
         let mut rig = rig(&script);
         rig.step();
         rig.log();
-        rig.run(Op::Import { path: "r".into() });
+        let import = Op::Import {
+            path: "r".into(),
+            name: None,
+            before: before(),
+        };
+        rig.run(import.clone());
         assert_eq!(rig.step(), ["op 7: Imported(\"Rock\")", "state"]);
         assert_eq!(rig.log()[..2], ["ImportPreset", "LoadProfile"]);
 
         script.reject.set(Some("ImportPreset"));
-        rig.run(Op::Import { path: "r".into() });
+        rig.run(import.clone());
         assert_eq!(rig.step(), ["op 7: no", "state"]);
         assert!(!rig.log().contains(&"LoadProfile".to_owned()));
     }

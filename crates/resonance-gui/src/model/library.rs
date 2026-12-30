@@ -3,8 +3,9 @@
 use super::browser::{Choice, ExportSource, FileDialog, FsEvent, Purpose};
 use super::labels::{next_copy_name, plural_s};
 use super::profiles::{Change, ProfileName, SavedProfile, diff};
-use super::worker::{AfterSave, CommandError, Op, OpOutput, Request};
-use super::{Changes, Model, SeenPreset};
+use super::undo::Snapshot;
+use super::worker::{AfterSave, CommandError, Op, OpOutput, Request, SlotStep};
+use super::{Changes, Hold, Model, SeenPreset, SlotContent};
 use resonance_ipc::AbSlot;
 use std::path::{Path, PathBuf};
 
@@ -29,12 +30,14 @@ pub(crate) enum Accept {
     Key,
 }
 
-/// A slot heard only while a key is held: letting go leads back to `back`, with the
-/// unsaved mark as it was.
+/// The other slot, heard only while a key is held.
 #[derive(Debug)]
 pub(super) struct Peek {
-    back: AbSlot,
-    dirty: bool,
+    pub(super) slot: AbSlot,
+    /// The chain to go back to if the daemon loses the slots meanwhile.
+    pub(super) before: Snapshot,
+    /// [`Model::recent_changes`] as it was, so the list holds still.
+    changes: Option<Vec<Change>>,
 }
 
 /// A question for the user.
@@ -162,7 +165,11 @@ impl Model {
     }
 
     /// Differences from the current profile's file; `None` if there is none to compare.
+    /// During a peek it stays as it was.
     pub(crate) fn recent_changes(&self) -> Option<Vec<Change>> {
+        if let Hold::Peek(peek) = &self.hold {
+            return peek.changes.clone();
+        }
         match self.saved.get(self.current_profile()?)? {
             SavedProfile::Ready(saved) => Some(diff(saved, self.state()?)),
             SavedProfile::Unreadable { .. } => None,
@@ -201,9 +208,13 @@ impl Model {
     }
 
     pub(crate) fn load_profile(&mut self, name: &str) -> Action {
-        self.run_op(Op::Load {
-            name: name.to_owned(),
-        })
+        match self.chain_snapshot() {
+            Some(before) => self.run_op(Op::Load {
+                name: name.to_owned(),
+                before,
+            }),
+            None => Action::Refused,
+        }
     }
 
     pub(crate) fn rename_profile(&mut self, from: &str, to: &str) -> Action {
@@ -221,10 +232,7 @@ impl Model {
 
     /// Copy a profile as `X copy`, `X copy 2`, ...
     pub(crate) fn duplicate_profile(&mut self, from: &str) -> Action {
-        let to = next_copy_name(from, |name| {
-            ProfileName::parse(name).is_ok_and(|n| self.name_taken(&n))
-        });
-        let Some(to) = self.parse_name(&to) else {
+        let Some(to) = self.parse_name(&self.copy_name(from)) else {
             return Action::Refused;
         };
         self.run_op(Op::Duplicate {
@@ -240,10 +248,22 @@ impl Model {
         })
     }
 
-    /// Store a preset file as a profile and load it.
+    /// Store a preset file as a profile and load it. It gets the file's name, or a free one
+    /// like it: the daemon would replace a profile of the same name.
     pub(crate) fn import_preset(&mut self, path: PathBuf) -> Action {
-        match self.utf8_path(path) {
-            Some(path) => self.run_op(Op::Import { path }),
+        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+        let name = stem.and_then(|s| ProfileName::parse(&s).ok()).map(|name| {
+            if self.name_taken(&name) {
+                self.copy_name(name.as_str())
+            } else {
+                name.to_string()
+            }
+        });
+        let Some(path) = self.utf8_path(path) else {
+            return Action::Refused;
+        };
+        match self.chain_snapshot() {
+            Some(before) => self.run_op(Op::Import { path, name, before }),
             None => Action::Refused,
         }
     }
@@ -271,74 +291,163 @@ impl Model {
         name
     }
 
+    /// The first free one of `X copy`, `X copy 2`, ...
+    fn copy_name(&self, base: &str) -> String {
+        next_copy_name(base, |name| {
+            ProfileName::parse(name).is_ok_and(|n| self.name_taken(&n))
+        })
+    }
+
     fn name_taken(&self, name: &ProfileName) -> bool {
         self.profiles.iter().any(|p| name.same_file(p))
     }
 
     // ── A/B slots ────────────────────────────────────────────────────────────
+    // The edits belong to one slot; the other one keeps a sound to compare with.
 
-    pub(crate) fn store_slot(&mut self, slot: AbSlot) -> Action {
-        self.run_op(Op::StoreSlot(slot))
+    /// Keep the current sound in the slot that is not being edited.
+    pub(crate) fn store_in_other_slot(&mut self) -> Action {
+        self.run_op(Op::StoreSlot {
+            slot: other_slot(self.edited_slot()),
+            step: SlotStep::Store,
+        })
     }
 
-    pub(crate) fn recall_slot(&mut self, slot: AbSlot) -> Action {
-        match self.chain_snapshot() {
-            Some(before) => self.run_op(Op::RecallSlot { slot, before }),
-            None => Action::Refused,
-        }
-    }
-
-    /// Go on from `from` to `to`, keeping the sound of the first in its slot. An empty
+    /// Go on in slot `to`, keeping the current sound in the slot it belongs to. An empty
     /// `to` starts as a copy.
-    pub(crate) fn switch_slot(&mut self, from: AbSlot, to: AbSlot) -> Action {
-        match self.store_slot(from) {
-            Action::Started if self.has_slot(to) => self.recall_slot(to),
-            Action::Started => self.store_slot(to),
-            refused @ (Action::Refused | Action::Confirm(_)) => refused,
+    pub(crate) fn switch_slot(&mut self, to: AbSlot) -> Action {
+        let from = self.edited_slot();
+        if from == to || !self.check_editable() {
+            return Action::Refused;
         }
+        let step = SlotStep::Switch;
+        let action = match self.run_op(Op::StoreSlot { slot: from, step }) {
+            Action::Started => match self.slot_content(to) {
+                SlotContent::Empty => self.run_op(Op::StoreSlot { slot: to, step }),
+                SlotContent::Stored | SlotContent::Unknown => self.recall(to, step),
+            },
+            refused @ (Action::Refused | Action::Confirm(_)) => refused,
+        };
+        if action == Action::Started {
+            self.hold = Hold::Switch;
+        }
+        action
     }
 
-    /// Hear `to` until [`Self::end_peek`]. Neither step can be undone or counts as an edit.
-    pub(crate) fn start_peek(&mut self, from: AbSlot, to: AbSlot) -> Action {
-        if self.peek.is_some() {
+    /// Hear the other slot until [`Self::end_peek`]. Neither step can be undone or counts
+    /// as an edit.
+    pub(crate) fn start_peek(&mut self) -> Action {
+        if !self.check_editable() {
             return Action::Refused;
         }
-        if !self.has_slot(to) {
-            let to = slot_name(to);
-            self.say(format!("{to} is empty: store a sound in it first"));
+        let from = self.edited_slot();
+        let slot = other_slot(from);
+        if self.slot_content(slot) == SlotContent::Empty {
+            self.say_empty(slot);
             return Action::Refused;
         }
-        match self.store_slot(from) {
-            Action::Started => {
-                self.peek = Some(Peek {
-                    back: from,
-                    dirty: self.dirty,
-                });
-                self.recall_slot(to)
-            }
+        let Some(before) = self.shown() else {
+            return Action::Refused;
+        };
+        let changes = self.recent_changes();
+        let step = SlotStep::Hear;
+        let action = match self.run_op(Op::StoreSlot { slot: from, step }) {
+            Action::Started => self.recall(slot, step),
             refused @ (Action::Refused | Action::Confirm(_)) => refused,
+        };
+        if action == Action::Started {
+            self.hold = Hold::Peek(Box::new(Peek {
+                slot,
+                before,
+                changes,
+            }));
         }
+        action
     }
 
     pub(crate) fn end_peek(&mut self) -> Action {
-        match self.peek.as_ref().map(|peek| peek.back) {
-            Some(back) => self.recall_slot(back),
+        // While reconnecting it stays: the new connection ends it.
+        match &self.hold {
+            Hold::Peek(peek) if self.connection.is_connected() => {
+                let op = Op::RecallSlot {
+                    slot: self.edited_slot(),
+                    step: SlotStep::Return,
+                    before: peek.before.clone(),
+                };
+                self.run_op(op)
+            }
+            Hold::Peek(_) | Hold::Free | Hold::Test | Hold::Switch => Action::Refused,
+        }
+    }
+
+    fn recall(&mut self, slot: AbSlot, step: SlotStep) -> Action {
+        match self.chain_snapshot() {
+            Some(before) => self.run_op(Op::RecallSlot { slot, step, before }),
             None => Action::Refused,
         }
     }
 
-    /// A recall that belongs to a peek; `false` when it is an ordinary one.
-    fn peeked(&mut self, slot: AbSlot) -> bool {
-        let Some(peek) = &self.peek else {
-            return false;
-        };
-        self.overlay.clear_chain();
-        if peek.back == slot {
-            self.dirty = peek.dirty;
-            self.peek = None;
+    fn say_empty(&mut self, slot: AbSlot) {
+        let slot = slot_name(slot);
+        self.say(format!("{slot} is empty: store a sound in it first"));
+    }
+
+    fn slot_stored(&mut self, slot: AbSlot, step: SlotStep) {
+        self.slots.set(slot, SlotContent::Stored);
+        self.changes |= Changes::STATE;
+        match step {
+            SlotStep::Store => self.say(format!("Stored in {}", slot_name(slot))),
+            // Only the second store of a switch is for the other slot.
+            SlotStep::Switch if slot != self.edited_slot() => {
+                let from = slot_name(self.edited_slot());
+                self.hold = Hold::Free;
+                self.edit_in(slot);
+                self.say(format!("{} starts as a copy of {from}", slot_name(slot)));
+            }
+            SlotStep::Switch | SlotStep::Hear | SlotStep::Return => {}
         }
-        self.changes |= Changes::PROFILES | Changes::STATE;
-        true
+    }
+
+    fn slot_recalled(&mut self, slot: AbSlot, step: SlotStep, before: Snapshot) {
+        self.slots.set(slot, SlotContent::Stored);
+        self.overlay.clear_chain();
+        self.changes |= Changes::STATE;
+        match step {
+            SlotStep::Hear => self.say(format!("Playing {}", slot_name(slot))),
+            SlotStep::Return => {
+                self.hold = Hold::Free;
+                self.say(format!("Playing {}", slot_name(slot)));
+            }
+            SlotStep::Switch | SlotStep::Store => {
+                self.hold = Hold::Free;
+                self.history.record_alone(before);
+                self.touch();
+                self.edit_in(slot);
+                self.say(format!("Switched to {}", slot_name(slot)));
+            }
+        }
+    }
+
+    /// The daemon refuses a recall only when the slot is empty.
+    fn slot_was_empty(&mut self, slot: AbSlot, step: SlotStep, before: Snapshot) {
+        self.slots.set(slot, SlotContent::Empty);
+        self.changes |= Changes::STATE;
+        match step {
+            SlotStep::Hear => {
+                self.hold = Hold::Free;
+                self.say_empty(slot);
+            }
+            SlotStep::Return => {
+                self.hold = Hold::Free;
+                self.play(before);
+            }
+            SlotStep::Switch | SlotStep::Store => {
+                let step = SlotStep::Switch;
+                if self.run_op(Op::StoreSlot { slot, step }) != Action::Started {
+                    self.hold = Hold::Free;
+                }
+            }
+        }
     }
 
     // ── File dialogs ─────────────────────────────────────────────────────────
@@ -481,8 +590,14 @@ impl Model {
         match result {
             Ok(output) => self.op_succeeded(op, revision, output),
             Err(error) => {
-                if matches!(op, Op::StoreSlot(_) | Op::RecallSlot { .. }) {
-                    self.peek = None;
+                if let (Op::RecallSlot { slot, step, before }, CommandError::Daemon(_)) =
+                    (&op, &error)
+                {
+                    return self.slot_was_empty(*slot, *step, before.clone());
+                }
+                // A peek stays until the new connection ends it.
+                if matches!(self.hold, Hold::Switch) {
+                    self.hold = Hold::Free;
                 }
                 self.fail(&failure_text(&op), &error);
             }
@@ -501,16 +616,32 @@ impl Model {
                     self.changes |= Changes::QUIT;
                 }
             }
-            Op::Load { name } => {
+            Op::Load { name, before } => {
                 self.say(format!("Loaded '{name}'"));
+                self.history.record_alone(before);
                 self.activated(name, revision);
             }
-            Op::Import { path } => {
+            Op::MapDevice {
+                node,
+                profile,
+                before,
+            } => {
+                // The daemon loads it at once for the device in use, but goes on reporting
+                // the profile from before.
+                let active = self.state().and_then(|s| s.active_output.as_deref());
+                if active == Some(node.as_str()) {
+                    self.say(format!("Loaded '{profile}' for this device"));
+                    self.history.record_alone(before);
+                    self.activated(profile, revision);
+                }
+            }
+            Op::Import { path, before, .. } => {
                 let name = match output {
                     OpOutput::Imported(name) => name,
                     OpOutput::Done => path,
                 };
                 self.say(format!("Imported '{name}'"));
+                self.history.record_alone(before);
                 self.activated(name, revision);
             }
             Op::LoadFile { path, before } => {
@@ -546,35 +677,14 @@ impl Model {
                 };
                 self.say(text);
             }
-            Op::StoreSlot(slot) => {
-                match slot {
-                    AbSlot::A => self.slots.a = true,
-                    AbSlot::B => self.slots.b = true,
-                }
-                self.slots.last = Some((slot, revision));
-                if self.peek.is_none() {
-                    self.say(format!("Stored in {}", slot_name(slot)));
-                }
-                self.changes |= Changes::STATE;
-            }
-            Op::RecallSlot { slot, before } => {
-                if self.peeked(slot) {
-                    self.say(format!("Playing {}", slot_name(slot)));
-                    return;
-                }
-                self.history.record_alone(before);
-                self.overlay.clear_chain();
-                self.touch();
-                self.slots.last = Some((slot, self.revision));
-                self.say(format!("Recalled {}", slot_name(slot)));
-            }
+            Op::StoreSlot { slot, step } => self.slot_stored(slot, step),
+            Op::RecallSlot { slot, step, before } => self.slot_recalled(slot, step, before),
         }
     }
 
     /// The chain was replaced by `name`.
     fn activated(&mut self, name: String, revision: u64) {
         self.overlay.clear_chain();
-        self.slots.last = None;
         self.mark_saved(revision);
         self.current = Some(name.clone());
         self.emit(ProfileEvent::Activated { name });
@@ -605,16 +715,30 @@ impl Model {
             return;
         }
         self.current.clone_from(&preset);
-        self.slots.last = None;
         self.changes |= Changes::PROFILES;
         // The first snapshot only tells what was loaded before the GUI started.
         if let Some(name) = preset.filter(|_| !first) {
+            if let Some(before) = self.shown() {
+                self.history.record_alone(before);
+            }
+            self.overlay.clear_chain();
+            self.dirty = false;
+            // Whatever a peek or a switch would go back to is no longer what plays.
+            self.hold = Hold::Free;
+            self.changes |= Changes::STATE;
             self.emit(ProfileEvent::Activated { name });
         }
     }
 }
 
-const fn slot_name(slot: AbSlot) -> &'static str {
+pub(crate) const fn other_slot(slot: AbSlot) -> AbSlot {
+    match slot {
+        AbSlot::A => AbSlot::B,
+        AbSlot::B => AbSlot::A,
+    }
+}
+
+pub(crate) const fn slot_name(slot: AbSlot) -> &'static str {
     match slot {
         AbSlot::A => "A",
         AbSlot::B => "B",
@@ -630,16 +754,17 @@ fn file_name(path: &str) -> String {
 fn failure_text(op: &Op) -> String {
     match op {
         Op::Save { name, .. } => format!("Could not save '{name}'"),
-        Op::Load { name } => format!("Could not load '{name}'"),
+        Op::Load { name, .. } => format!("Could not load '{name}'"),
         Op::Rename { from, .. } => format!("Could not rename '{from}'"),
         Op::Duplicate { from, .. } => format!("Could not duplicate '{from}'"),
         Op::Delete { name, .. } => format!("Could not delete '{name}'"),
-        Op::Import { path } => format!("Could not import {}", file_name(path)),
+        Op::Import { path, .. } => format!("Could not import {}", file_name(path)),
         Op::LoadFile { path, .. } => format!("Could not load {}", file_name(path)),
         Op::ExportLive { path } | Op::ExportSaved { path, .. } | Op::ExportApo { path } => {
             format!("Could not export {}", file_name(path))
         }
-        Op::StoreSlot(slot) => format!("Could not store {}", slot_name(*slot)),
+        Op::StoreSlot { slot, .. } => format!("Could not store {}", slot_name(*slot)),
         Op::RecallSlot { slot, .. } => format!("Could not recall {}", slot_name(*slot)),
+        Op::MapDevice { profile, .. } => format!("Could not set '{profile}' for this device"),
     }
 }

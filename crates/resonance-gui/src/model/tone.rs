@@ -588,11 +588,6 @@ impl ListeningTest {
         self.before.command(self.bands_with(&self.result()), 0.0)
     }
 
-    /// Put back exactly what was there before the test.
-    pub(crate) fn discard(&self) -> Command {
-        self.before.command(self.before.bands.clone(), 0.0)
-    }
-
     fn bands_with(&self, values: &ToneValues) -> Vec<BandState> {
         values.write(&self.before.bands)
     }
@@ -993,11 +988,6 @@ mod tests {
         assert!((s.preamp_db - before.preamp_db).abs() < 1e-12);
         assert_eq!(s.effects, before.effects);
 
-        run(&mut s, test.discard());
-        assert_eq!(s.bands, before.bands);
-        assert_eq!(s.effects, before.effects);
-        assert!(s.enabled && (s.preamp_db - before.preamp_db).abs() < 1e-12);
-
         let again = test.redo();
         assert_eq!(again.progress(), TestProgress::Round { round: 1, total: 8 });
         assert_values(again.result().0, values(&before));
@@ -1022,7 +1012,7 @@ mod tests {
             assert!((preamp_a.max(preamp_b) - before.preamp_db).abs() < 1e-12);
             test.choose(Choice::PreferA);
         }
-        for cmd in [test.variant_state(Variant::A), test.apply(), test.discard()] {
+        for cmd in [test.variant_state(Variant::A), test.apply()] {
             let mut s = before.clone();
             s.preamp_db = -20.0;
             run(&mut s, cmd);

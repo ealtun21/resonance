@@ -27,7 +27,7 @@ use event::{AppEvent, Changes};
 use library::{Action, ProfileEvent};
 use pending::{Overlay, Pending};
 use prefs::Prefs;
-use profiles::{SavedProfile, with_causes};
+use profiles::{IrRef, Phase, SavedProfile, with_causes};
 use resonance_ipc::tray::TrayConfig;
 use resonance_ipc::{AbSlot, Command, DaemonState, Meters};
 use service::{ServiceAction, ServiceEvent, ServiceRequest, ServiceSnapshot};
@@ -45,6 +45,7 @@ const CLIP_HOLD: Duration = Duration::from_millis(250);
 /// Writes of `gui.toml` wait this long, so a window resize is one write.
 const PREFS_DELAY: Duration = Duration::from_millis(500);
 const NOT_CONNECTED: &str = "Not connected to the daemon";
+const TEST_RUNNING: &str = "Finish or stop the listening test first";
 
 /// The last snapshot, without its meters.
 pub(crate) struct Live {
@@ -122,20 +123,46 @@ enum SeenPreset {
     Seen(Option<String>),
 }
 
+/// What the daemon keeps in an A/B slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlotContent {
+    /// At start and after a lost connection: the daemon may have kept the sound.
+    Unknown,
+    Empty,
+    Stored,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Slots {
-    a: bool,
-    b: bool,
-    /// The slot stored or recalled last, and the edit count at that moment.
-    last: Option<(AbSlot, u64)>,
+    a: SlotContent,
+    b: SlotContent,
 }
 
 impl Slots {
-    const EMPTY: Self = Self {
-        a: false,
-        b: false,
-        last: None,
+    const UNKNOWN: Self = Self {
+        a: SlotContent::Unknown,
+        b: SlotContent::Unknown,
     };
+
+    const fn set(&mut self, slot: AbSlot, content: SlotContent) {
+        match slot {
+            AbSlot::A => self.a = content,
+            AbSlot::B => self.b = content,
+        }
+    }
+}
+
+/// Who the live chain belongs to. While it is not the user's, whatever would edit, save or
+/// replace it is refused.
+#[derive(Debug)]
+enum Hold {
+    Free,
+    /// A listening test plays its variants.
+    Test,
+    /// On the way to the other A/B slot.
+    Switch,
+    /// The other slot is heard while a key is held.
+    Peek(Box<library::Peek>),
 }
 
 pub(crate) struct Model {
@@ -159,7 +186,7 @@ pub(crate) struct Model {
     current: Option<String>,
     profile_events: Vec<ProfileEvent>,
     slots: Slots,
-    peek: Option<library::Peek>,
+    hold: Hold,
 
     service: Option<ServiceSnapshot>,
     service_busy: Option<ServiceAction>,
@@ -242,8 +269,8 @@ impl Model {
             seen_preset: SeenPreset::NotYet,
             current: None,
             profile_events: Vec::new(),
-            slots: Slots::EMPTY,
-            peek: None,
+            slots: Slots::UNKNOWN,
+            hold: Hold::Free,
             service: None,
             service_busy: None,
             tray: TrayConfig::default(),
@@ -289,6 +316,10 @@ impl Model {
         self.profiles = demo::profiles();
         self.saved = demo::saved();
         self.mappings = demo::mappings();
+        self.slots = Slots {
+            a: SlotContent::Empty,
+            b: SlotContent::Empty,
+        };
         self.on_state(demo::state());
     }
 
@@ -344,9 +375,13 @@ impl Model {
                         Connection::Connected(live) => Connection::Reconnecting(live),
                         other => other,
                     };
-                // The slots live in the daemon's memory.
-                self.slots = Slots::EMPTY;
-                self.peek = None;
+                // The slots live in the daemon's memory, gone only if it restarted.
+                self.slots = Slots::UNKNOWN;
+                if matches!(self.hold, Hold::Switch) {
+                    self.hold = Hold::Free;
+                }
+                // The control being dragged may vanish without ending its gesture.
+                self.end_gesture();
                 self.changes |= Changes::CONNECTION;
             }
             DaemonEvent::Disconnected => {
@@ -413,6 +448,12 @@ impl Model {
             }));
             self.changes |= Changes::CONNECTION;
             self.request(Request::RefreshPresets);
+            // Which sound plays after the loss is anyone's guess.
+            if let Hold::Peek(peek) = &self.hold {
+                let before = peek.before.clone();
+                self.hold = Hold::Free;
+                self.play(before);
+            }
         }
         self.refresh_view();
     }
@@ -502,19 +543,28 @@ impl Model {
         self.dirty
     }
 
-    pub(crate) fn has_slot(&self, slot: AbSlot) -> bool {
+    pub(crate) const fn slot_content(&self, slot: AbSlot) -> SlotContent {
         match slot {
             AbSlot::A => self.slots.a,
             AbSlot::B => self.slots.b,
         }
     }
 
-    /// The slot whose sound is playing: stored or recalled last, with no edit since.
-    pub(crate) fn active_slot(&self) -> Option<AbSlot> {
-        self.slots
-            .last
-            .filter(|(_, revision)| *revision == self.revision)
-            .map(|(slot, _)| slot)
+    /// The slot the edits belong to.
+    pub(crate) const fn edited_slot(&self) -> AbSlot {
+        self.prefs.edited_slot
+    }
+
+    pub(crate) const fn is_peeking(&self) -> bool {
+        matches!(self.hold, Hold::Peek(_))
+    }
+
+    /// The slot that is audible: the edited one, or the other one during a peek.
+    pub(crate) const fn playing_slot(&self) -> AbSlot {
+        match &self.hold {
+            Hold::Peek(peek) => peek.slot,
+            Hold::Free | Hold::Test | Hold::Switch => self.edited_slot(),
+        }
     }
 
     // ── Status line ──────────────────────────────────────────────────────────
@@ -601,12 +651,11 @@ impl Model {
     }
 
     fn edit_with(&mut self, cmd: Command, expected: impl IntoIterator<Item = Pending>) {
-        if !self.check_connected() {
+        if !self.check_editable() {
             return;
         }
-        let now = self.now();
-        if let Some(live) = self.connection.live() {
-            self.history.record(now, || snapshot(&live.view));
+        if let Some(before) = self.shown() {
+            self.history.record(self.now(), || before);
         }
         self.touch();
         self.send_with(cmd, expected);
@@ -630,7 +679,8 @@ impl Model {
     }
 
     pub(crate) fn undo(&mut self) {
-        if let Some(current) = self.chain_snapshot()
+        if self.check_editable()
+            && let Some(current) = self.shown()
             && let Some(target) = self.history.undo(current)
         {
             self.apply_snapshot(target);
@@ -639,7 +689,8 @@ impl Model {
     }
 
     pub(crate) fn redo(&mut self) {
-        if let Some(current) = self.chain_snapshot()
+        if self.check_editable()
+            && let Some(current) = self.shown()
             && let Some(target) = self.history.redo(current)
         {
             self.apply_snapshot(target);
@@ -649,7 +700,8 @@ impl Model {
 
     /// Replace the chain as one undo step of its own.
     pub(crate) fn restore(&mut self, target: Snapshot) {
-        if let Some(current) = self.chain_snapshot()
+        if self.check_editable()
+            && let Some(current) = self.shown()
             && current != target
         {
             self.history.record_alone(current);
@@ -657,23 +709,54 @@ impl Model {
         }
     }
 
-    /// The editable chain as shown, while connected.
+    /// The chain as shown, while connected.
     pub(crate) fn chain_snapshot(&mut self) -> Option<Snapshot> {
-        self.check_connected()
-            .then(|| self.connection.state().map(snapshot))
-            .flatten()
+        self.check_connected().then(|| self.shown()).flatten()
+    }
+
+    fn shown(&self) -> Option<Snapshot> {
+        let state = self.state()?;
+        Some(Snapshot {
+            preamp_db: state.preamp_db,
+            enabled: state.enabled,
+            bands: state.bands.clone(),
+            effects: state.effects.clone(),
+            dither_bits: state.dither_bits,
+            phase: Phase::from_linear(state.phase_mode_linear),
+            convolution: match self.overlay.convolution() {
+                Some(asked) => asked.clone(),
+                None => state.convolution.as_ref().map(IrRef::from),
+            },
+            slot: self.edited_slot(),
+        })
     }
 
     fn apply_snapshot(&mut self, target: Snapshot) {
+        self.touch();
+        self.edit_in(target.slot);
+        self.play(target);
+    }
+
+    /// Make a chain audible without counting it as an edit.
+    fn play(&mut self, target: Snapshot) {
+        let Some(shown) = self.shown() else {
+            return;
+        };
+        // `ApplyState` rebuilds the chain with the impulse response loaded at that moment, so
+        // that one comes first and the chain is rebuilt only once.
+        if target.convolution != shown.convolution {
+            self.play_convolution(target.convolution, shown.convolution);
+        }
         let Snapshot {
             preamp_db,
             enabled,
             bands,
             effects,
             dither_bits,
+            phase,
+            convolution: _,
+            slot: _,
         } = target;
-        let dither_changes = self.state().is_some_and(|s| s.dither_bits != dither_bits);
-        self.touch();
         self.send_with(
             Command::ApplyState {
                 preamp_db,
@@ -688,13 +771,39 @@ impl Model {
                 Pending::Effects(effects),
             ],
         );
-        // `ApplyState` leaves the dither alone.
-        if dither_changes {
+        // `ApplyState` leaves these alone.
+        if dither_bits != shown.dither_bits {
             self.send_with(
                 Command::SetDither { bits: dither_bits },
                 [Pending::Dither(dither_bits)],
             );
         }
+        if phase != shown.phase {
+            let linear = phase == Phase::Linear;
+            self.send_with(Command::SetPhaseMode { linear }, [Pending::Phase(phase)]);
+        }
+    }
+
+    fn play_convolution(&mut self, target: Option<IrRef>, shown: Option<IrRef>) {
+        match &target {
+            None => self.send(Command::ClearConvolutionIr),
+            Some(IrRef { path, enabled }) => {
+                let loaded = shown.filter(|ir| ir.path == *path);
+                if loaded.is_none() {
+                    self.send(Command::SetConvolutionIr { path: path.clone() });
+                }
+                // A fresh one starts enabled.
+                if loaded.is_none_or(|ir| ir.enabled) != *enabled {
+                    self.send(Command::SetConvolutionEnabled { enabled: *enabled });
+                }
+            }
+        }
+        self.expect([Pending::Convolution(target)]);
+    }
+
+    /// From now on the edits belong to `slot`.
+    fn edit_in(&mut self, slot: AbSlot) {
+        self.update_prefs(|prefs| prefs.edited_slot = slot);
     }
 
     /// The chain now differs from what is saved.
@@ -702,6 +811,18 @@ impl Model {
         self.dirty = true;
         self.revision += 1;
         self.changes = Changes::union(self.changes, Changes::STATE);
+    }
+
+    /// Whether the live chain is the user's to change, save or replace. Says why not.
+    fn check_editable(&mut self) -> bool {
+        let reason = match self.hold {
+            Hold::Free => return self.check_connected(),
+            Hold::Test => TEST_RUNNING,
+            Hold::Switch => "Still switching slots: try again",
+            Hold::Peek(_) => "Let go of Space first",
+        };
+        self.say_error(reason);
+        false
     }
 
     fn check_connected(&mut self) -> bool {
@@ -731,22 +852,17 @@ impl Model {
             self.say("Demo mode: nothing is saved or loaded");
             return Action::Refused;
         }
-        if !self.check_connected() {
+        let ready = if op.uses_live_chain() {
+            self.check_editable()
+        } else {
+            self.check_connected()
+        };
+        if !ready {
             return Action::Refused;
         }
         let revision = self.revision;
         self.request(Request::Run { op, revision });
         Action::Started
-    }
-}
-
-fn snapshot(state: &DaemonState) -> Snapshot {
-    Snapshot {
-        preamp_db: state.preamp_db,
-        enabled: state.enabled,
-        bands: state.bands.clone(),
-        effects: state.effects.clone(),
-        dither_bits: state.dither_bits,
     }
 }
 

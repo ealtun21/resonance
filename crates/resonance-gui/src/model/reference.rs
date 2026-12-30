@@ -1353,10 +1353,16 @@ impl ReferenceModel {
         if let Some(name) = profile
             && !first
         {
-            self.abandon_fetches();
-            self.state.restore_measurement_for(name);
-            self.fit_inputs_changed();
+            self.on_profile_loaded(name);
         }
+    }
+
+    /// `profile` was loaded, perhaps again to go back to what is saved.
+    pub(crate) fn on_profile_loaded(&mut self, profile: &str) {
+        self.last_profile = LastProfile::Seen(Some(profile.to_owned()));
+        self.abandon_fetches();
+        self.state.restore_measurement_for(profile);
+        self.fit_inputs_changed();
     }
 
     /// Call this before [`on_profile_changed`](Self::on_profile_changed) for the state that

@@ -17,7 +17,6 @@ use crate::kit::{
     PlotFill, ScrollArea, SearchBox, Segmented, Select, SelectStyle, Series, Tag, TagTone,
     TextInput, TextInputState,
 };
-use crate::model::Model;
 use crate::model::actions::DeviceRow;
 use crate::model::browser::{ExportSource, Purpose};
 use crate::model::event::Changes;
@@ -25,9 +24,10 @@ use crate::model::format;
 use crate::model::labels::{
     DevicePresence, bands_meta, device_sub_line, device_transport, plural_s,
 };
-use crate::model::library::Action;
+use crate::model::library::{Action, other_slot, slot_name};
 use crate::model::prefs::UiMode;
 use crate::model::profiles::{Change, ProfileName, ProfileSummary, SavedProfile};
+use crate::model::{Model, SlotContent};
 use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint, Tokens};
 
 /// How the two columns share the width.
@@ -68,10 +68,6 @@ pub(crate) struct Presets {
     /// The profile under the pointer; the preview shows it instead of the loaded one.
     hovered: Option<String>,
     previewed: Option<Previewed>,
-    /// The slot the edits belong to.
-    slot: AbSlot,
-    /// Space is down and the other slot plays.
-    hearing: bool,
 }
 
 impl Presets {
@@ -113,8 +109,6 @@ impl Presets {
             rename: None,
             hovered: None,
             previewed: None,
-            slot: AbSlot::A,
-            hearing: false,
         }
     }
 
@@ -196,47 +190,13 @@ impl Presets {
 
     // ── A/B ──────────────────────────────────────────────────────────────────
 
-    /// The slot the edits belong to. The daemon forgets both when it restarts.
-    fn edited_slot(&self, model: &Model) -> AbSlot {
-        if model.has_slot(AbSlot::A) || model.has_slot(AbSlot::B) {
-            self.slot
-        } else {
-            AbSlot::A
-        }
+    fn start_hearing(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run(window, cx, Model::start_peek);
     }
 
-    fn choose_slot(&mut self, to: AbSlot, window: &mut Window, cx: &mut Context<Self>) {
-        let from = self.edited_slot(self.app.model(cx));
-        if from == to {
-            return;
-        }
-        let action = self
-            .app
-            .update(cx, |session| session.model.switch_slot(from, to));
-        if action == Action::Started {
-            self.slot = to;
-        }
-        // So that Space is for listening again, not for the segment.
-        window.focus(&self.focus, cx);
-        cx.notify();
-    }
-
-    fn start_hearing(&mut self, cx: &mut Context<Self>) {
-        let from = self.edited_slot(self.app.model(cx));
-        let action = self
-            .app
-            .update(cx, |session| session.model.start_peek(from, other(from)));
-        if action == Action::Started {
-            self.slot = from;
-            self.hearing = true;
-        }
-        cx.notify();
-    }
-
-    fn stop_hearing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.hearing) {
+    fn stop_hearing(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.app.model(cx).is_peeking() {
             self.run(window, cx, Model::end_peek);
-            cx.notify();
         }
     }
 
@@ -247,8 +207,8 @@ impl Presets {
             return;
         }
         cx.stop_propagation();
-        if !event.is_held && !self.hearing {
-            self.start_hearing(cx);
+        if !event.is_held && !self.app.model(cx).is_peeking() {
+            self.start_hearing(window, cx);
         }
     }
 
@@ -808,31 +768,20 @@ impl Presets {
     fn render_compare(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
         let model = self.app.model(cx);
-        let edited = self.edited_slot(model);
-        let spare = other(edited);
-        let playing = if self.hearing { spare } else { edited };
-        let (here, there) = (slot_name(edited), slot_name(spare));
-        let hint = if model.has_slot(spare) {
-            format!("{here} = current edits · {there} = stored sound · hold Space to hear {there}")
-        } else {
-            format!("{there} is empty · store the current sound there to compare")
+        let there = slot_name(other_slot(model.edited_slot()));
+        let slots = slot_controls(&self.app, Some(&self.focus), cx);
+        let hint = match model.slot_content(other_slot(model.edited_slot())) {
+            SlotContent::Empty => slots.hint,
+            SlotContent::Stored | SlotContent::Unknown => {
+                format!("{} · hold Space to hear {there}", slots.hint)
+            }
         };
         Card::new().flex_none().child(
             div()
                 .flex()
                 .items_center()
                 .gap(t.space.s12)
-                .child(
-                    Segmented::new("slots", slot_index(playing))
-                        .size(ControlSize::H30)
-                        .label("Slot that plays")
-                        .option("A")
-                        .option("B")
-                        .on_change(cx.listener(|this, index: &usize, window, cx| {
-                            let to = if *index == 0 { AbSlot::A } else { AbSlot::B };
-                            this.choose_slot(to, window, cx);
-                        })),
-                )
+                .child(slots.switch)
                 .child(
                     div()
                         .flex()
@@ -847,17 +796,7 @@ impl Presets {
                         )
                         .child(note(hint, t)),
                 )
-                .child(
-                    Button::new("store", format!("Store in {there}"))
-                        .tooltip(format!("Keep the current sound in {there}"))
-                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                            this.slot = edited;
-                            if !event.is_keyboard() {
-                                window.focus(&this.focus, cx);
-                            }
-                            this.run(window, cx, |model| model.store_slot(spare));
-                        })),
-                ),
+                .child(slots.store),
         )
     }
 
@@ -1039,17 +978,66 @@ impl Presets {
     }
 }
 
-const fn other(slot: AbSlot) -> AbSlot {
-    match slot {
-        AbSlot::A => AbSlot::B,
-        AbSlot::B => AbSlot::A,
-    }
+/// The A | B switch, what the slots hold, and the button that fills the other one. The
+/// Presets and Effects pages show the same.
+pub(super) struct SlotControls {
+    pub(super) switch: Segmented,
+    pub(super) hint: String,
+    pub(super) store: Button,
 }
 
-const fn slot_name(slot: AbSlot) -> &'static str {
-    match slot {
-        AbSlot::A => "A",
-        AbSlot::B => "B",
+/// `focus` gets the keyboard after a click, so that Space is for the page again and not for
+/// the control.
+pub(super) fn slot_controls(
+    app: &AppHandle,
+    focus: Option<&FocusHandle>,
+    cx: &App,
+) -> SlotControls {
+    let model = app.model(cx);
+    let edited = model.edited_slot();
+    let spare = other_slot(edited);
+    let (here, there) = (slot_name(edited), slot_name(spare));
+    let hint = match model.slot_content(spare) {
+        SlotContent::Stored => format!("{here} = current edits · {there} = stored sound"),
+        SlotContent::Unknown => {
+            format!("{here} = current edits · {there} may hold a sound from before")
+        }
+        SlotContent::Empty => {
+            format!("{there} is empty · store the current sound there to compare")
+        }
+    };
+    let switch = {
+        let (app, focus) = (app.clone(), focus.cloned());
+        Segmented::new("slots", slot_index(model.playing_slot()))
+            .size(ControlSize::H30)
+            .label("Slot that plays")
+            .option("A")
+            .option("B")
+            .on_change(move |index: &usize, window, cx| {
+                let to = if *index == 0 { AbSlot::A } else { AbSlot::B };
+                let action = app.update(cx, |session| session.model.switch_slot(to));
+                confirm::resolve(&app, action, window, cx);
+                if let Some(focus) = &focus {
+                    window.focus(focus, cx);
+                }
+            })
+    };
+    let store = {
+        let (app, focus) = (app.clone(), focus.cloned());
+        Button::new("store", format!("Store in {there}"))
+            .tooltip(format!("Keep the current sound in {there}"))
+            .on_click(move |event: &ClickEvent, window, cx| {
+                if let Some(focus) = focus.as_ref().filter(|_| !event.is_keyboard()) {
+                    window.focus(focus, cx);
+                }
+                let action = app.update(cx, |session| session.model.store_in_other_slot());
+                confirm::resolve(&app, action, window, cx);
+            })
+    };
+    SlotControls {
+        switch,
+        hint,
+        store,
     }
 }
 

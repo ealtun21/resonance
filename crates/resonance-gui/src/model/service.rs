@@ -164,8 +164,7 @@ fn run(
             Ok(ServiceRequest::SaveTray(config)) => {
                 Some(ServiceEvent::TraySaved(backend.save_tray(&config)))
             }
-            Ok(ServiceRequest::Flush(_)) => None,
-            Err(RecvTimeoutError::Timeout) => None,
+            Ok(ServiceRequest::Flush(_)) | Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return,
         };
         if let Some(event) = event

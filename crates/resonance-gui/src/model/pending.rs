@@ -1,6 +1,7 @@
 //! Values the user just set, shown until the daemon reports them back. Without
 //! this a dragged slider would jump back to each older snapshot.
 
+use super::profiles::{IrRef, Phase};
 use resonance_ipc::{BandState, Command, DaemonState, EffectsState, FxEffectId};
 use std::time::{Duration, Instant};
 
@@ -16,10 +17,25 @@ pub(super) enum Pending {
     Effects(EffectsState),
     Bands(Vec<BandState>),
     Dither(Option<u32>),
-    AppVolume { key: String, volume: f64 },
-    AppMute { key: String, muted: bool },
-    SinkVolume { name: String, volume: f64 },
-    SinkMute { name: String, muted: bool },
+    Phase(Phase),
+    /// Shown only where the daemon has the details already: not for a file still loading.
+    Convolution(Option<IrRef>),
+    AppVolume {
+        key: String,
+        volume: f64,
+    },
+    AppMute {
+        key: String,
+        muted: bool,
+    },
+    SinkVolume {
+        name: String,
+        volume: f64,
+    },
+    SinkMute {
+        name: String,
+        muted: bool,
+    },
 }
 
 impl Pending {
@@ -39,7 +55,9 @@ impl Pending {
             | Self::Power(_)
             | Self::Effects(_)
             | Self::Bands(_)
-            | Self::Dither(_) => true,
+            | Self::Dither(_)
+            | Self::Phase(_)
+            | Self::Convolution(_) => true,
             Self::AppVolume { .. }
             | Self::AppMute { .. }
             | Self::SinkVolume { .. }
@@ -57,6 +75,13 @@ impl Pending {
             | (Self::Preamp(_), Command::SetPreamp { .. })
             | (Self::Power(_), Command::SetPower { .. })
             | (Self::Dither(_), Command::SetDither { .. })
+            | (Self::Phase(_), Command::SetPhaseMode { .. })
+            | (
+                Self::Convolution(_),
+                Command::SetConvolutionIr { .. }
+                | Command::ClearConvolutionIr
+                | Command::SetConvolutionEnabled { .. },
+            )
             | (
                 Self::Effects(_),
                 Command::SetEffectIntensity { .. } | Command::SetEffectEnabled { .. },
@@ -92,6 +117,8 @@ impl Pending {
             }),
             Self::Bands(bands) => *bands == s.bands,
             Self::Dither(bits) => *bits == s.dither_bits,
+            Self::Phase(phase) => *phase == Phase::from_linear(s.phase_mode_linear),
+            Self::Convolution(ir) => *ir == s.convolution.as_ref().map(IrRef::from),
             Self::AppVolume { key, volume } => {
                 let mut apps = s.apps.iter();
                 apps.find(|a| a.key == *key)
@@ -124,6 +151,13 @@ impl Pending {
             Self::Effects(effects) => s.effects = effects.clone(),
             Self::Bands(bands) => s.bands.clone_from(bands),
             Self::Dither(bits) => s.dither_bits = *bits,
+            Self::Phase(phase) => s.phase_mode_linear = *phase == Phase::Linear,
+            Self::Convolution(None) => s.convolution = None,
+            Self::Convolution(Some(ir)) => {
+                if let Some(loaded) = s.convolution.as_mut().filter(|c| c.path == ir.path) {
+                    loaded.enabled = ir.enabled;
+                }
+            }
             Self::AppVolume { key, volume } => {
                 for app in s.apps.iter_mut().filter(|a| a.key == *key) {
                     app.volume = *volume;
@@ -185,6 +219,14 @@ impl Overlay {
 
     pub(super) fn clear(&mut self) {
         self.0.clear();
+    }
+
+    /// The impulse response asked for, which can still be loading.
+    pub(super) fn convolution(&self) -> Option<&Option<IrRef>> {
+        self.0.iter().find_map(|(p, _)| match p {
+            Pending::Convolution(ir) => Some(ir),
+            _ => None,
+        })
     }
 
     /// `command` failed: the daemon's own values win again.
