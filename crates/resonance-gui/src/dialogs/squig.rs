@@ -339,8 +339,16 @@ fn ordered(sources: &[SourceMeta]) -> Vec<&SourceMeta> {
     sources
 }
 
-/// The squig.link sites to search, each switched on or off.
-pub(super) fn sources_footer(app: &AppHandle, cx: &App) -> impl IntoElement + use<> {
+/// The squig.link sites to search, each switched on or off. A low window folds them away,
+/// so the list above keeps its height.
+pub(super) fn sources_footer(
+    app: &AppHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    let low = window.viewport_size().height < cx.theme().size.dialog_tall_h;
+    let unfolded = window.use_keyed_state("sources-unfolded", cx, |_, _| false);
+    let open = !low || *unfolded.read(cx);
     let t = cx.theme();
     let sources = app
         .read(cx)
@@ -372,6 +380,27 @@ pub(super) fn sources_footer(app: &AppHandle, cx: &App) -> impl IntoElement + us
             })
     });
     let enabled = sources.iter().filter(|source| source.enabled).count();
+    let count = format!("{enabled} of {}", sources.len());
+    let title = if low {
+        let toggle = Button::new("sources-toggle", format!("Sources ({count})"))
+            .ghost()
+            .size(ControlSize::H26)
+            .icon(if open { Icon::CaretUp } else { Icon::CaretDown })
+            .tooltip("Show or hide the squig.link sources")
+            .on_click(move |_, _, cx| {
+                unfolded.update(cx, |unfolded, cx| {
+                    *unfolded = !*unfolded;
+                    cx.notify();
+                });
+            });
+        div()
+            .flex()
+            .debug_selector(|| "sources-toggle".into())
+            .child(toggle)
+            .into_any_element()
+    } else {
+        Kicker::new("Sources").note(count).into_any_element()
+    };
     div()
         .flex()
         .flex_col()
@@ -383,11 +412,7 @@ pub(super) fn sources_footer(app: &AppHandle, cx: &App) -> impl IntoElement + us
                 .flex()
                 .items_center()
                 .gap(t.space.s4)
-                .child(
-                    div().flex_1().child(
-                        Kicker::new("Sources").note(format!("{enabled} of {}", sources.len())),
-                    ),
-                )
+                .child(div().flex_1().flex().child(title))
                 .child(select(
                     "All",
                     "Enable every squig.link source",
@@ -404,7 +429,7 @@ pub(super) fn sources_footer(app: &AppHandle, cx: &App) -> impl IntoElement + us
                     SourceSelection::Default,
                 )),
         )
-        .children((!sources.is_empty()).then(|| {
+        .children((open && !sources.is_empty()).then(|| {
             ScrollArea::new("sources").h(t.height.input * 3.0).child(
                 div()
                     .flex()
@@ -642,7 +667,7 @@ impl Render for SquigBrowser {
             )
             .child(status_line(&self.app, count, cx))
             .child(list)
-            .child(sources_footer(&self.app, cx))
+            .child(sources_footer(&self.app, window, cx))
     }
 }
 
@@ -751,6 +776,19 @@ pub(super) mod tests {
             .map(|source| source.name.as_str())
             .collect();
         assert_eq!(names, ["aden", "Bee", "Arc", "zed"]);
+    }
+
+    #[gpui::test]
+    fn a_low_window_folds_the_sources(cx: &mut TestAppContext) {
+        let (session, _requests) = session();
+        let (app, _bar, cx) = testing::open(cx, session, ReferenceBar::new);
+        cx.simulate_resize(size(px(700.0), px(500.0)));
+        cx.update(|window, cx| open(&app, window, cx));
+        cx.run_until_parked();
+        hear_catalogue(&app, cx);
+        assert!(testing::shown(cx, "sources-toggle"));
+        cx.simulate_resize(size(px(900.0), px(700.0)));
+        assert!(!testing::shown(cx, "sources-toggle"));
     }
 
     #[gpui::test]

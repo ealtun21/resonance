@@ -438,7 +438,7 @@ impl Render for ManageTargets {
         match self.tab {
             Tab::Targets | Tab::Measurements => body
                 .child(self.catalogue(cx))
-                .child(sources_footer(&self.app, cx)),
+                .child(sources_footer(&self.app, window, cx)),
             Tab::Yours => body.child(self.library(cx)),
         }
     }
