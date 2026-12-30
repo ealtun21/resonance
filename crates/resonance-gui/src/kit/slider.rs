@@ -194,11 +194,16 @@ impl ValueRange {
 
 /// Whole notches in a wheel event; parts of one add up in `carry` (pixels) until they
 /// make one.
-pub(crate) fn wheel_steps(delta: ScrollDelta, carry: &mut f32) -> f64 {
-    *carry += match delta {
-        ScrollDelta::Lines(lines) => lines.y / LINES_PER_NOTCH * WHEEL_NOTCH,
-        ScrollDelta::Pixels(pixels) => pixels.y.as_f32(),
+pub(crate) fn wheel_steps(delta: ScrollDelta, step: Step, carry: &mut f32) -> f64 {
+    let (x, y) = match delta {
+        ScrollDelta::Lines(lines) => {
+            let pixels = WHEEL_NOTCH / LINES_PER_NOTCH;
+            (lines.x * pixels, lines.y * pixels)
+        }
+        ScrollDelta::Pixels(pixels) => (pixels.x.as_f32(), pixels.y.as_f32()),
     };
+    // Linux turns the wheel sideways while Shift is held.
+    *carry += if step == Step::Fine && y == 0.0 { x } else { y };
     let notches = (*carry / WHEEL_NOTCH).trunc();
     *carry -= notches * WHEEL_NOTCH;
     f64::from(notches)
@@ -229,11 +234,12 @@ impl Wheel {
             return None;
         }
         let from = self.ahead.unwrap_or(drawn);
-        let steps = wheel_steps(event.delta, &mut self.carry);
+        let step = Step::for_modifiers(event.modifiers);
+        let steps = wheel_steps(event.delta, step, &mut self.carry);
         if steps == 0.0 {
             return Some((from, from));
         }
-        let to = range.stepped(from, steps, Step::for_modifiers(event.modifiers));
+        let to = range.stepped(from, steps, step);
         self.ahead = Some(to);
         Some((from, to))
     }
@@ -984,24 +990,41 @@ mod tests {
     fn wheel_notches() {
         let mut carry = 0.0;
         assert_eq!(
-            wheel_steps(ScrollDelta::Lines(point(0.0, 3.0)), &mut carry),
+            wheel_steps(
+                ScrollDelta::Lines(point(0.0, 3.0)),
+                Step::Coarse,
+                &mut carry
+            ),
             1.0
         );
         assert_eq!(
-            wheel_steps(ScrollDelta::Lines(point(0.0, -6.0)), &mut carry),
+            wheel_steps(
+                ScrollDelta::Lines(point(0.0, -6.0)),
+                Step::Coarse,
+                &mut carry
+            ),
             -2.0
         );
         let half = ScrollDelta::Lines(point(0.0, -1.5));
-        assert_eq!(wheel_steps(half, &mut carry), 0.0);
-        assert_eq!(wheel_steps(half, &mut carry), -1.0);
+        assert_eq!(wheel_steps(half, Step::Coarse, &mut carry), 0.0);
+        assert_eq!(wheel_steps(half, Step::Coarse, &mut carry), -1.0);
         assert_eq!(
-            wheel_steps(ScrollDelta::Lines(point(2.0, 0.0)), &mut carry),
+            wheel_steps(
+                ScrollDelta::Lines(point(2.0, 0.0)),
+                Step::Coarse,
+                &mut carry
+            ),
             0.0
         );
         let pixels = |y: f32| ScrollDelta::Pixels(point(px(0.0), px(y)));
-        assert_eq!(wheel_steps(pixels(20.0), &mut carry), 0.0);
-        assert_eq!(wheel_steps(pixels(20.0), &mut carry), 1.0);
-        assert_eq!(wheel_steps(pixels(-70.0), &mut carry), -2.0);
+        assert_eq!(wheel_steps(pixels(20.0), Step::Coarse, &mut carry), 0.0);
+        assert_eq!(wheel_steps(pixels(20.0), Step::Coarse, &mut carry), 1.0);
+        assert_eq!(wheel_steps(pixels(-70.0), Step::Coarse, &mut carry), -2.0);
+        // Sideways turns count with Shift only.
+        let sideways = ScrollDelta::Pixels(point(px(30.0), px(0.0)));
+        let mut carry = 0.0;
+        assert_eq!(wheel_steps(sideways, Step::Coarse, &mut carry), 0.0);
+        assert_eq!(wheel_steps(sideways, Step::Fine, &mut carry), 1.0);
     }
 
     #[test]

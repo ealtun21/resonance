@@ -1682,3 +1682,22 @@ fn every_notch_of_a_fast_wheel_turn_counts(cx: &mut TestAppContext) {
         assert!(close(value, 11.0), "{control}: from 10 to {value}");
     }
 }
+
+#[gpui::test]
+fn shift_and_the_wheel_make_fine_steps(cx: &mut TestAppContext) {
+    let (host, cx) = pair(cx, 50.0, PERCENT, Fill::FromMin);
+    for control in ["slider", "number"] {
+        let at = center(cx, control);
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        set_value(cx, &host, 50.0);
+        // With Shift held the turn arrives on the other axis.
+        cx.simulate_event(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Lines(point(NOTCH, 0.0)),
+            modifiers: Modifiers::shift(),
+            ..ScrollEvent::default()
+        });
+        let value = host.read_with(cx, |host, _| host.state.gesture.value);
+        assert!(close(value, 50.1), "{control}: {value}");
+    }
+}
