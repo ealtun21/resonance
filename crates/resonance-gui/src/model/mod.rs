@@ -423,6 +423,8 @@ impl Model {
             }
             DaemonEvent::Profiles { names, saved } => {
                 self.profiles = names;
+                self.profiles
+                    .sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));
                 if let Some(saved) = saved {
                     self.saved = saved;
                 }

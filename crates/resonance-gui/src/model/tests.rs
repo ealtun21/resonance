@@ -971,6 +971,20 @@ fn an_error_stays_until_the_next_message() {
 }
 
 #[test]
+fn profiles_are_listed_without_regard_to_case() {
+    let mut rig = Rig::new();
+    let names = ["Bass boost", "Rumble cut", "bass-shelf", "pop"];
+    rig.daemon(DaemonEvent::Profiles {
+        names: names.map(str::to_owned).into(),
+        saved: None,
+    });
+    assert_eq!(
+        rig.model.profiles(),
+        ["Bass boost", "bass-shelf", "pop", "Rumble cut"]
+    );
+}
+
+#[test]
 fn messages_name_a_file_without_its_folder() {
     let mut rig = Rig::new();
     rig.model.set_preamp(-3.0);
