@@ -12,28 +12,50 @@ use crate::theme::{ActiveTheme, TextRole, TextStyleExt};
 const LOAD_HIGH: f32 = 0.5;
 const LOAD_TOO_HIGH: f32 = 0.8;
 
-/// What the bar shows of the meters, to redraw only when that changes: the meters
-/// themselves come 30 times a second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Load {
+    #[default]
+    Fine,
+    High,
+    TooHigh,
+}
+
+/// What the bar shows of the meters. The bar draws from this copy and never reads the
+/// meters while drawing: a window is redrawn for every change of what its draw read,
+/// and the meters change 30 times a second.
 #[derive(Debug, PartialEq, Default)]
 struct Readout {
     clipping: bool,
-    /// In, out and load as written; none in Simple mode, which shows the lamp only.
-    levels: Option<[String; 3]>,
+    /// In, out and load as written.
+    levels: [String; 3],
+    load: Load,
 }
 
 impl Readout {
-    fn of(meters: &Meters, mode: UiMode) -> Self {
+    fn of(meters: &Meters) -> Self {
         let frame = &meters.frame.meters;
         Self {
             clipping: meters.clipping,
-            levels: match mode {
-                UiMode::Simple => None,
-                UiMode::Advanced => Some([
-                    format::level(frame.in_peak),
-                    format::level(frame.out_peak),
-                    format::load(frame.dsp_load),
-                ]),
+            levels: [
+                format::level(frame.in_peak),
+                format::level(frame.out_peak),
+                format::load(frame.dsp_load),
+            ],
+            load: if frame.dsp_load > LOAD_TOO_HIGH {
+                Load::TooHigh
+            } else if frame.dsp_load > LOAD_HIGH {
+                Load::High
+            } else {
+                Load::Fine
             },
+        }
+    }
+
+    /// Whether the bar looks different with `new`. Simple mode shows the lamp only.
+    fn differs_on_screen(&self, new: &Self, mode: UiMode) -> bool {
+        match mode {
+            UiMode::Simple => self.clipping != new.clipping,
+            UiMode::Advanced => self != new,
         }
     }
 }
@@ -41,6 +63,8 @@ impl Readout {
 pub(super) struct StatusBar {
     app: AppHandle,
     shown: Readout,
+    #[cfg(test)]
+    pub(super) draws: usize,
 }
 
 impl StatusBar {
@@ -50,9 +74,12 @@ impl StatusBar {
             cx,
         );
         cx.observe(app.meters(), |this, meters, cx| {
-            let readout = Readout::of(meters.read(cx), this.app.read(cx).mode());
-            if readout != this.shown {
-                this.shown = readout;
+            let readout = Readout::of(meters.read(cx));
+            let redraw = this
+                .shown
+                .differs_on_screen(&readout, this.app.read(cx).mode());
+            this.shown = readout;
+            if redraw {
                 cx.notify();
             }
         })
@@ -60,12 +87,18 @@ impl StatusBar {
         Self {
             app,
             shown: Readout::default(),
+            #[cfg(test)]
+            draws: 0,
         }
     }
 }
 
 impl Render for StatusBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.draws += 1;
+        }
         let t = cx.theme();
         let session = self.app.read(cx);
         let model = &session.model;
@@ -105,20 +138,18 @@ impl Render for StatusBar {
             ),
             None => div().flex_none().child(labels::backend_label()),
         }];
-        let readout = Readout::of(self.app.meters().read(cx), session.mode());
-        if let (Some(state), Some([input, output, load])) = (state, readout.levels) {
+        let readout = &self.shown;
+        if let (Some(state), UiMode::Advanced) = (state, session.mode()) {
+            let [input, output, load] = readout.levels.clone();
             let level = if readout.clipping {
                 t.cut
             } else {
                 t.neutral.s200
             };
-            let dsp_load = self.app.meters().read(cx).frame.meters.dsp_load;
-            let load_color = if dsp_load > LOAD_TOO_HIGH {
-                t.cut
-            } else if dsp_load > LOAD_HIGH {
-                t.warn
-            } else {
-                t.neutral.s200
+            let load_color = match readout.load {
+                Load::TooHigh => t.cut,
+                Load::High => t.warn,
+                Load::Fine => t.neutral.s200,
             };
             left.extend([
                 div().flex_none().child(labels::channel_count_label(

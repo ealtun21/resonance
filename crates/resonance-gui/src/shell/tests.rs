@@ -377,6 +377,28 @@ fn simple_mode_has_no_history_buttons_and_no_levels(cx: &mut TestAppContext) {
     assert!(shown(cx, "history"));
 }
 
+#[gpui::test]
+fn meters_redraw_the_status_bar_only_when_it_shows_them(cx: &mut TestAppContext) {
+    let (app, shell, cx) = shell(cx, Session::sample());
+    // Feeds a meter frame and says how often the bar has been drawn so far.
+    let level = |cx: &mut VisualTestContext, in_peak: f32| {
+        let mut state = demo::state();
+        state.meters.in_peak = in_peak;
+        let event = AppEvent::Daemon(DaemonEvent::State(Box::new(state)));
+        cx.update(|_, cx| app.update(cx, |session| session.apply_event(event)));
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, cx| shell.status.read(cx).draws)
+    };
+    // Simple mode shows the lamp only.
+    let before = level(cx, 0.1);
+    assert_eq!(level(cx, 0.2), before);
+
+    cx.update(|_, cx| app.update(cx, |session| session.set_mode(UiMode::Advanced)));
+    cx.run_until_parked();
+    let before = level(cx, 0.3);
+    assert!(level(cx, 0.4) > before);
+}
+
 actions!(shell_tests, [Probe]);
 
 #[gpui::test]
