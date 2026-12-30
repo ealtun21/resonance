@@ -468,6 +468,7 @@ impl Model {
                     AbSlot::A => self.slots.a = true,
                     AbSlot::B => self.slots.b = true,
                 }
+                self.slots.last = Some((slot, revision));
                 self.say(format!("Stored in {}", slot_name(slot)));
                 self.changes |= Changes::STATE;
             }
@@ -475,6 +476,7 @@ impl Model {
                 self.history.record_alone(before);
                 self.overlay.clear_chain();
                 self.touch();
+                self.slots.last = Some((slot, self.revision));
                 self.say(format!("Recalled {}", slot_name(slot)));
             }
         }
@@ -483,6 +485,7 @@ impl Model {
     /// The chain was replaced by `name`.
     fn activated(&mut self, name: String, revision: u64) {
         self.overlay.clear_chain();
+        self.slots.last = None;
         self.mark_saved(revision);
         self.current = Some(name.clone());
         self.emit(ProfileEvent::Activated { name });
@@ -513,6 +516,7 @@ impl Model {
             return;
         }
         self.current.clone_from(&preset);
+        self.slots.last = None;
         self.changes |= Changes::PROFILES;
         // The first snapshot only tells what was loaded before the GUI started.
         if let Some(name) = preset.filter(|_| !first) {
