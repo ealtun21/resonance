@@ -103,6 +103,9 @@ fn nudge(
 pub(super) struct ScrollbarState {
     /// Thumb start and pointer position when the drag began.
     drag: Option<(f32, Pixels)>,
+    /// Another button was used during the drag. Wayland then stops reporting the left
+    /// one, so only its release ends the drag.
+    chorded: bool,
 }
 
 const fn along(bar: Bar, position: Point<Pixels>) -> Pixels {
@@ -191,6 +194,7 @@ pub(super) fn scrollbar(
                         window.capture_pointer(hitbox.id);
                         state.update(cx, |state, cx| {
                             state.drag = Some((from, along(bar, event.position)));
+                            state.chorded = false;
                             cx.notify();
                         });
                     }
@@ -204,7 +208,7 @@ pub(super) fn scrollbar(
                         let Some((from, origin)) = state.read(cx).drag else {
                             return;
                         };
-                        if event.pressed_button == Some(MouseButton::Left) {
+                        if event.pressed_button.is_some() || state.read(cx).chorded {
                             let travel = (along(bar, event.position) - origin).as_f32();
                             scroll_to(from + travel, window);
                         } else {
@@ -216,15 +220,17 @@ pub(super) fn scrollbar(
                     }
                 });
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Capture
-                        && event.button == MouseButton::Left
-                        && state.read(cx).drag.is_some()
-                    {
-                        state.update(cx, |state, cx| {
+                    if phase != DispatchPhase::Capture || state.read(cx).drag.is_none() {
+                        return;
+                    }
+                    state.update(cx, |state, cx| {
+                        if event.button == MouseButton::Left {
                             state.drag = None;
                             cx.notify();
-                        });
-                    }
+                        } else {
+                            state.chorded = true;
+                        }
+                    });
                 });
             },
         )

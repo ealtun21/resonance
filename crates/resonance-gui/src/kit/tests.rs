@@ -1006,6 +1006,26 @@ fn scroll_area_follows_the_wheel_and_the_thumb(cx: &mut TestAppContext) {
     drag_to(cx, bar + point(px(0.0), px(36.0)));
     cx.simulate_mouse_up(bar, MouseButton::Left, Modifiers::none());
     assert_eq!(offset(cx), px(-450.0));
+
+    // The right button does not end the drag. Wayland reports the last button only, and
+    // none once that one is up.
+    let down = |y: f32| bar + point(px(0.0), px(y));
+    cx.simulate_mouse_down(down(36.0), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_down(down(36.0), MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_move(down(27.0), MouseButton::Right, Modifiers::none());
+    assert_eq!(offset(cx), px(-337.5));
+    cx.simulate_mouse_up(down(27.0), MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_move(down(18.0), None, Modifiers::none());
+    assert_eq!(offset(cx), px(-225.0));
+    cx.simulate_mouse_up(down(18.0), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(down(0.0), None, Modifiers::none());
+    assert_eq!(offset(cx), px(-225.0));
+
+    // A release that never arrived is still noticed.
+    cx.simulate_mouse_down(down(18.0), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(down(0.0), None, Modifiers::none());
+    cx.simulate_mouse_move(down(0.0), MouseButton::Left, Modifiers::none());
+    assert_eq!(offset(cx), px(-225.0));
 }
 
 #[gpui::test]
