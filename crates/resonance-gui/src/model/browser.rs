@@ -112,9 +112,14 @@ impl Filter {
         let Self::Only(exts) = self else {
             return None;
         };
-        has_ext(path, exts)
-            .then(|| read_preview(path).problem)
-            .flatten()
+        if has_ext(path, exts) {
+            return read_preview(path).problem;
+        }
+        let kinds: Vec<String> = exts.iter().map(|ext| format!(".{ext}")).collect();
+        Some(format!(
+            "Wrong type of file: this dialog loads {} files",
+            kinds.join(", ")
+        ))
     }
 }
 
@@ -1063,6 +1068,25 @@ mod tests {
         rig.settle();
         assert_eq!(rig.dialog.browser.cwd(), alpha);
         assert!(rig.dialog.browser.error().is_none());
+    }
+
+    #[test]
+    fn a_typed_file_of_the_wrong_type_is_refused_in_the_dialog() {
+        for (purpose, file, kinds) in [
+            (Purpose::LoadIr, "b.fac", ".wav"),
+            (Purpose::LoadPreset, "ir.WAV", ".fac, .txt, .toml"),
+        ] {
+            let mut rig = Rig::new(purpose);
+            let typed = rig.path(file).display().to_string();
+            rig.dialog.browser.go_to_typed(&typed);
+            assert_eq!(rig.settle(), None);
+            let problem = format!("Wrong type of file: this dialog loads {kinds} files");
+            assert_eq!(rig.dialog.browser.error(), Some(problem.as_str()));
+        }
+        let mut rig = Rig::new(Purpose::ImportTarget);
+        let file = rig.path("notes.md");
+        rig.dialog.browser.go_to_typed(&file.display().to_string());
+        assert_eq!(rig.settle(), Some(file));
     }
 
     #[test]
