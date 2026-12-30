@@ -12,7 +12,8 @@ use crate::app::AppHandle;
 use crate::model::browser::Purpose;
 use crate::model::demo;
 use crate::model::event::AppEvent;
-use crate::model::prefs::{Page, UiMode};
+use crate::model::prefs::{Page, UiMode, WindowSize};
+use crate::model::service::{ServiceAction, ServiceEvent};
 use crate::model::session::Session;
 use crate::model::worker::DaemonEvent;
 use crate::testing::{self, bounds, click, press, shown};
@@ -89,6 +90,8 @@ fn the_mode_switch_changes_the_page_and_the_setting(cx: &mut TestAppContext) {
     // The switch does not keep the keyboard: page shortcuts go on working.
     assert!(page_has_focus(&shell, Page::Equalize, cx));
 
+    // Undo and redo came in next to it.
+    let switch = bounds(cx, "mode");
     let simple = point(switch.left() + switch.size.width / 4.0, switch.center().y);
     cx.simulate_click(simple, Modifiers::none());
     assert_eq!(cx.read(|cx| app.read(cx).mode()), UiMode::Simple);
@@ -124,15 +127,13 @@ fn every_dialog_opens_and_escape_closes_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_keyboard_works_the_rail_and_stays_on_it(cx: &mut TestAppContext) {
-    let (app, shell, cx) = shell(cx, Session::sample());
-    // From the frame, whatever the page holds: mode switch, then the rail from the top.
-    let frame = cx.read(|cx| shell.read(cx).focus.clone());
-    cx.update(|window, cx| window.focus(&frame, cx));
-    cx.simulate_keystrokes("tab tab tab");
+    // While connecting nothing in the page area or on the left of the bar takes the
+    // keyboard: mode switch, profile, then the rail from the top.
+    let (app, shell, cx) = shell(cx, Session::offline());
+    cx.simulate_keystrokes("tab tab tab tab");
     press(cx, "enter");
     assert_eq!(cx.read(|cx| app.read(cx).page()), Page::Effects);
-    assert!(shown(cx, "page-effects"));
-    assert!(!page_has_focus(&shell, Page::Effects, cx));
+    assert!(!cx.update(|window, cx| shell.read(cx).focus.is_focused(window)));
     cx.simulate_keystrokes("tab");
     press(cx, "space");
     assert_eq!(cx.read(|cx| app.read(cx).page()), Page::Mixer);
@@ -142,7 +143,7 @@ fn the_keyboard_works_the_rail_and_stays_on_it(cx: &mut TestAppContext) {
 fn without_a_daemon_only_setup_is_shown(cx: &mut TestAppContext) {
     let (app, shell, cx) = shell(cx, Session::offline());
     assert!(shown(cx, "connecting") && !shown(cx, "page-equalize"));
-    assert!(!shown(cx, "levels"));
+    assert!(!shown(cx, "lamp"));
 
     cx.update(|_, cx| {
         app.update(cx, |session| {
@@ -159,8 +160,246 @@ fn without_a_daemon_only_setup_is_shown(cx: &mut TestAppContext) {
 
     cx.update(|_, cx| app.update(cx, |session| session.connect(demo::state())));
     cx.run_until_parked();
-    assert!(shown(cx, "page-equalize") && shown(cx, "levels"));
+    assert!(shown(cx, "page-equalize") && shown(cx, "lamp"));
     assert!(page_has_focus(&shell, Page::Equalize, cx));
+}
+
+#[gpui::test]
+fn the_start_card_starts_the_daemon_and_says_why_it_did_not_come(cx: &mut TestAppContext) {
+    let (app, _shell, cx) = shell(cx, Session::offline());
+    let feed = |cx: &mut VisualTestContext, event: AppEvent| {
+        cx.update(|_, cx| app.update(cx, |session| session.apply_event(event)));
+        cx.run_until_parked();
+    };
+    feed(cx, AppEvent::Daemon(DaemonEvent::Disconnected));
+    assert!(shown(cx, "start-daemon") && !shown(cx, "start-error"));
+
+    click(cx, "start-daemon");
+    assert_eq!(
+        cx.read(|cx| app.model(cx).service_busy()),
+        Some(ServiceAction::Start)
+    );
+    let failed = ServiceEvent::Finished {
+        action: ServiceAction::Start,
+        result: Err(std::io::Error::other("no such unit")),
+    };
+    feed(cx, AppEvent::Service(failed));
+    assert!(shown(cx, "start-error"));
+    assert_eq!(cx.read(|cx| app.model(cx).service_busy()), None);
+
+    feed(
+        cx,
+        AppEvent::Daemon(DaemonEvent::State(Box::new(demo::state()))),
+    );
+    assert!(shown(cx, "page-equalize") && !shown(cx, "start-daemon"));
+}
+
+#[gpui::test]
+fn the_power_button_and_the_history_shortcuts_reach_the_model(cx: &mut TestAppContext) {
+    let (app, shell, cx) = shell(cx, Session::sample());
+    let on = |cx: &mut VisualTestContext| {
+        cx.read(|cx| app.model(cx).state().is_some_and(|state| state.enabled))
+    };
+    let was = on(cx);
+    click(cx, "power");
+    assert_eq!(on(cx), !was);
+    // The button does not keep the keyboard, so the shortcuts go on working.
+    assert!(page_has_focus(&shell, Page::Equalize, cx));
+    assert!(shown(cx, "unsaved"));
+
+    cx.simulate_keystrokes(with_modifier!("z"));
+    assert_eq!(on(cx), was);
+    cx.simulate_keystrokes(with_modifier!("y"));
+    assert_eq!(on(cx), !was);
+    cx.simulate_keystrokes(with_modifier!("shift-z"));
+    assert_eq!(on(cx), !was, "nothing is left to redo");
+    cx.simulate_keystrokes(with_modifier!("z"));
+    assert_eq!(on(cx), was);
+}
+
+#[gpui::test]
+fn the_page_shortcuts_switch_pages_but_not_behind_a_dialog(cx: &mut TestAppContext) {
+    let (app, _shell, cx) = shell(cx, Session::sample());
+    let page = |cx: &mut VisualTestContext| cx.read(|cx| app.read(cx).page());
+    for (keys, wanted) in [
+        (with_modifier!("2"), Page::Effects),
+        (with_modifier!("3"), Page::Mixer),
+        (with_modifier!("4"), Page::Presets),
+        (with_modifier!("5"), Page::Setup),
+        (with_modifier!("1"), Page::Equalize),
+    ] {
+        cx.simulate_keystrokes(keys);
+        assert_eq!(page(cx), wanted);
+    }
+    click(cx, "rail-help");
+    cx.simulate_keystrokes(with_modifier!("3"));
+    assert_eq!(page(cx), Page::Equalize);
+}
+
+#[gpui::test]
+fn f1_and_the_question_mark_open_and_close_the_help(cx: &mut TestAppContext) {
+    let (_app, shell, cx) = shell(cx, Session::sample());
+    for key in ["f1", "?"] {
+        cx.simulate_keystrokes(key);
+        assert!(shown(cx, "dialog-help"), "{key} did not open the help");
+        cx.simulate_keystrokes(key);
+        assert!(!shown(cx, "dialog-help"), "{key} did not close the help");
+    }
+    // With something else in front, the keys leave both alone.
+    cx.simulate_keystrokes("f1");
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open(Opened::Customize, window, cx);
+    });
+    cx.simulate_keystrokes("f1");
+    assert!(shown(cx, "dialog-customize"));
+    cx.simulate_keystrokes("escape escape");
+    assert!(!shown(cx, "dialog-help"));
+    // A dialog someone else opened is not ours to close either.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open(Opened::Customize, window, cx);
+    });
+    cx.simulate_keystrokes("f1");
+    assert!(shown(cx, "dialog-customize") && !shown(cx, "dialog-help"));
+}
+
+#[gpui::test]
+fn closing_with_unsaved_changes_asks_first(cx: &mut TestAppContext) {
+    let (app, shell, cx) = shell(cx, Session::sample());
+    let dialogs =
+        |cx: &mut VisualTestContext| cx.read(|cx| shell.read(cx).dialogs.read(cx).open_dialogs());
+    assert!(cx.simulate_close(), "nothing to save, and still it asks");
+    click(cx, "power");
+    assert!(cx.read(|cx| app.model(cx).is_dirty()));
+
+    assert!(
+        !cx.simulate_close(),
+        "the window closed over unsaved changes"
+    );
+    assert!(shown(cx, "profile-name"));
+    // Asked again, the question stays the one it is.
+    assert!(!cx.simulate_close());
+    assert_eq!(dialogs(cx), 1);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(dialogs(cx), 0);
+
+    // Our own close button asks the same way.
+    cx.dispatch_action(crate::kit::chrome::CloseWindow);
+    assert_eq!(dialogs(cx), 1);
+}
+
+#[gpui::test]
+fn save_asks_for_a_name_when_no_profile_is_loaded(cx: &mut TestAppContext) {
+    let (app, shell, cx) = shell(cx, Session::offline());
+    cx.update(|_, cx| app.update(cx, |session| session.connect(demo::state())));
+    cx.run_until_parked();
+    let dialogs =
+        |cx: &mut VisualTestContext| cx.read(|cx| shell.read(cx).dialogs.read(cx).open_dialogs());
+
+    cx.simulate_keystrokes(with_modifier!("s"));
+    assert!(shown(cx, "profile-name"));
+    // Without a name the dialog stays, and says why above itself.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(dialogs(cx), 1);
+    assert_eq!(cx.read(|cx| shell.read(cx).dialogs.read(cx).toasts()), 1);
+    // A shortcut key typed into the name is a letter of the name.
+    cx.simulate_input("Evening");
+    cx.simulate_keystrokes("?");
+    assert!(!shown(cx, "dialog-help"));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(dialogs(cx), 0);
+}
+
+#[gpui::test]
+fn save_writes_over_the_loaded_profile_without_asking(cx: &mut TestAppContext) {
+    let (app, shell, cx) = shell(cx, Session::sample());
+    assert!(cx.read(|cx| app.model(cx).current_profile().is_some()));
+    cx.simulate_keystrokes(with_modifier!("s"));
+    assert_eq!(
+        cx.read(|cx| shell.read(cx).dialogs.read(cx).open_dialogs()),
+        0
+    );
+    // The sample session refuses, which shows that the model was asked.
+    assert_eq!(
+        cx.read(|cx| app.model(cx).status().map(|status| status.text.clone()))
+            .as_deref(),
+        Some("Demo mode: nothing is saved or loaded")
+    );
+}
+
+#[gpui::test]
+fn an_error_is_shown_as_a_toast_once(cx: &mut TestAppContext) {
+    let (app, shell, cx) = shell(cx, Session::sample());
+    let toasts =
+        |cx: &mut VisualTestContext| cx.read(|cx| shell.read(cx).dialogs.read(cx).toasts());
+    let say = |cx: &mut VisualTestContext, error: bool| {
+        cx.update(|_, cx| {
+            app.update(cx, |session| {
+                if error {
+                    session.model.say_error("Could not do it");
+                } else {
+                    session.model.say("Done");
+                }
+            });
+        });
+        cx.run_until_parked();
+    };
+    say(cx, false);
+    assert_eq!(toasts(cx), 0);
+    say(cx, true);
+    say(cx, true);
+    assert_eq!(toasts(cx), 1);
+    assert!(shown(cx, "status"));
+}
+
+#[gpui::test]
+fn the_window_size_is_remembered(cx: &mut TestAppContext) {
+    let (app, shell, cx) = shell(cx, Session::sample());
+    shell.update_in(cx, |_, window, cx| Shell::remember_size(window, cx));
+    cx.simulate_resize(gpui::size(gpui::px(900.0), gpui::px(700.0)));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| app.model(cx).prefs().window_size),
+        Some(WindowSize {
+            width: 900.0,
+            height: 700.0
+        })
+    );
+}
+
+#[gpui::test]
+fn simple_mode_has_no_history_buttons_and_no_levels(cx: &mut TestAppContext) {
+    let (app, _shell, cx) = shell(cx, Session::sample());
+    assert!(!shown(cx, "history") && shown(cx, "lamp"));
+    // What Simple mode hides but still shapes the sound is named there as well.
+    let hint = cx.read(|cx| app.model(cx).advanced_hint());
+    assert_eq!(shown(cx, "adv-hint"), hint.is_some());
+    cx.update(|_, cx| app.update(cx, |session| session.set_mode(UiMode::Advanced)));
+    cx.run_until_parked();
+    assert!(shown(cx, "history"));
+}
+
+#[gpui::test]
+fn meters_redraw_the_status_bar_only_when_it_shows_them(cx: &mut TestAppContext) {
+    let (app, shell, cx) = shell(cx, Session::sample());
+    // Feeds a meter frame and says how often the bar has been drawn so far.
+    let level = |cx: &mut VisualTestContext, in_peak: f32| {
+        let mut state = demo::state();
+        state.meters.in_peak = in_peak;
+        let event = AppEvent::Daemon(DaemonEvent::State(Box::new(state)));
+        cx.update(|_, cx| app.update(cx, |session| session.apply_event(event)));
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, cx| shell.status.read(cx).draws)
+    };
+    // Simple mode shows the lamp only.
+    let before = level(cx, 0.1);
+    assert_eq!(level(cx, 0.2), before);
+
+    cx.update(|_, cx| app.update(cx, |session| session.set_mode(UiMode::Advanced)));
+    cx.run_until_parked();
+    let before = level(cx, 0.3);
+    assert!(level(cx, 0.4) > before);
 }
 
 actions!(shell_tests, [Probe]);

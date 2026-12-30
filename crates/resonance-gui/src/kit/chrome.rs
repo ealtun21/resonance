@@ -2,13 +2,23 @@
 //! window buttons.
 
 use gpui::{
-    App, Decorations, Div, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    RenderOnce, Stateful, StatefulInteractiveElement, Styled, Window, WindowControlArea, div,
+    App, CursorStyle, Decorations, Div, ElementId, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, RenderOnce, ResizeEdge, Stateful, StatefulInteractiveElement, Styled, Window,
+    WindowControlArea, actions, div,
 };
 
 use super::IconButton;
 use crate::icons::Icon;
 use crate::theme::ActiveTheme;
+
+actions!(
+    chrome,
+    [
+        /// The close button was pressed. The window's view handles it to ask first;
+        /// unhandled, the window closes.
+        CloseWindow
+    ]
+);
 
 /// Turns `bar` into the window's title bar: dragging it moves the window and a double
 /// click maximises or restores it. Wrap the controls that sit on it in [`no_drag`].
@@ -93,9 +103,98 @@ impl RenderOnce for WindowButtons {
                 .child(
                     IconButton::new("close", Icon::X, "Close")
                         .danger()
-                        .on_click(|_, window, _| window.remove_window()),
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(CloseWindow), cx);
+                        }),
                 )
         });
         no_drag(div().children(buttons))
     }
+}
+
+/// The edges and corners a client-decorated window is resized by: add them as the last
+/// children of the window's `relative()` root. None when the compositor decorates the
+/// window, on tiled edges, and while maximised or fullscreen.
+pub(crate) fn resize_strips(window: &Window, cx: &App) -> Vec<Div> {
+    let Decorations::Client { tiling } = window.window_decorations() else {
+        return Vec::new();
+    };
+    if !cfg!(target_os = "linux") || window.is_maximized() || window.is_fullscreen() {
+        return Vec::new();
+    }
+    let t = cx.theme();
+    let (edge, corner) = (t.space.s4, t.space.s12);
+    let strip = |side: ResizeEdge, cursor: CursorStyle| {
+        div()
+            .absolute()
+            .cursor(cursor)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                window.start_window_resize(side);
+            })
+    };
+    let (ns, ew) = (CursorStyle::ResizeUpDown, CursorStyle::ResizeLeftRight);
+    let (nwse, nesw) = (
+        CursorStyle::ResizeUpLeftDownRight,
+        CursorStyle::ResizeUpRightDownLeft,
+    );
+    let (top, bottom, left, right) = (!tiling.top, !tiling.bottom, !tiling.left, !tiling.right);
+    // Corners last: they lie over the ends of the edges.
+    [
+        top.then(|| {
+            strip(ResizeEdge::Top, ns)
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(edge)
+        }),
+        bottom.then(|| {
+            strip(ResizeEdge::Bottom, ns)
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .h(edge)
+        }),
+        left.then(|| {
+            strip(ResizeEdge::Left, ew)
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(edge)
+        }),
+        right.then(|| {
+            strip(ResizeEdge::Right, ew)
+                .right_0()
+                .top_0()
+                .bottom_0()
+                .w(edge)
+        }),
+        (top && left).then(|| {
+            strip(ResizeEdge::TopLeft, nwse)
+                .top_0()
+                .left_0()
+                .size(corner)
+        }),
+        (top && right).then(|| {
+            strip(ResizeEdge::TopRight, nesw)
+                .top_0()
+                .right_0()
+                .size(corner)
+        }),
+        (bottom && left).then(|| {
+            strip(ResizeEdge::BottomLeft, nesw)
+                .bottom_0()
+                .left_0()
+                .size(corner)
+        }),
+        (bottom && right).then(|| {
+            strip(ResizeEdge::BottomRight, nwse)
+                .bottom_0()
+                .right_0()
+                .size(corner)
+        }),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }

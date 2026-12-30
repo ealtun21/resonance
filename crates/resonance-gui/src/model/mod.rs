@@ -163,6 +163,8 @@ pub(crate) struct Model {
 
     service: Option<ServiceSnapshot>,
     service_busy: Option<ServiceAction>,
+    /// Why the daemon did not start, until it does.
+    start_error: Option<String>,
     tray: TrayConfig,
 
     selected: usize,
@@ -244,6 +246,7 @@ impl Model {
             peek: None,
             service: None,
             service_busy: None,
+            start_error: None,
             tray: TrayConfig::default(),
             selected: 0,
             lock: None,
@@ -407,6 +410,7 @@ impl Model {
                 raw,
                 print: None,
             }));
+            self.start_error = None;
             self.changes |= Changes::CONNECTION;
             self.request(Request::RefreshPresets);
         }
@@ -439,6 +443,9 @@ impl Model {
             ServiceEvent::Finished { action, result } => {
                 if self.service_busy == Some(action) {
                     self.service_busy = None;
+                }
+                if action == ServiceAction::Start {
+                    self.start_error = result.as_ref().err().map(|e| with_causes(e));
                 }
                 match result {
                     Ok(()) => self.say(action.done_text()),
@@ -473,6 +480,11 @@ impl Model {
 
     pub(crate) const fn service(&self) -> Option<&ServiceSnapshot> {
         self.service.as_ref()
+    }
+
+    /// Why the last attempt to start the daemon failed, until it runs.
+    pub(crate) fn start_error(&self) -> Option<&str> {
+        self.start_error.as_deref()
     }
 
     /// The daemon or tray action still running.

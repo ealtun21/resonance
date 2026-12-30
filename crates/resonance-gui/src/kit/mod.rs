@@ -101,6 +101,10 @@ pub(crate) fn init(cx: &mut App) {
     // Global handlers get no window, and the window is busy while it dispatches: defer.
     cx.on_action(|_: &FocusNext, cx| on_active_window(cx, Window::focus_next));
     cx.on_action(|_: &FocusPrev, cx| on_active_window(cx, Window::focus_prev));
+    // Nobody asked to be asked: close.
+    cx.on_action(|_: &chrome::CloseWindow, cx| {
+        on_active_window(cx, |window, _| window.remove_window());
+    });
 }
 
 fn on_active_window(cx: &mut App, f: impl FnOnce(&mut Window, &mut App) + 'static) {

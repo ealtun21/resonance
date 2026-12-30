@@ -1,24 +1,87 @@
 //! The window: top bar, rail, page area and status bar, with the dialog layer above them.
 
+mod save;
+mod start_card;
+mod status_bar;
+mod top_bar;
+
 use gpui::{
     AnyView, App, AppContext, Context, Div, ElementId, Entity, FocusHandle, Focusable, IntoElement,
-    Render, Role, SharedString, Stateful, Window, div, prelude::*,
+    KeyBinding, Render, Role, SharedString, Stateful, Window, WindowBounds, actions, div,
+    prelude::*,
 };
 
 use crate::app::AppHandle;
-use crate::dialogs;
+use crate::dialogs::{self, confirm};
 use crate::icons::{Icon, icon};
-use crate::kit::{self, DialogLayer, EmptyState, Segmented, Spinner, chrome};
+use crate::kit::{self, DialogLayer, Spinner, ToastTone, chrome, dialog};
 use crate::model::browser::{ExportSource, Purpose};
 use crate::model::event::Changes;
-use crate::model::prefs::{Page, UiMode};
-use crate::model::{Connection, StatusKind, format};
+use crate::model::library::QuitDecision;
+use crate::model::prefs::{Page, UiMode, WindowSize};
+use crate::model::{Connection, Model, StatusKind};
 use crate::pages::effects::Effects;
 use crate::pages::equalize::Equalize;
 use crate::pages::mixer::Mixer;
 use crate::pages::presets::Presets;
 use crate::pages::setup::Setup;
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint};
+use status_bar::StatusBar;
+
+pub(crate) use top_bar::traffic_lights;
+
+actions!(
+    shell,
+    [
+        Undo,
+        Redo,
+        SaveProfile,
+        ToggleHelp,
+        ShowEqualize,
+        ShowEffects,
+        ShowMixer,
+        ShowPresets,
+        ShowSetup
+    ]
+);
+
+/// The key that goes with a letter in a shortcut, as people read it.
+const MODIFIER: &str = if cfg!(target_os = "macos") {
+    "Cmd"
+} else {
+    "Ctrl"
+};
+
+/// A keystroke with that key, as gpui spells it. Its `cmd` is the Super key on Linux.
+macro_rules! with_modifier {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $key)
+        } else {
+            concat!("ctrl-", $key)
+        }
+    };
+}
+
+/// The shortcuts of the window. The pages have their own; Escape belongs to the dialogs.
+fn bind_keys(cx: &mut App) {
+    // Not in a dialog, and not while typing: there the same keys edit the text.
+    let on_page = Some("Shell && !TextInput");
+    cx.bind_keys([
+        KeyBinding::new(with_modifier!("z"), Undo, on_page),
+        KeyBinding::new(with_modifier!("y"), Redo, on_page),
+        KeyBinding::new(with_modifier!("shift-z"), Redo, on_page),
+        KeyBinding::new(with_modifier!("s"), SaveProfile, on_page),
+        KeyBinding::new(with_modifier!("1"), ShowEqualize, on_page),
+        KeyBinding::new(with_modifier!("2"), ShowEffects, on_page),
+        KeyBinding::new(with_modifier!("3"), ShowMixer, on_page),
+        KeyBinding::new(with_modifier!("4"), ShowPresets, on_page),
+        KeyBinding::new(with_modifier!("5"), ShowSetup, on_page),
+        // These two also close the help again, so they work inside it.
+        KeyBinding::new("f1", ToggleHelp, Some("Window && !TextInput")),
+        KeyBinding::new("?", ToggleHelp, Some("Window && !TextInput")),
+    ]);
+}
 
 /// The pages at the top of the rail: page, icon, label.
 const RAIL: [(Page, Icon, &str); 4] = [
@@ -66,40 +129,11 @@ impl Opened {
     }
 }
 
-/// The levels in the status bar. A view of its own, so that a meter frame redraws these
-/// few words and nothing else.
-struct Levels {
-    app: AppHandle,
-}
-
-impl Levels {
-    fn new(app: AppHandle, cx: &mut Context<Self>) -> Self {
-        cx.observe(app.meters(), |_, _, cx| cx.notify()).detach();
-        Self { app }
-    }
-}
-
-impl Render for Levels {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = cx.theme();
-        let meters = self.app.meters().read(cx);
-        let frame = &meters.frame.meters;
-        let (lamp, lamp_color) = if meters.clipping {
-            ("CLIP", t.cut)
-        } else {
-            ("OK", t.boost)
-        };
-        div()
-            .debug_selector(|| "levels".into())
-            .flex()
-            .flex_none()
-            .gap(t.space.s12)
-            .text_spec(t.role(TextRole::MonoSmall))
-            .child(format!("in {}", format::level(frame.in_peak)))
-            .child(format!("out {}", format::level(frame.out_peak)))
-            .child(format!("dsp {}", format::load(frame.dsp_load)))
-            .child(div().text_color(lamp_color).child(lamp))
-    }
+/// A dialog the shell put up itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Own {
+    Help,
+    Quit,
 }
 
 pub(crate) struct Shell {
@@ -111,25 +145,53 @@ pub(crate) struct Shell {
     mixer: Entity<Mixer>,
     presets: Entity<Presets>,
     setup: Entity<Setup>,
-    levels: Entity<Levels>,
+    status: Entity<StatusBar>,
     dialogs: Entity<DialogLayer>,
+    /// The dialog of ours that was opened last, and how many were open with it.
+    own: Option<(Own, usize)>,
+    /// The error that is on screen as a toast, so that it is shown once.
+    toasted: Option<String>,
 }
 
 impl Shell {
     pub(crate) fn new(app: AppHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        bind_keys(cx);
         app.subscribe_in(window, cx, |this, changes, window, cx| {
-            if changes.intersects(Changes::CONNECTION | Changes::PREFS | Changes::STATUS) {
+            let shown = Changes::STATE
+                | Changes::PROFILES
+                | Changes::CONNECTION
+                | Changes::PREFS
+                | Changes::SERVICE;
+            if changes.intersects(shown) {
                 cx.notify();
             }
             // The page area may have changed hands.
             if changes.contains(Changes::CONNECTION) && this.focus.is_focused(window) {
                 this.focus_page(window, cx);
             }
+            if changes.contains(Changes::STATUS) {
+                this.toast_error(cx);
+            }
         })
         .detach();
         // A closed text field or a removed control leaves nothing focused, and then no
         // shortcut reaches the page.
         cx.on_focus_lost(window, Self::focus_page).detach();
+        // The close request of the window manager; our own button sends `CloseWindow`.
+        let shell = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            shell
+                .update(cx, |shell, cx| shell.may_close(window, cx))
+                .unwrap_or(true)
+        });
+        let dialogs = cx.new(DialogLayer::new);
+        cx.observe(&dialogs, |this, dialogs, cx| {
+            let open = dialogs.read(cx).open_dialogs();
+            if this.own.is_some_and(|(_, depth)| open < depth) {
+                this.own = None;
+            }
+        })
+        .detach();
         let mut shell = Self {
             focus: cx.focus_handle(),
             equalize: cx.new(|cx| Equalize::new(app.clone(), window, cx)),
@@ -137,8 +199,10 @@ impl Shell {
             mixer: cx.new(|cx| Mixer::new(app.clone(), window, cx)),
             presets: cx.new(|cx| Presets::new(app.clone(), window, cx)),
             setup: cx.new(|cx| Setup::new(app.clone(), window, cx)),
-            levels: cx.new(|cx| Levels::new(app.clone(), cx)),
-            dialogs: cx.new(DialogLayer::new),
+            status: cx.new(|cx| StatusBar::new(app.clone(), cx)),
+            dialogs,
+            own: None,
+            toasted: None,
             app,
         };
         shell.focus_page(window, cx);
@@ -146,10 +210,10 @@ impl Shell {
     }
 
     /// Show one of the dialogs, as `RESONANCE_OPEN` asks.
-    pub(crate) fn open(&self, what: Opened, window: &mut Window, cx: &mut App) {
-        let app = &self.app;
+    pub(crate) fn open(&mut self, what: Opened, window: &mut Window, cx: &mut Context<Self>) {
+        let app = &self.app.clone();
         match what {
-            Opened::Help => dialogs::help::open(app, window, cx),
+            Opened::Help => self.show_help(window, cx),
             Opened::ManageTargets => dialogs::manage_targets::open(app, window, cx),
             Opened::Squig => dialogs::squig::open(app, window, cx),
             Opened::Customize => dialogs::customize::open(app, window, cx),
@@ -219,53 +283,114 @@ impl Shell {
         self.release_focus(window, cx);
     }
 
+    /// A page shortcut: the keyboard that asked for the page gets it.
+    fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.app.update(cx, |session| session.go_to(page));
+        self.focus_page(window, cx);
+    }
+
     fn set_mode(&mut self, mode: UiMode, window: &mut Window, cx: &mut Context<Self>) {
         self.app.update(cx, |session| session.set_mode(mode));
         self.release_focus(window, cx);
     }
 
-    fn top_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = cx.theme();
-        let bar = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(t.space.s14)
-            .h(t.height.top_bar)
-            .px(t.space.card_x)
-            .border_b(t.size.border)
-            .border_color(t.border);
-        let brand = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(t.space.s9)
-            .text_spec(t.role(TextRole::Wordmark))
-            .child(icon(Icon::BrandWave).size(t.size.icon_nav).color(t.accent))
-            .child("Resonance");
-        let selected = match self.app.read(cx).mode() {
-            UiMode::Simple => 0,
-            UiMode::Advanced => 1,
+    fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.app.update(cx, |session| session.model.undo());
+        self.release_focus(window, cx);
+    }
+
+    fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.app.update(cx, |session| session.model.redo());
+        self.release_focus(window, cx);
+    }
+
+    /// Save over the profile that is loaded, or ask for a name when there is none.
+    fn save_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.app.model(cx).current_profile().map(str::to_owned) else {
+            save::ask_for_name(&self.app, window, cx);
+            return;
         };
-        let mode = Segmented::new("mode", selected)
-            .label("Mode")
-            .option("Simple")
-            .option("Advanced")
-            .on_change(cx.listener(|this, index: &usize, window, cx| {
-                let mode = if *index == 0 {
-                    UiMode::Simple
-                } else {
-                    UiMode::Advanced
-                };
-                this.set_mode(mode, window, cx);
-            }));
-        chrome::drag_region("top-bar", bar, window, cx)
-            .child(brand)
-            .child(div().flex_1())
-            .child(chrome::no_drag(
-                div().debug_selector(|| "mode".into()).child(mode),
-            ))
-            .child(chrome::WindowButtons)
+        let action = self.app.update(cx, |session| {
+            save::save_as(&mut session.model, &name, Model::save_profile)
+        });
+        confirm::resolve(&self.app, action, window, cx);
+    }
+
+    /// The dialog of ours that is in front, if one is.
+    fn in_front(&self, cx: &App) -> Option<Own> {
+        let (own, depth) = self.own?;
+        (self.dialogs.read(cx).open_dialogs() == depth).then_some(own)
+    }
+
+    fn opened(&mut self, own: Own, cx: &App) {
+        self.own = Some((own, self.dialogs.read(cx).open_dialogs()));
+    }
+
+    fn show_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        dialogs::help::open(&self.app, window, cx);
+        self.opened(Own::Help, cx);
+    }
+
+    fn toggle_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match (self.in_front(cx), self.dialogs.read(cx).open_dialogs()) {
+            (Some(Own::Help), _) => dialog::close(window, cx),
+            (None, 0) => self.show_help(window, cx),
+            // Another dialog is in front, and the keys are its own.
+            (Some(Own::Quit) | None, _) => {}
+        }
+    }
+
+    /// Whether the window may close now. With unsaved changes it may not: the user is
+    /// asked what to do with them first.
+    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match self.app.model(cx).request_quit() {
+            QuitDecision::Close => true,
+            QuitDecision::Ask { suggested_name } => {
+                if self.in_front(cx) != Some(Own::Quit) {
+                    save::ask_before_quit(&self.app, &suggested_name, window, cx);
+                    self.opened(Own::Quit, cx);
+                }
+                false
+            }
+        }
+    }
+
+    /// An error is easy to miss in the status bar, and a dialog may cover that: show it
+    /// as a toast as well.
+    fn toast_error(&mut self, cx: &mut Context<Self>) {
+        let error = self
+            .app
+            .model(cx)
+            .status()
+            .filter(|status| matches!(status.kind, StatusKind::Error))
+            .map(|status| status.text.clone());
+        if error != self.toasted {
+            if let Some(text) = &error {
+                dialog::toast(text.clone(), ToastTone::Error, cx);
+            }
+            self.toasted = error;
+        }
+    }
+
+    /// Keep the size of the window in the settings, for the next start.
+    pub(crate) fn remember_size(window: &mut Window, cx: &mut Context<Self>) {
+        cx.observe_window_bounds(window, |this, window, cx| {
+            // shortcut: a maximised window comes back at its restored size, not
+            // maximised; store the state as well if that is missed.
+            let (WindowBounds::Windowed(bounds)
+            | WindowBounds::Maximized(bounds)
+            | WindowBounds::Fullscreen(bounds)) = window.window_bounds();
+            let size = Some(WindowSize {
+                width: bounds.size.width.into(),
+                height: bounds.size.height.into(),
+            });
+            if this.app.model(cx).prefs().window_size != size {
+                this.app.update(cx, |session| {
+                    session.model.update_prefs(|prefs| prefs.window_size = size);
+                });
+            }
+        })
+        .detach();
     }
 
     fn rail_item(
@@ -330,7 +455,7 @@ impl Shell {
             |this, window, cx| {
                 // First, so that the dialog gives the keyboard back to the page.
                 this.release_focus(window, cx);
-                dialogs::help::open(&this.app, window, cx);
+                this.show_help(window, cx);
             },
         );
         let setup = Self::rail_item(
@@ -359,7 +484,7 @@ impl Shell {
             .child(setup)
     }
 
-    fn page_area(&self, cx: &App) -> impl IntoElement + use<> {
+    fn page_area(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let area = div().flex_1().min_w_0().min_h_0();
         match self.body(cx) {
             Body::Page(page) => area.child(self.page_view(page)),
@@ -374,53 +499,16 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .debug_selector(|| "disconnected".into())
-                .child(
-                    EmptyState::new(Icon::Plugs, "Resonance is not running")
-                        .hint("Start the daemon from Setup, or with: resonanced"),
-                ),
+                .child(self.start_card(cx)),
         }
-    }
-
-    fn status_bar(&self, cx: &App) -> impl IntoElement + use<> {
-        let t = cx.theme();
-        let model = self.app.model(cx);
-        let connection = match model.connection() {
-            Connection::Connecting => "Connecting…",
-            Connection::Connected(_) => "Connected",
-            Connection::Reconnecting(_) => "Reconnecting…",
-            Connection::Disconnected => "Not connected",
-        };
-        let status = model.status().map(|status| {
-            let color = match status.kind {
-                StatusKind::Info => t.neutral.s200,
-                StatusKind::Error => t.cut,
-            };
-            div()
-                .debug_selector(|| "status".into())
-                .min_w_0()
-                .truncate()
-                .text_color(color)
-                .child(status.text.clone())
-        });
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(t.space.s12)
-            .h(t.height.status)
-            .px(t.space.card_x)
-            .border_t(t.size.border)
-            .border_color(t.border)
-            .text_spec(t.role(TextRole::Caption))
-            .child(div().flex_none().child(connection))
-            .children(status)
-            .child(div().flex_1())
-            .children(model.state().map(|_| self.levels.clone()))
     }
 }
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let top_bar = self.top_bar(window, cx);
+        let rail = self.rail(window, cx);
+        let page_area = self.page_area(cx);
         let t = cx.theme();
         let (bg, text) = (t.bg, t.role(TextRole::Body));
         let content = div()
@@ -429,26 +517,52 @@ impl Render for Shell {
             .size_full()
             .flex()
             .flex_col()
-            .child(self.top_bar(window, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.rail(window, cx))
-                    .child(self.page_area(cx)),
-            )
-            .child(self.status_bar(cx));
+            .on_action(cx.listener(|this, _: &Undo, window, cx| this.undo(window, cx)))
+            .on_action(cx.listener(|this, _: &Redo, window, cx| this.redo(window, cx)))
+            .on_action(cx.listener(|this, _: &SaveProfile, window, cx| {
+                this.save_profile(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowEqualize, window, cx| {
+                this.show_page(Page::Equalize, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowEffects, window, cx| {
+                this.show_page(Page::Effects, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowMixer, window, cx| {
+                this.show_page(Page::Mixer, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowPresets, window, cx| {
+                this.show_page(Page::Presets, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowSetup, window, cx| {
+                this.show_page(Page::Setup, window, cx);
+            }))
+            .child(top_bar)
+            .child(div().flex().flex_1().min_h_0().child(rail).child(page_area))
+            .child(self.status.clone());
         div()
+            // A shortcut needs a context to be found in, also from inside a dialog.
+            .key_context("Window")
             .relative()
             .size_full()
             .bg(bg)
             .text_spec(text)
+            .on_action(cx.listener(|this, _: &ToggleHelp, window, cx| {
+                this.toggle_help(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &chrome::CloseWindow, window, cx| {
+                if this.may_close(window, cx) {
+                    window.remove_window();
+                }
+            }))
             .child(content)
-            // Last, so that dialogs and toasts cover everything.
+            // Above the page, so that dialogs and toasts cover everything.
             .child(self.dialogs.clone())
+            // Last: the edges answer before whatever lies under them.
+            .children(chrome::resize_strips(window, cx))
     }
 }
 
+// After the shortcut macro, which the tests use.
 #[cfg(test)]
 mod tests;
