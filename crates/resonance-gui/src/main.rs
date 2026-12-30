@@ -2,6 +2,8 @@
 //! feature the real client needs. Throwaway content, to be replaced by the client.
 #![allow(clippy::pedantic, reason = "throwaway spike")]
 
+mod curve;
+mod model;
 mod text_input;
 
 use std::{
@@ -1042,29 +1044,4 @@ fn main() {
             })
             .detach_and_log_err(cx);
         });
-}
-
-#[cfg(test)]
-mod tests {
-    use gpui::{Modifiers, TestAppContext};
-
-    use super::*;
-
-    // Runs without a display: the test platform lays out and dispatches, but draws nothing.
-    #[gpui::test]
-    fn keys_and_clicks_reach_the_view(cx: &mut TestAppContext) {
-        cx.update(bind_keys);
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let view = Spike::new(cx);
-            window.focus(&view.focus, cx);
-            view
-        });
-
-        cx.simulate_keystrokes("ctrl-z ctrl-z");
-        assert_eq!(view.read_with(cx, |view, _| view.undos), 2);
-
-        let button = cx.debug_bounds("counter").expect("the button is drawn");
-        cx.simulate_click(button.center(), Modifiers::none());
-        assert_eq!(view.read_with(cx, |view, _| view.clicks), 1);
-    }
 }

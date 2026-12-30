@@ -1,0 +1,208 @@
+//! Undo and redo history of the editable chain.
+
+use resonance_ipc::{BandState, EffectsState};
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+/// Ungrouped edits closer together than this are one step.
+const COALESCE: Duration = Duration::from_millis(400);
+const DEPTH: usize = 100;
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Snapshot {
+    pub(crate) preamp_db: f64,
+    pub(crate) enabled: bool,
+    pub(crate) bands: Vec<BandState>,
+    pub(crate) effects: EffectsState,
+    pub(crate) dither_bits: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Grouping {
+    /// No gesture: edits group by time.
+    Timed { last_edit: Option<Instant> },
+    /// A gesture started but has not changed anything yet.
+    GestureOpen,
+    /// The gesture already has its undo step.
+    GestureRecorded,
+}
+
+#[derive(Debug)]
+pub(crate) struct History {
+    undo: VecDeque<Snapshot>,
+    redo: Vec<Snapshot>,
+    grouping: Grouping,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+            grouping: Grouping::Timed { last_edit: None },
+        }
+    }
+}
+
+impl History {
+    pub(crate) fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub(crate) const fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub(crate) const fn begin_gesture(&mut self) {
+        self.grouping = Grouping::GestureOpen;
+    }
+
+    /// The next edit always starts a new step.
+    pub(crate) const fn end_gesture(&mut self) {
+        self.grouping = Grouping::Timed { last_edit: None };
+    }
+
+    /// Note an edit about to happen; `before` is the state it changes.
+    pub(crate) fn record(&mut self, now: Instant, before: impl FnOnce() -> Snapshot) {
+        let new_step = match &mut self.grouping {
+            Grouping::Timed { last_edit } => last_edit
+                .replace(now)
+                .is_none_or(|last| now.saturating_duration_since(last) >= COALESCE),
+            Grouping::GestureOpen => {
+                self.grouping = Grouping::GestureRecorded;
+                true
+            }
+            Grouping::GestureRecorded => false,
+        };
+        if new_step {
+            self.push(before());
+        }
+    }
+
+    /// Record a step that never merges with its neighbours.
+    pub(crate) fn record_alone(&mut self, before: Snapshot) {
+        self.push(before);
+        self.break_step();
+    }
+
+    pub(crate) fn undo(&mut self, current: Snapshot) -> Option<Snapshot> {
+        let previous = self.undo.pop_back()?;
+        self.redo.push(current);
+        self.break_step();
+        Some(previous)
+    }
+
+    pub(crate) fn redo(&mut self, current: Snapshot) -> Option<Snapshot> {
+        let next = self.redo.pop()?;
+        self.push_undo(current);
+        self.break_step();
+        Some(next)
+    }
+
+    fn break_step(&mut self) {
+        self.grouping = match self.grouping {
+            Grouping::Timed { .. } => Grouping::Timed { last_edit: None },
+            Grouping::GestureOpen | Grouping::GestureRecorded => Grouping::GestureOpen,
+        };
+    }
+
+    fn push(&mut self, before: Snapshot) {
+        self.push_undo(before);
+        self.redo.clear();
+    }
+
+    fn push_undo(&mut self, snapshot: Snapshot) {
+        if self.undo.len() >= DEPTH {
+            self.undo.pop_front();
+        }
+        self.undo.push_back(snapshot);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snap(preamp_db: f64) -> Snapshot {
+        Snapshot {
+            preamp_db,
+            enabled: true,
+            bands: Vec::new(),
+            effects: EffectsState::default(),
+            dither_bits: None,
+        }
+    }
+
+    fn undo_all(history: &mut History) -> Vec<f64> {
+        std::iter::from_fn(|| history.undo(snap(99.0)).map(|s| s.preamp_db)).collect()
+    }
+
+    #[test]
+    fn quick_edits_merge_and_the_window_slides() {
+        let t0 = Instant::now();
+        let mut h = History::default();
+        for (i, ms) in [0, 300, 600, 1000].into_iter().enumerate() {
+            h.record(t0 + Duration::from_millis(ms), || snap(i as f64));
+        }
+        // 300 and 600 merge into the first; 1000 is exactly 400 ms after 600.
+        assert_eq!(undo_all(&mut h), [3.0, 0.0]);
+    }
+
+    #[test]
+    fn a_gesture_is_one_step_however_long_it_takes() {
+        let t0 = Instant::now();
+        let mut h = History::default();
+        h.record(t0, || snap(0.0));
+        h.begin_gesture();
+        for i in 1..5 {
+            h.record(t0 + Duration::from_secs(i), || snap(i as f64));
+        }
+        h.end_gesture();
+        h.record(t0 + Duration::from_secs(4), || snap(5.0));
+        assert_eq!(undo_all(&mut h), [5.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn a_gesture_without_edits_leaves_no_step() {
+        let mut h = History::default();
+        h.begin_gesture();
+        h.end_gesture();
+        assert!(!h.can_undo());
+    }
+
+    #[test]
+    fn undo_then_redo_walks_back_and_forth_and_an_edit_clears_redo() {
+        let t0 = Instant::now();
+        let mut h = History::default();
+        h.record(t0, || snap(1.0));
+        assert_eq!(h.undo(snap(2.0)), Some(snap(1.0)));
+        assert_eq!(h.redo(snap(1.0)), Some(snap(2.0)));
+        assert_eq!(h.undo(snap(2.0)), Some(snap(1.0)));
+        assert!(h.can_redo());
+        h.record(t0, || snap(1.0));
+        assert!(!h.can_redo());
+        assert_eq!(h.redo(snap(0.0)), None);
+    }
+
+    #[test]
+    fn undo_inside_a_gesture_starts_a_fresh_step() {
+        let t0 = Instant::now();
+        let mut h = History::default();
+        h.begin_gesture();
+        h.record(t0, || snap(1.0));
+        h.undo(snap(2.0));
+        h.record(t0, || snap(3.0));
+        assert_eq!(undo_all(&mut h), [3.0]);
+    }
+
+    #[test]
+    fn depth_is_capped_dropping_the_oldest() {
+        let mut h = History::default();
+        for i in 0..105 {
+            h.record_alone(snap(f64::from(i)));
+        }
+        let all = undo_all(&mut h);
+        assert_eq!(all.len(), 100);
+        assert_eq!(all.last(), Some(&5.0));
+    }
+}

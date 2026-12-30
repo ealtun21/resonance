@@ -1,0 +1,1550 @@
+//! Reference overlay, squig.link downloads, Auto-EQ and "Tune for me".
+//!
+//! [`ReferenceModel`] owns the state and starts the background jobs. Jobs report through the
+//! callback given at construction; the UI thread passes each event to [`ReferenceModel::handle`].
+
+use crate::curve::{CurvePoint, Response, ViewRange, log_grid};
+use resonance_autoeq::{BandKind, Smoothing};
+use resonance_ipc::curve::RefCurve;
+use resonance_ipc::{BandScope, BandState, BandType, ChannelMask, Command, DaemonState};
+use resonance_reference::download::{
+    self, Catalog, DlCmd, DlEvent, Fetched, ModelEntry, TargetEntry,
+};
+use resonance_reference::reference::{
+    Channel, LibEntry, PersistedReference, ReferenceState, TargetSel, preference_bounds,
+};
+use std::collections::{HashSet, VecDeque};
+use std::fmt;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::Sender;
+use std::time::Duration;
+
+/// Duration of the normalise morph.
+const MORPH: Duration = Duration::from_millis(350);
+const AUTO_EQ_BANDS: usize = 10;
+const AUTO_EQ_STEPS: usize = 3000;
+const CAPTURE_POINTS: usize = 240;
+const DEFAULT_OVER_EAR_TARGET: &str = "Harman OE 2018";
+const DEFAULT_IN_EAR_TARGET: &str = "Harman IE 2019";
+
+// Shared because the download pump and every fit thread each keep a handle for as long as they run.
+type Emit = Arc<dyn Fn(RefEvent) + Send + Sync>;
+
+// ── Errors ─────────────────────────────────────────────────────────────────
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum StoreError {
+    #[error("reading {}", path.display())]
+    Read { path: PathBuf, source: io::Error },
+    #[error("{} is damaged", path.display())]
+    Damaged {
+        path: PathBuf,
+        source: serde_json::Error,
+    },
+    #[error("reading the reference state of the previous version")]
+    Legacy(#[source] serde_json::Error),
+    #[error("encoding the reference state")]
+    Encode(#[source] serde_json::Error),
+    #[error("writing {}", path.display())]
+    Write { path: PathBuf, source: io::Error },
+    #[error("{} could not be read, so it is not overwritten", path.display())]
+    Protected { path: PathBuf },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RefError {
+    #[error("reading {}", path.display())]
+    ReadCurve { path: PathBuf, source: io::Error },
+    #[error("{} is not a curve file", path.display())]
+    NotACurve { path: PathBuf },
+    #[error("could not write the target \"{name}\"")]
+    WriteTarget { name: String },
+    #[error("could not delete the target \"{name}\"")]
+    RemoveTarget { name: String },
+    #[error("load a measurement first")]
+    NoMeasurement,
+    #[error("choose a target first")]
+    NoTarget,
+    #[error("no daemon connection")]
+    NotConnected,
+    #[error("Auto-EQ is already running")]
+    FitRunning,
+    #[error("starting a background thread")]
+    Spawn(#[source] io::Error),
+    #[error("the downloader is not running")]
+    DownloaderStopped,
+    /// `detail` is the downloader's own message.
+    #[error("download failed: {detail}")]
+    Download { detail: String },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum TuneError {
+    #[error("the headphone list could not be loaded")]
+    CatalogueUnavailable { detail: String },
+    #[error("no measurement found for \"{query}\"")]
+    NoMatch { query: String },
+    #[error("the measurement of {model} could not be downloaded")]
+    Download { model: String, detail: String },
+    #[error(transparent)]
+    Reference(#[from] RefError),
+}
+
+// ── Events and updates ─────────────────────────────────────────────────────
+
+/// Sent by background jobs, for [`ReferenceModel::handle`].
+pub(crate) enum RefEvent {
+    Download(DlEvent),
+    Fitted(FitOutcome),
+}
+
+impl fmt::Debug for RefEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Download(DlEvent::Catalog(_)) => "Download(Catalog)",
+            Self::Download(DlEvent::Status(_)) => "Download(Status)",
+            Self::Download(DlEvent::Busy(_)) => "Download(Busy)",
+            Self::Download(DlEvent::Fetched(_)) => "Download(Fetched)",
+            Self::Download(DlEvent::FetchedTarget { .. }) => "Download(FetchedTarget)",
+            Self::Fitted(_) => "Fitted",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FitId(u64);
+
+#[derive(Debug)]
+pub(crate) struct FitOutcome {
+    id: FitId,
+    preamp_db: f64,
+    bands: Vec<BandState>,
+}
+
+/// What an event changed, when the caller has to do more than redraw.
+#[derive(Debug)]
+pub(crate) enum RefUpdate {
+    /// Catalogue, download status or tune stage changed: redraw.
+    Changed,
+    /// A new measurement is shown. Mark the loaded profile unsaved.
+    MeasurementLoaded {
+        name: String,
+    },
+    /// A curve was added to the target library.
+    TargetAdded {
+        name: String,
+    },
+    /// Send `command` as one undo step.
+    Fitted {
+        command: Command,
+        bands: usize,
+    },
+    /// Auto-EQ found nothing worth a band.
+    NothingToCorrect,
+    Failed(RefError),
+}
+
+/// Progress of "Tune for me".
+#[derive(Debug, Default)]
+pub(crate) enum TuneStage {
+    #[default]
+    Idle,
+    /// Waiting for the headphone list.
+    Searching {
+        query: String,
+    },
+    Downloading {
+        model: String,
+    },
+    Fitting {
+        model: String,
+    },
+    Done {
+        model: String,
+    },
+    Failed(TuneError),
+}
+
+/// Who a running fit belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FitFor {
+    AutoEq,
+    Tune,
+}
+
+/// One command sent to the download worker, which runs them in order and brackets each with
+/// `Busy(true)` / `Busy(false)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Job {
+    Catalogue,
+    /// Source selection changes; they report through a new catalogue only.
+    Sources,
+    Measurement,
+    TuneMeasurement,
+    Target,
+    /// Delivered, or no longer wanted.
+    Settled,
+}
+
+// ── View options ───────────────────────────────────────────────────────────
+
+/// The overlay's on/off options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefOption {
+    Enabled,
+    Raw,
+    Bounds,
+    Normalize,
+}
+
+/// The target customizer's sliders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Adjustment {
+    Tilt,
+    Bass,
+    Ear,
+    Treble,
+}
+
+impl Adjustment {
+    pub(crate) const ALL: [Self; 4] = [Self::Tilt, Self::Bass, Self::Ear, Self::Treble];
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Tilt => "Tilt",
+            Self::Bass => "Bass",
+            Self::Ear => "Ear",
+            Self::Treble => "Treble",
+        }
+    }
+
+    /// `(lowest, highest)` value.
+    pub(crate) const fn range(self) -> (f64, f64) {
+        match self {
+            Self::Tilt => (-2.0, 1.0),
+            Self::Bass => (-12.0, 18.0),
+            Self::Ear | Self::Treble => (-12.0, 12.0),
+        }
+    }
+
+    /// Track position 0..1 of a value.
+    pub(crate) fn position_of(self, value: f64) -> f64 {
+        let (lo, hi) = self.range();
+        ((value - lo) / (hi - lo)).clamp(0.0, 1.0)
+    }
+
+    /// Value at a track position 0..1.
+    pub(crate) fn value_at(self, position: f64) -> f64 {
+        let (lo, hi) = self.range();
+        lo + position.clamp(0.0, 1.0) * (hi - lo)
+    }
+
+    /// Track position of 0 dB, where the fill starts.
+    pub(crate) fn zero_position(self) -> f64 {
+        self.position_of(0.0)
+    }
+
+    pub(crate) fn format(self, value: f64) -> String {
+        let text = match self {
+            Self::Tilt => format!("{value:+.2} dB/oct"),
+            Self::Bass | Self::Ear | Self::Treble => format!("{value:+.1} dB"),
+        };
+        text.replace('-', "\u{2212}")
+    }
+}
+
+/// The customizer preview: both curves around the base target's mean level.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CustomizerPreview {
+    pub(crate) base: Vec<CurvePoint>,
+    pub(crate) adjusted: Vec<CurvePoint>,
+}
+
+/// Whether the graph shows one response or one per channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Channels<'a> {
+    Combined,
+    PerChannel { count: usize, labels: &'a [String] },
+}
+
+impl Channels<'_> {
+    fn names(self) -> Vec<String> {
+        match self {
+            Self::Combined => Vec::new(),
+            Self::PerChannel { count, labels } => (0..count)
+                .map(|c| labels.get(c).map_or("?", String::as_str).to_owned())
+                .collect(),
+        }
+    }
+}
+
+/// Identifies a drawn curve, for the legend and its show/hide toggles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum SeriesKey {
+    Result,
+    ChannelResult(usize),
+    Target,
+    Bounds,
+    Measured,
+    /// A channel's EQ response, when no overlay is shown.
+    Channel(usize),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LegendEntry {
+    pub(crate) key: SeriesKey,
+    pub(crate) label: String,
+}
+
+/// The preference band at one frequency.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct BoundsPoint {
+    pub(crate) log_f: f64,
+    pub(crate) low_db: f64,
+    pub(crate) high_db: f64,
+}
+
+/// The EQ the overlay is computed for.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EqInput<'a> {
+    pub(crate) bands: &'a [BandState],
+    pub(crate) sample_rate: f64,
+    pub(crate) channels: Channels<'a>,
+}
+
+/// Curves ready to draw. All of them are returned whether or not the legend hides them, so hiding
+/// one does not move the dB axis.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Overlay {
+    pub(crate) target: Option<Vec<CurvePoint>>,
+    /// The target fades out as the normalised view flattens it onto the 0 dB line.
+    pub(crate) target_opacity: f64,
+    pub(crate) bounds: Vec<BoundsPoint>,
+    pub(crate) measured: Option<Vec<CurvePoint>>,
+    /// Measurement plus EQ: [`SeriesKey::Result`], or one [`SeriesKey::ChannelResult`] each.
+    pub(crate) results: Vec<(SeriesKey, Vec<CurvePoint>)>,
+}
+
+impl Overlay {
+    /// Largest deviation, for the dB axis.
+    pub(crate) fn peak_db(&self) -> f64 {
+        let bounds = self
+            .bounds
+            .iter()
+            .map(|b| b.low_db.abs().max(b.high_db.abs()));
+        self.target
+            .iter()
+            .chain(&self.measured)
+            .chain(self.results.iter().map(|(_, points)| points))
+            .flatten()
+            .map(|&(_, db)| db.abs())
+            .chain(bounds)
+            .fold(0.0, f64::max)
+    }
+}
+
+/// Selection of squig.link sources to switch to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SourceSelection {
+    All,
+    None,
+    Default,
+}
+
+// ── Model ──────────────────────────────────────────────────────────────────
+
+#[derive(Debug)]
+enum Store {
+    /// Demo mode and tests: nothing is written.
+    Memory,
+    File(PathBuf),
+    /// Unreadable at start; writing would destroy it.
+    Protected(PathBuf),
+}
+
+/// The profile last reported by the daemon.
+#[derive(Debug, PartialEq, Eq)]
+enum LastProfile {
+    Unseen,
+    Seen(Option<String>),
+}
+
+pub(crate) struct ReferenceModel {
+    state: ReferenceState,
+    store: Store,
+    needs_import: bool,
+    unsaved: bool,
+    last_profile: LastProfile,
+    hidden_series: HashSet<SeriesKey>,
+    /// 0 = absolute view, 1 = normalised view.
+    morph: f64,
+
+    emit: Emit,
+    downloads: Option<Sender<DlCmd>>,
+    jobs: VecDeque<Job>,
+    catalogue: Option<Catalog>,
+    status: String,
+    /// The last message of the job that is running.
+    job_message: String,
+
+    fit: Option<(FitId, FitFor)>,
+    fits_started: u64,
+    tune: TuneStage,
+}
+
+impl ReferenceModel {
+    /// Where the state is kept: `<data dir>/resonance/reference.json`.
+    pub(crate) fn default_path() -> PathBuf {
+        resonance_ipc::paths::user_curve_dir().with_file_name("reference.json")
+    }
+
+    /// Load the state from `path`. The model is usable even when an error is returned with it.
+    pub(crate) fn open(
+        path: PathBuf,
+        emit: impl Fn(RefEvent) + Send + Sync + 'static,
+    ) -> (Self, Option<StoreError>) {
+        let mut model = Self::in_memory(emit);
+        let error = match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<PersistedReference>(&bytes) {
+                Ok(saved) => {
+                    model.restore(saved);
+                    model.store = Store::File(path);
+                    None
+                }
+                Err(source) => {
+                    model.store = match std::fs::rename(&path, path.with_extension("json.broken")) {
+                        Ok(()) => Store::File(path.clone()),
+                        Err(_) => Store::Protected(path.clone()),
+                    };
+                    Some(StoreError::Damaged { path, source })
+                }
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                model.needs_import = true;
+                model.store = Store::File(path);
+                None
+            }
+            Err(source) => {
+                model.store = Store::Protected(path.clone());
+                Some(StoreError::Read { path, source })
+            }
+        };
+        (model, error)
+    }
+
+    /// A model that never touches the state file.
+    pub(crate) fn in_memory(emit: impl Fn(RefEvent) + Send + Sync + 'static) -> Self {
+        Self {
+            state: ReferenceState::default(),
+            store: Store::Memory,
+            needs_import: false,
+            unsaved: false,
+            last_profile: LastProfile::Unseen,
+            hidden_series: HashSet::new(),
+            morph: 0.0,
+            emit: Arc::new(emit),
+            downloads: None,
+            jobs: VecDeque::new(),
+            catalogue: None,
+            status: String::new(),
+            job_message: String::new(),
+            fit: None,
+            fits_started: 0,
+            tune: TuneStage::Idle,
+        }
+    }
+
+    // ── Persistence ────────────────────────────────────────────────────────
+
+    /// Whether no state file existed, so the old one should be imported.
+    pub(crate) const fn needs_import(&self) -> bool {
+        self.needs_import
+    }
+
+    /// Take over the JSON the previous GUI kept under the `reference` key of its `app.ron`.
+    /// Replaces the current state, so call it only when [`needs_import`](Self::needs_import).
+    pub(crate) fn import_legacy(&mut self, json: &str) -> Result<(), StoreError> {
+        let saved = serde_json::from_str(json).map_err(StoreError::Legacy)?;
+        self.restore(saved);
+        self.needs_import = false;
+        self.unsaved = true;
+        Ok(())
+    }
+
+    fn restore(&mut self, saved: PersistedReference) {
+        self.state.restore(saved);
+        self.morph = self.morph_target();
+    }
+
+    /// Write the state if it changed. Call it from a timer and on exit.
+    pub(crate) fn save(&mut self) -> Result<(), StoreError> {
+        if !self.unsaved {
+            return Ok(());
+        }
+        match &self.store {
+            Store::Memory => {}
+            Store::Protected(path) => {
+                return Err(StoreError::Protected { path: path.clone() });
+            }
+            Store::File(path) => {
+                let json =
+                    serde_json::to_vec(&self.state.to_persisted()).map_err(StoreError::Encode)?;
+                write_atomically(path, &json).map_err(|source| StoreError::Write {
+                    path: path.clone(),
+                    source,
+                })?;
+            }
+        }
+        self.unsaved = false;
+        Ok(())
+    }
+
+    // ── Options ────────────────────────────────────────────────────────────
+
+    pub(crate) const fn is_on(&self, option: RefOption) -> bool {
+        match option {
+            RefOption::Enabled => self.state.enabled,
+            RefOption::Raw => self.state.show_measurement,
+            RefOption::Bounds => self.state.show_bounds,
+            RefOption::Normalize => self.state.normalized,
+        }
+    }
+
+    pub(crate) const fn toggle(&mut self, option: RefOption) {
+        let value = match option {
+            RefOption::Enabled => &mut self.state.enabled,
+            RefOption::Raw => &mut self.state.show_measurement,
+            RefOption::Bounds => &mut self.state.show_bounds,
+            RefOption::Normalize => &mut self.state.normalized,
+        };
+        *value = !*value;
+        self.unsaved = true;
+    }
+
+    // ── Target ─────────────────────────────────────────────────────────────
+
+    /// Selectable targets, "None" first.
+    pub(crate) fn target_options(&self) -> Vec<(String, TargetSel)> {
+        self.state.target_options()
+    }
+
+    pub(crate) const fn selected_target(&self) -> &TargetSel {
+        &self.state.target_sel
+    }
+
+    pub(crate) fn target_label(&self) -> String {
+        self.state.target_label()
+    }
+
+    pub(crate) fn select_target(&mut self, target: TargetSel) {
+        self.state.set_target(target);
+        self.fit_inputs_changed();
+    }
+
+    pub(crate) const fn adjustment(&self, adjustment: Adjustment) -> f64 {
+        match adjustment {
+            Adjustment::Tilt => self.state.adj_tilt,
+            Adjustment::Bass => self.state.adj_bass,
+            Adjustment::Ear => self.state.adj_ear,
+            Adjustment::Treble => self.state.adj_treble,
+        }
+    }
+
+    const fn adjustment_mut(&mut self, adjustment: Adjustment) -> &mut f64 {
+        match adjustment {
+            Adjustment::Tilt => &mut self.state.adj_tilt,
+            Adjustment::Bass => &mut self.state.adj_bass,
+            Adjustment::Ear => &mut self.state.adj_ear,
+            Adjustment::Treble => &mut self.state.adj_treble,
+        }
+    }
+
+    pub(crate) fn set_adjustment(&mut self, adjustment: Adjustment, value: f64) {
+        if !value.is_finite() {
+            return;
+        }
+        let (lo, hi) = adjustment.range();
+        *self.adjustment_mut(adjustment) = value.clamp(lo, hi);
+        self.state.rebuild_target();
+        self.fit_inputs_changed();
+    }
+
+    pub(crate) fn reset_adjustments(&mut self) {
+        for adjustment in Adjustment::ALL {
+            *self.adjustment_mut(adjustment) = 0.0;
+        }
+        self.state.rebuild_target();
+        self.fit_inputs_changed();
+    }
+
+    /// `None` when no target is selected.
+    pub(crate) fn customizer_preview(&self, n: usize) -> Option<CustomizerPreview> {
+        let base = self.state.base_curve()?;
+        let adjusted = self.state.target.as_ref()?;
+        let offset = mean_offset(&base);
+        let points = |curve: &RefCurve| {
+            log_grid(ViewRange::FULL, n)
+                .map(|log_f| (log_f, curve.interp(10f64.powf(log_f)) + offset))
+                .collect()
+        };
+        Some(CustomizerPreview {
+            base: points(&base),
+            adjusted: points(adjusted),
+        })
+    }
+
+    /// Bake the adjustments into a new library target and select it. A blank name becomes
+    /// "<target> (custom)". Returns the name used.
+    pub(crate) fn save_customized(&mut self, name: &str) -> Result<String, RefError> {
+        let curve = self.state.target.clone().ok_or(RefError::NoTarget)?;
+        let name = match name.trim() {
+            "" => format!("{} (custom)", self.state.target_label()),
+            name => name.to_owned(),
+        };
+        self.add_and_select_target(&name, &curve)
+    }
+
+    /// Import a curve file into the library, select it and show the overlay.
+    pub(crate) fn import_target(&mut self, path: &Path) -> Result<String, RefError> {
+        let curve = read_curve(path)?;
+        let name = self.add_and_select_target(&file_stem(path, "target"), &curve)?;
+        self.state.enabled = true;
+        Ok(name)
+    }
+
+    /// Delete a user target, or hide a built-in one until the library is reset.
+    pub(crate) fn remove_target(&mut self, label: &str) -> Result<(), RefError> {
+        self.state.remove_target_label(label);
+        self.fit_inputs_changed();
+        if self.library().iter().any(|entry| entry.label == label) {
+            return Err(RefError::RemoveTarget {
+                name: label.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// The visible library, for "Your targets".
+    pub(crate) fn library(&self) -> Vec<LibEntry> {
+        self.state.library_entries()
+    }
+
+    pub(crate) fn hidden_target_count(&self) -> usize {
+        self.state.hidden_count()
+    }
+
+    /// Show every built-in target again. User targets are kept.
+    pub(crate) fn reset_library(&mut self) {
+        self.state.reset_targets_to_defaults();
+    }
+
+    fn add_target(&mut self, name: &str, curve: &RefCurve) -> Result<String, RefError> {
+        let written = self.state.write_target(name, curve);
+        // Overwriting the selected target's file changes the resolved curve.
+        self.fit_inputs_changed();
+        written.ok_or_else(|| RefError::WriteTarget {
+            name: name.to_owned(),
+        })
+    }
+
+    fn add_and_select_target(&mut self, name: &str, curve: &RefCurve) -> Result<String, RefError> {
+        let name = self.add_target(name, curve)?;
+        self.reset_adjustments();
+        self.select_target(TargetSel::File(name.clone()));
+        Ok(name)
+    }
+
+    // ── Measurement ────────────────────────────────────────────────────────
+    // After `load_measurement` and `clear_measurement` the caller marks a loaded profile unsaved.
+
+    pub(crate) fn measurement_name(&self) -> Option<&str> {
+        self.state
+            .measurement
+            .is_some()
+            .then_some(self.state.measurement_name.as_str())
+    }
+
+    pub(crate) fn is_stereo(&self) -> bool {
+        matches!(&self.state.measurement_lr, Some((_, Some(_))))
+    }
+
+    pub(crate) const fn channel(&self) -> Channel {
+        self.state.channel
+    }
+
+    /// L+R, then left, then right.
+    pub(crate) fn cycle_channel(&mut self) {
+        self.state.channel = match self.state.channel {
+            Channel::Avg => Channel::Left,
+            Channel::Left => Channel::Right,
+            Channel::Right => Channel::Avg,
+        };
+        self.state.rebuild_measurement();
+        self.fit_inputs_changed();
+    }
+
+    /// Load a local curve file as the measurement (treated as over-ear).
+    pub(crate) fn load_measurement(&mut self, path: &Path) -> Result<(), RefError> {
+        let left = read_curve(path)?;
+        self.abandon_fetches();
+        self.install(Fetched {
+            name: file_stem(path, "measurement"),
+            iem: false,
+            left,
+            right: None,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn clear_measurement(&mut self) {
+        self.abandon_fetches();
+        self.state.clear_measurement();
+        self.fit_inputs_changed();
+    }
+
+    fn install(&mut self, m: Fetched) {
+        self.state.enabled = true;
+        self.state.set_measurement(m.name, m.iem, m.left, m.right);
+        self.fit_inputs_changed();
+    }
+
+    /// Add the measurement as shown (without EQ) to the library and select it.
+    pub(crate) fn measurement_to_target(&mut self) -> Result<String, RefError> {
+        let curve = self
+            .state
+            .measurement
+            .clone()
+            .ok_or(RefError::NoMeasurement)?;
+        let name = self.state.measurement_name.clone();
+        self.add_and_select_target(&name, &curve)
+    }
+
+    /// Suggested name for [`capture_result`](Self::capture_result).
+    pub(crate) fn capture_name(&self) -> String {
+        self.state.eqd_target_default_name()
+    }
+
+    /// Add measurement plus EQ to the library. The selected target and the adjustments stay as
+    /// they are, unlike the other two save actions.
+    pub(crate) fn capture_result(
+        &mut self,
+        bands: &[BandState],
+        sample_rate: f64,
+        name: &str,
+    ) -> Result<String, RefError> {
+        let measurement = self
+            .state
+            .measurement
+            .as_ref()
+            .ok_or(RefError::NoMeasurement)?;
+        let response = Response::of(bands, sample_rate);
+        let points: Vec<_> = log_grid(ViewRange::FULL, CAPTURE_POINTS)
+            .map(|log_f| {
+                let hz = 10f64.powf(log_f);
+                (hz, measurement.interp(hz) + response.db_at(hz))
+            })
+            .collect();
+        let mean = points.iter().map(|p| p.1).sum::<f64>() / points.len() as f64;
+        let curve =
+            RefCurve::from_points(points.into_iter().map(|(hz, db)| (hz, db - mean)).collect());
+        let name = match name.trim() {
+            "" => self.capture_name(),
+            name => name.to_owned(),
+        };
+        self.add_target(&name, &curve)
+    }
+
+    // ── Overlay ────────────────────────────────────────────────────────────
+
+    fn morph_target(&self) -> f64 {
+        if self.state.norm_view() { 1.0 } else { 0.0 }
+    }
+
+    /// Move the normalise morph along. Returns whether it needs another frame.
+    pub(crate) fn advance_morph(&mut self, dt: Duration) -> bool {
+        let target = self.morph_target();
+        let step = dt.as_secs_f64() / MORPH.as_secs_f64();
+        self.morph += (target - self.morph).clamp(-step, step);
+        (self.morph - target).abs() > 1e-9
+    }
+
+    /// Progress of the normalised view: 0 = absolute, 1 = deviation from the target.
+    pub(crate) const fn morph(&self) -> f64 {
+        self.morph
+    }
+
+    /// The overlay curves at `n` points over `view`; `None` unless it is on and has a measurement.
+    /// Every curve has its mean removed, so shapes are compared and loudness is not.
+    pub(crate) fn overlay(&self, eq: &EqInput<'_>, view: ViewRange, n: usize) -> Option<Overlay> {
+        let measurement = self
+            .state
+            .measurement
+            .as_ref()
+            .filter(|_| self.state.enabled)?;
+        let shape = |curve: &RefCurve| -> Vec<CurvePoint> {
+            let offset = mean_offset(curve);
+            log_grid(view, n)
+                .map(|log_f| (log_f, curve.interp(10f64.powf(log_f)) + offset))
+                .collect()
+        };
+        let target = self.state.target.as_ref().map(shape);
+        // What the normalised view subtracts from every curve.
+        let baseline: Vec<f64> = match &target {
+            Some(points) => points.iter().map(|&(_, db)| self.morph * db).collect(),
+            None => vec![0.0; n.max(2)],
+        };
+        let measured: Vec<CurvePoint> = shape(measurement)
+            .into_iter()
+            .zip(&baseline)
+            .map(|((log_f, db), base)| (log_f, db - base))
+            .collect();
+        let result = |response: &Response| -> Vec<CurvePoint> {
+            let mean = response.mean_db();
+            measured
+                .iter()
+                .zip(response.sample(view, n))
+                .map(|(&(log_f, db), (_, eq_db))| (log_f, db + eq_db - mean))
+                .collect()
+        };
+        let results = match eq.channels {
+            Channels::Combined => vec![(
+                SeriesKey::Result,
+                result(&Response::of(eq.bands, eq.sample_rate)),
+            )],
+            Channels::PerChannel { count, .. } => (0..count)
+                .map(|c| {
+                    let response = Response::of_channel(eq.bands, c, eq.sample_rate);
+                    (SeriesKey::ChannelResult(c), result(&response))
+                })
+                .collect(),
+        };
+        let target = target.map(|points| -> Vec<CurvePoint> {
+            points
+                .into_iter()
+                .zip(&baseline)
+                .map(|((log_f, db), base)| (log_f, db - base))
+                .collect()
+        });
+        let bounds = target
+            .iter()
+            .filter(|_| self.state.show_bounds)
+            .flatten()
+            .map(|&(log_f, db)| {
+                let (below, above) = preference_bounds(10f64.powf(log_f));
+                BoundsPoint {
+                    log_f,
+                    low_db: db - below,
+                    high_db: db + above,
+                }
+            })
+            .collect();
+        Some(Overlay {
+            target,
+            target_opacity: ((1.0 - self.morph) / 0.25).clamp(0.0, 1.0),
+            bounds,
+            measured: self.state.show_measurement.then_some(measured),
+            results,
+        })
+    }
+
+    /// Legend rows from top to bottom; empty for a plain single curve.
+    pub(crate) fn legend(&self, channels: Channels<'_>) -> Vec<LegendEntry> {
+        let row = |key, label: &str| LegendEntry {
+            key,
+            label: label.to_owned(),
+        };
+        let names = channels.names();
+        if !self.state.active() {
+            return names
+                .iter()
+                .enumerate()
+                .map(|(c, name)| row(SeriesKey::Channel(c), name))
+                .collect();
+        }
+        let has_target = self.state.target.is_some();
+        let mut rows = match channels {
+            Channels::Combined => vec![row(SeriesKey::Result, "Result")],
+            Channels::PerChannel { .. } => names
+                .iter()
+                .enumerate()
+                .map(|(c, name)| row(SeriesKey::ChannelResult(c), &format!("Result {name}")))
+                .collect(),
+        };
+        if has_target && !self.state.normalized {
+            rows.push(row(SeriesKey::Target, "Target"));
+        }
+        if has_target && self.state.show_bounds {
+            rows.push(row(SeriesKey::Bounds, "Bounds"));
+        }
+        if self.state.show_measurement {
+            rows.push(row(SeriesKey::Measured, "Measured"));
+        }
+        rows
+    }
+
+    pub(crate) fn is_series_hidden(&self, key: SeriesKey) -> bool {
+        self.hidden_series.contains(&key)
+    }
+
+    pub(crate) fn toggle_series(&mut self, key: SeriesKey) {
+        if !self.hidden_series.remove(&key) {
+            self.hidden_series.insert(key);
+        }
+    }
+
+    // ── Downloads ──────────────────────────────────────────────────────────
+
+    /// Start the download worker and load the catalogue from the cache.
+    pub(crate) fn start_downloader(&mut self) -> Result<(), RefError> {
+        let (commands, events) = download::spawn(Arc::new(|| {}));
+        let emit = Arc::clone(&self.emit);
+        std::thread::Builder::new()
+            .name("resonance-curve-events".into())
+            .spawn(move || {
+                for event in events {
+                    emit(RefEvent::Download(event));
+                }
+            })
+            .map_err(RefError::Spawn)?;
+        self.downloads = Some(commands);
+        self.ensure_catalogue()
+    }
+
+    fn send(&mut self, command: DlCmd, job: Job) -> Result<(), RefError> {
+        self.downloads
+            .as_ref()
+            .and_then(|tx| tx.send(command).ok())
+            .ok_or(RefError::DownloaderStopped)?;
+        self.jobs.push_back(job);
+        Ok(())
+    }
+
+    /// `None` until the first catalogue arrived.
+    pub(crate) const fn catalogue(&self) -> Option<&Catalog> {
+        self.catalogue.as_ref()
+    }
+
+    pub(crate) fn is_downloading(&self) -> bool {
+        !self.jobs.is_empty()
+    }
+
+    /// The downloader's last message.
+    pub(crate) fn download_status(&self) -> &str {
+        &self.status
+    }
+
+    /// Request the catalogue unless it is there or on its way. Call it when a dialog opens.
+    pub(crate) fn ensure_catalogue(&mut self) -> Result<(), RefError> {
+        let loaded = self
+            .catalogue
+            .as_ref()
+            .is_some_and(|c| !c.sources.is_empty());
+        if loaded || self.jobs.contains(&Job::Catalogue) {
+            return Ok(());
+        }
+        self.send(DlCmd::Init, Job::Catalogue)
+    }
+
+    /// Fetch the site indexes again.
+    pub(crate) fn refresh_catalogue(&mut self) -> Result<(), RefError> {
+        self.send(DlCmd::Refresh, Job::Catalogue)
+    }
+
+    pub(crate) fn toggle_source(&mut self, id: &str) -> Result<(), RefError> {
+        let source = self
+            .catalogue
+            .as_ref()
+            .and_then(|c| c.sources.iter().find(|s| s.id == id));
+        match source.map(|s| !s.enabled) {
+            Some(on) => self.send(DlCmd::SetEnabled(id.to_owned(), on), Job::Sources),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) fn select_sources(&mut self, selection: SourceSelection) -> Result<(), RefError> {
+        let command = match selection {
+            SourceSelection::All => DlCmd::SetAll(true),
+            SourceSelection::None => DlCmd::SetAll(false),
+            SourceSelection::Default => DlCmd::SetDefault,
+        };
+        self.send(command, Job::Sources)
+    }
+
+    /// Models whose name contains `query`, for the browse and manage dialogs.
+    pub(crate) fn browse_models(&self, query: &str) -> impl Iterator<Item = &ModelEntry> {
+        let query = query.trim().to_lowercase();
+        self.catalogue
+            .iter()
+            .flat_map(|c| &c.models)
+            .filter(move |m| m.display.to_lowercase().contains(&query))
+    }
+
+    /// Target curves whose name contains `query`.
+    pub(crate) fn browse_targets(&self, query: &str) -> impl Iterator<Item = &TargetEntry> {
+        let query = query.trim().to_lowercase();
+        self.catalogue
+            .iter()
+            .flat_map(|c| &c.targets)
+            .filter(move |t| t.name.to_lowercase().contains(&query))
+    }
+
+    /// Download a measurement and show it. A later call, a local file or clearing the measurement
+    /// makes an earlier download's result ignored.
+    pub(crate) fn fetch_measurement(&mut self, model: &ModelEntry) -> Result<(), RefError> {
+        self.abandon_fetches();
+        self.send(DlCmd::Fetch(model.clone()), Job::Measurement)
+    }
+
+    /// Download a target curve into the library, without selecting it.
+    pub(crate) fn fetch_target(&mut self, target: &TargetEntry) -> Result<(), RefError> {
+        self.send(DlCmd::FetchTarget(target.clone()), Job::Target)
+    }
+
+    /// Download a measurement into the target library, without selecting it.
+    pub(crate) fn fetch_measurement_as_target(
+        &mut self,
+        model: &ModelEntry,
+    ) -> Result<(), RefError> {
+        self.send(DlCmd::AddMeasurementTarget(model.clone()), Job::Target)
+    }
+
+    /// Ignore the results of measurement downloads still under way.
+    fn abandon_fetches(&mut self) {
+        for job in &mut self.jobs {
+            if matches!(job, Job::Measurement | Job::TuneMeasurement) {
+                *job = Job::Settled;
+            }
+        }
+        if matches!(
+            self.tune,
+            TuneStage::Searching { .. } | TuneStage::Downloading { .. }
+        ) {
+            self.tune = TuneStage::Idle;
+        }
+    }
+
+    // ── Events ─────────────────────────────────────────────────────────────
+
+    /// Apply a background event. `daemon` is the newest daemon state, or `None` while
+    /// disconnected. Returns `None` when nothing changed, as for the result of an abandoned job.
+    pub(crate) fn handle(
+        &mut self,
+        event: RefEvent,
+        daemon: Option<&DaemonState>,
+    ) -> Option<RefUpdate> {
+        match event {
+            RefEvent::Fitted(outcome) => self.fit_finished(outcome, daemon),
+            RefEvent::Download(DlEvent::Catalog(catalogue)) => {
+                self.catalogue = Some(catalogue);
+                self.continue_search();
+                Some(RefUpdate::Changed)
+            }
+            RefEvent::Download(DlEvent::Status(message)) => {
+                self.job_message.clone_from(&message);
+                self.status = message;
+                Some(RefUpdate::Changed)
+            }
+            RefEvent::Download(DlEvent::Busy(true)) => {
+                self.job_message.clear();
+                Some(RefUpdate::Changed)
+            }
+            RefEvent::Download(DlEvent::Busy(false)) => self.job_finished(),
+            RefEvent::Download(DlEvent::Fetched(fetched)) => self.measurement_arrived(fetched),
+            RefEvent::Download(DlEvent::FetchedTarget { name, curve }) => {
+                self.settle_job();
+                Some(match self.add_target(&name, &curve) {
+                    Ok(name) => RefUpdate::TargetAdded { name },
+                    Err(e) => RefUpdate::Failed(e),
+                })
+            }
+        }
+    }
+
+    /// Mark the running job as delivered and return what it was.
+    fn settle_job(&mut self) -> Option<Job> {
+        self.jobs
+            .front_mut()
+            .map(|job| std::mem::replace(job, Job::Settled))
+    }
+
+    fn measurement_arrived(&mut self, fetched: Fetched) -> Option<RefUpdate> {
+        let name = fetched.name.clone();
+        match self.settle_job()? {
+            Job::Measurement => self.install(fetched),
+            Job::TuneMeasurement => {
+                self.install(fetched);
+                self.fit_tune(name.clone());
+            }
+            Job::Catalogue | Job::Sources | Job::Target | Job::Settled => return None,
+        }
+        Some(RefUpdate::MeasurementLoaded { name })
+    }
+
+    fn job_finished(&mut self) -> Option<RefUpdate> {
+        let detail = std::mem::take(&mut self.job_message);
+        match self.jobs.pop_front()? {
+            Job::Measurement | Job::Target => {
+                Some(RefUpdate::Failed(RefError::Download { detail }))
+            }
+            Job::TuneMeasurement => {
+                if let TuneStage::Downloading { model } = std::mem::take(&mut self.tune) {
+                    self.tune = TuneStage::Failed(TuneError::Download { model, detail });
+                }
+                Some(RefUpdate::Changed)
+            }
+            Job::Catalogue => {
+                self.finish_search(detail);
+                Some(RefUpdate::Changed)
+            }
+            Job::Sources | Job::Settled => Some(RefUpdate::Changed),
+        }
+    }
+
+    // ── Auto-EQ ────────────────────────────────────────────────────────────
+
+    pub(crate) const fn is_fitting(&self) -> bool {
+        self.fit.is_some()
+    }
+
+    pub(crate) const fn can_auto_eq(&self) -> bool {
+        self.state.measurement.is_some() && self.state.target.is_some() && self.fit.is_none()
+    }
+
+    /// Fit bands so the measurement matches the target, on a background thread. The result
+    /// arrives as [`RefUpdate::Fitted`].
+    pub(crate) fn auto_eq(&mut self) -> Result<(), RefError> {
+        if self.fit.is_some() {
+            return Err(RefError::FitRunning);
+        }
+        self.start_fit(FitFor::AutoEq)
+    }
+
+    /// Ignore the running fit's result. The optimiser itself cannot be interrupted, so its thread
+    /// runs to the end.
+    pub(crate) fn cancel_auto_eq(&mut self) {
+        if let Some((_, FitFor::Tune)) = self.fit.take() {
+            self.tune = TuneStage::Idle;
+        }
+    }
+
+    fn start_fit(&mut self, purpose: FitFor) -> Result<(), RefError> {
+        let measurement = self
+            .state
+            .measurement
+            .as_ref()
+            .ok_or(RefError::NoMeasurement)?;
+        let target = self.state.target.as_ref().ok_or(RefError::NoTarget)?;
+        let grid = resonance_autoeq::log_freqs();
+        let on_grid = |curve: &RefCurve| -> Vec<f32> {
+            grid.iter()
+                .map(|&hz| curve.interp(f64::from(hz)) as f32)
+                .collect()
+        };
+        let (target, measured) = (on_grid(target), on_grid(measurement));
+        let smoothing = if self.state.measurement_iem {
+            Smoothing::InEar
+        } else {
+            Smoothing::OverEar
+        };
+        let id = FitId(self.fits_started);
+        let emit = Arc::clone(&self.emit);
+        std::thread::Builder::new()
+            .name("resonance-autoeq".into())
+            .spawn(move || {
+                let fit = resonance_autoeq::run(
+                    &target,
+                    &measured,
+                    AUTO_EQ_BANDS,
+                    smoothing,
+                    AUTO_EQ_STEPS,
+                );
+                emit(RefEvent::Fitted(FitOutcome {
+                    id,
+                    preamp_db: fit.preamp_db,
+                    bands: fit.filters.iter().map(fitted_band).collect(),
+                }));
+            })
+            .map_err(RefError::Spawn)?;
+        self.fits_started += 1;
+        self.fit = Some((id, purpose));
+        Ok(())
+    }
+
+    /// The measurement or the target changed: a fit under way answers a question nobody asks now.
+    fn fit_inputs_changed(&mut self) {
+        self.unsaved = true;
+        self.cancel_auto_eq();
+    }
+
+    fn fit_finished(
+        &mut self,
+        outcome: FitOutcome,
+        daemon: Option<&DaemonState>,
+    ) -> Option<RefUpdate> {
+        let (_, purpose) = self.fit.take_if(|(id, _)| *id == outcome.id)?;
+        let failed = daemon.is_none() && !outcome.bands.is_empty();
+        if purpose == FitFor::Tune
+            && let TuneStage::Fitting { model } = std::mem::take(&mut self.tune)
+        {
+            self.tune = if failed {
+                TuneStage::Failed(RefError::NotConnected.into())
+            } else {
+                TuneStage::Done { model }
+            };
+        }
+        if outcome.bands.is_empty() {
+            return Some(RefUpdate::NothingToCorrect);
+        }
+        let Some(daemon) = daemon else {
+            return Some(RefUpdate::Failed(RefError::NotConnected));
+        };
+        Some(RefUpdate::Fitted {
+            bands: outcome.bands.len(),
+            command: Command::ApplyState {
+                preamp_db: outcome.preamp_db,
+                enabled: true,
+                bands: outcome.bands,
+                effects: daemon.effects.clone(),
+            },
+        })
+    }
+
+    // ── Tune for me ────────────────────────────────────────────────────────
+
+    pub(crate) const fn tune_stage(&self) -> &TuneStage {
+        &self.tune
+    }
+
+    /// Catalogue models that match a typed headphone name, best first. Spaces, case and
+    /// punctuation do not matter ("hd650" finds "Sennheiser HD 650").
+    pub(crate) fn search_models(&self, query: &str, limit: usize) -> Vec<&ModelEntry> {
+        let query = SearchQuery::new(query);
+        let mut found: Vec<_> = self
+            .catalogue
+            .iter()
+            .flat_map(|c| &c.models)
+            .filter_map(|m| query.rank(&m.display).map(|rank| (rank, m)))
+            .collect();
+        found.sort_by_key(|&(rank, _)| rank);
+        found.into_iter().take(limit).map(|(_, m)| m).collect()
+    }
+
+    /// Tune for the best match of a typed name, loading the catalogue first when needed.
+    pub(crate) fn tune_by_name(&mut self, query: &str) {
+        self.cancel_tune();
+        self.tune = TuneStage::Searching {
+            query: query.trim().to_owned(),
+        };
+        self.continue_search();
+        if !matches!(self.tune, TuneStage::Searching { .. }) {
+            return;
+        }
+        if let Err(e) = self.ensure_catalogue() {
+            self.tune = TuneStage::Failed(e.into());
+        } else if !self.jobs.contains(&Job::Catalogue) {
+            self.finish_search(String::new());
+        }
+    }
+
+    /// Download this model's measurement, then fit the EQ to the selected target. Without a
+    /// target the Harman curve for the headphone type is selected.
+    pub(crate) fn tune_with(&mut self, model: &ModelEntry) {
+        self.cancel_tune();
+        self.abandon_fetches();
+        self.tune = match self.send(DlCmd::Fetch(model.clone()), Job::TuneMeasurement) {
+            Ok(()) => TuneStage::Downloading {
+                model: model.display.clone(),
+            },
+            Err(e) => TuneStage::Failed(e.into()),
+        };
+    }
+
+    /// Stop, or dismiss a finished or failed run.
+    pub(crate) fn cancel_tune(&mut self) {
+        for job in &mut self.jobs {
+            if *job == Job::TuneMeasurement {
+                *job = Job::Settled;
+            }
+        }
+        self.fit.take_if(|(_, purpose)| *purpose == FitFor::Tune);
+        self.tune = TuneStage::Idle;
+    }
+
+    /// Go on with a waiting search if the catalogue has a match.
+    fn continue_search(&mut self) {
+        let TuneStage::Searching { query } = &self.tune else {
+            return;
+        };
+        if let Some(model) = self.search_models(query, 1).first().copied().cloned() {
+            self.tune_with(&model);
+        }
+    }
+
+    /// The catalogue is as complete as it gets: a search still waiting has failed.
+    fn finish_search(&mut self, detail: String) {
+        let empty = self.catalogue.as_ref().is_none_or(|c| c.models.is_empty());
+        match std::mem::take(&mut self.tune) {
+            TuneStage::Searching { query } => {
+                self.tune = TuneStage::Failed(if empty {
+                    TuneError::CatalogueUnavailable { detail }
+                } else {
+                    TuneError::NoMatch { query }
+                });
+            }
+            other => self.tune = other,
+        }
+    }
+
+    fn fit_tune(&mut self, model: String) {
+        if self.state.target.is_none() {
+            let name = if self.state.measurement_iem {
+                DEFAULT_IN_EAR_TARGET
+            } else {
+                DEFAULT_OVER_EAR_TARGET
+            };
+            self.state.set_target(TargetSel::File(name.to_owned()));
+        }
+        self.tune = match self.start_fit(FitFor::Tune) {
+            Ok(()) => TuneStage::Fitting { model },
+            Err(e) => TuneStage::Failed(e.into()),
+        };
+    }
+
+    // ── Profiles ───────────────────────────────────────────────────────────
+    // A profile keeps the measurement it was saved with. Names are the ones the daemon uses, and
+    // the hooks run after the daemon confirmed the operation.
+
+    /// The daemon reports `profile` as loaded. The first report only sets the baseline. A profile
+    /// saved without a measurement clears the current one, so the graph never pairs a profile
+    /// with another headphone's measurement.
+    pub(crate) fn on_profile_changed(&mut self, profile: Option<&str>) {
+        let seen = LastProfile::Seen(profile.map(str::to_owned));
+        if self.last_profile == seen {
+            return;
+        }
+        let first = std::mem::replace(&mut self.last_profile, seen) == LastProfile::Unseen;
+        if let Some(name) = profile
+            && !first
+        {
+            self.abandon_fetches();
+            self.state.restore_measurement_for(name);
+            self.fit_inputs_changed();
+        }
+    }
+
+    /// Call this before [`on_profile_changed`](Self::on_profile_changed) for the state that
+    /// follows the save.
+    pub(crate) fn on_profile_saved(&mut self, name: &str) {
+        self.state.store_measurement_for(name);
+        self.last_profile = LastProfile::Seen(Some(name.to_owned()));
+        self.unsaved = true;
+    }
+
+    pub(crate) fn on_profile_renamed(&mut self, from: &str, to: &str) {
+        self.state.rename_profile_meas(from, to);
+        // The loaded profile only got a new name: nothing to restore.
+        if self.last_profile == LastProfile::Seen(Some(from.to_owned())) {
+            self.last_profile = LastProfile::Seen(Some(to.to_owned()));
+        }
+        self.unsaved = true;
+    }
+
+    pub(crate) fn on_profile_duplicated(&mut self, from: &str, to: &str) {
+        self.state.duplicate_profile_meas(from, to);
+        self.unsaved = true;
+    }
+
+    pub(crate) fn on_profile_deleted(&mut self, name: &str) {
+        self.state.remove_profile_meas(name);
+        self.unsaved = true;
+    }
+
+    // ── Demo ───────────────────────────────────────────────────────────────
+
+    /// `RESONANCE_DEMO`: a synthetic measurement against the first target, with bounds.
+    pub(crate) fn apply_demo(&mut self) {
+        self.install(Fetched {
+            name: "Sennheiser HD 660S".to_owned(),
+            iem: false,
+            left: RefCurve::from_points(demo_measurement()),
+            right: None,
+        });
+        self.state.show_bounds = true;
+        if let Some((_, target)) = self
+            .target_options()
+            .into_iter()
+            .find(|(_, target)| *target != TargetSel::None)
+        {
+            self.select_target(target);
+        }
+    }
+
+    /// `RESONANCE_DEMO_REF`: the first local curve as the measurement, with bounds.
+    pub(crate) fn apply_demo_reference(&mut self, view: DemoView) -> Result<(), RefError> {
+        let dir = resonance_ipc::paths::user_curve_dir();
+        let first = std::fs::read_dir(&dir)
+            .map_err(|source| RefError::ReadCurve { path: dir, source })?
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|e| e == "txt"))
+            .min()
+            .ok_or(RefError::NoMeasurement)?;
+        self.load_measurement(&first)?;
+        self.state.normalized = view == DemoView::Normalized;
+        self.state.show_bounds = true;
+        Ok(())
+    }
+}
+
+/// The view `RESONANCE_DEMO_REF` asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DemoView {
+    Normalized,
+    Raw,
+}
+
+impl DemoView {
+    pub(crate) fn from_env_value(value: &str) -> Self {
+        if value == "raw" {
+            Self::Raw
+        } else {
+            Self::Normalized
+        }
+    }
+}
+
+/// A plausible headphone measurement: 96 points around 84 dB with a bass lift and a presence hump.
+pub(crate) fn demo_measurement() -> Vec<(f64, f64)> {
+    (0..96)
+        .map(|i| {
+            let hz = 20.0 * 1000f64.powf(f64::from(i) / 95.0);
+            let hump = (hz.log10() - 2700f64.log10()) / 0.22;
+            let db = 84.0 + 4.0 / (1.0 + (hz / 110.0).powi(2)) + 3.0 * (-hump.powi(2)).exp()
+                - 4.0 / (1.0 + (1500.0 / hz).powi(3));
+            (hz, db)
+        })
+        .collect()
+}
+
+// ── Helpers ────────────────────────────────────────────────────────────────
+
+fn mean_offset(curve: &RefCurve) -> f64 {
+    curve.norm_offset_mean(ViewRange::FULL.lo(), ViewRange::FULL.hi())
+}
+
+fn fitted_band(filter: &resonance_autoeq::EqFilter) -> BandState {
+    BandState {
+        band_type: match filter.kind {
+            BandKind::Peak => BandType::Peaking,
+            BandKind::LowShelf => BandType::LowShelf,
+            BandKind::HighShelf => BandType::HighShelf,
+        },
+        freq: filter.freq,
+        gain_db: filter.gain_db,
+        q: filter.q,
+        enabled: true,
+        channels: ChannelMask::ALL,
+        slope_db_oct: resonance_ipc::default_slope_db_oct(),
+        scope: BandScope::Stereo,
+        dynamics: None,
+    }
+}
+
+fn read_curve(path: &Path) -> Result<RefCurve, RefError> {
+    let bytes = std::fs::read(path).map_err(|source| RefError::ReadCurve {
+        path: path.to_owned(),
+        source,
+    })?;
+    // Exports from other tools are not always UTF-8; only the numbers matter.
+    RefCurve::parse(&String::from_utf8_lossy(&bytes)).ok_or_else(|| RefError::NotACurve {
+        path: path.to_owned(),
+    })
+}
+
+fn file_stem(path: &Path, fallback: &str) -> String {
+    path.file_stem()
+        .map_or_else(|| fallback.into(), |s| s.to_string_lossy().into_owned())
+}
+
+/// Write to a temporary file beside `path`, then rename, so a crash never leaves half a file.
+fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let temporary = path.with_extension("json.tmp");
+    let mut file = std::fs::File::create(&temporary)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    std::fs::rename(&temporary, path)
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum MatchQuality {
+    /// The query is the whole name.
+    Exact,
+    /// It is a run of whole words ("hd650" in "Sennheiser HD 650").
+    WholeWords,
+    /// It starts such a run ("hd6").
+    WordStart,
+    /// Every typed word occurs somewhere.
+    Anywhere,
+}
+
+struct SearchQuery {
+    words: Vec<String>,
+    joined: String,
+}
+
+impl SearchQuery {
+    fn new(text: &str) -> Self {
+        let words = words(text);
+        Self {
+            joined: words.concat(),
+            words,
+        }
+    }
+
+    /// Match quality, then name length: the plain model comes before its variants.
+    fn rank(&self, name: &str) -> Option<(MatchQuality, usize)> {
+        if self.words.is_empty() {
+            return None;
+        }
+        let name_words = words(name);
+        let joined = name_words.concat();
+        let run_quality = |start: usize| {
+            let mut run = String::new();
+            for word in name_words.iter().skip(start) {
+                run.push_str(word);
+                if run == self.joined {
+                    return Some(MatchQuality::WholeWords);
+                }
+                if run.starts_with(&self.joined) {
+                    return Some(MatchQuality::WordStart);
+                }
+            }
+            None
+        };
+        let quality = if joined == self.joined {
+            MatchQuality::Exact
+        } else if let Some(quality) = (0..name_words.len()).filter_map(run_quality).min() {
+            quality
+        } else if self.words.iter().all(|w| joined.contains(w.as_str())) {
+            MatchQuality::Anywhere
+        } else {
+            return None;
+        };
+        Some((quality, joined.len()))
+    }
+}
+
+#[cfg(test)]
+mod tests;

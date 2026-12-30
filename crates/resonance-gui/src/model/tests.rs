@@ -1,0 +1,830 @@
+use super::actions::{Axis, Switch};
+use super::browser::ExportSource;
+use super::labels::AdvancedFeature;
+use super::library::QuitDecision;
+use super::prefs::{Loaded, UiMode};
+use super::profiles::{Change, Phase, ProfileSummary};
+use super::service::ServiceManager;
+use super::worker::{CommandError, OpOutput};
+use super::*;
+use resonance_ipc::{
+    AuditionMode, BandDynamics, BandState, BandType, ChannelMask, ConvolutionState, FxEffectId,
+};
+
+/// A model whose worker threads are played by the test.
+struct Rig {
+    model: Model,
+    workers: Workers,
+    daemon: DaemonState,
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+impl Rig {
+    fn offline() -> Self {
+        let (model, workers) = Model::new(Source::Daemon, Loaded::default(), None);
+        Self {
+            model,
+            workers,
+            daemon: demo::state(),
+        }
+    }
+
+    /// Connected, with the demo profiles, and nothing left to report.
+    fn new() -> Self {
+        let mut rig = Self::offline();
+        rig.poll();
+        rig.model
+            .apply_event(AppEvent::Daemon(DaemonEvent::Profiles {
+                names: demo::profiles(),
+                saved: Some(demo::saved()),
+            }));
+        rig.daemon(DaemonEvent::Mappings(demo::mappings()));
+        rig.requests();
+        rig
+    }
+
+    fn daemon(&mut self, event: DaemonEvent) -> Changes {
+        self.model.apply_event(AppEvent::Daemon(event))
+    }
+
+    fn poll(&mut self) -> Changes {
+        let state = Box::new(self.daemon.clone());
+        self.daemon(DaemonEvent::State(state))
+    }
+
+    fn requests(&self) -> Vec<Request> {
+        self.workers.requests.try_iter().collect()
+    }
+
+    fn commands(&self) -> Vec<Command> {
+        self.requests()
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::Send(cmd) => Some(cmd),
+                Request::Run { .. } | Request::RefreshMeta | Request::RefreshPresets => None,
+            })
+            .collect()
+    }
+
+    /// Answer the one queued operation.
+    fn finish(&mut self, result: Result<OpOutput, CommandError>) -> Changes {
+        let mut runs = self.requests().into_iter().filter_map(|r| match r {
+            Request::Run { op, revision } => Some((op, revision)),
+            _ => None,
+        });
+        let (op, revision) = runs.next().expect("no operation was queued");
+        assert!(runs.next().is_none());
+        self.daemon(DaemonEvent::OpDone {
+            op,
+            revision,
+            result,
+        })
+    }
+
+    fn bands(&self) -> &[BandState] {
+        &self.model.state().unwrap().bands
+    }
+
+    fn wait(&mut self, ms: u64) {
+        self.model.skew += Duration::from_millis(ms);
+    }
+
+    fn text(&self) -> &str {
+        self.model.status().map_or("", |s| s.text.as_str())
+    }
+}
+
+fn denied() -> Result<OpOutput, CommandError> {
+    Err(CommandError::Daemon("no".into()))
+}
+
+// ── Snapshots and connection ─────────────────────────────────────────────────
+
+#[test]
+fn a_snapshot_reports_only_what_differs() {
+    let mut rig = Rig::offline();
+    let first = rig.poll();
+    assert!(first.contains(Changes::CONNECTION | Changes::STATE | Changes::METERS));
+    assert_eq!(rig.requests(), [Request::RefreshPresets]);
+    assert_eq!(rig.poll(), Changes::NONE);
+
+    rig.daemon.meters.out_peak = 0.9;
+    assert_eq!(rig.poll(), Changes::METERS);
+    rig.daemon.spectrum[3] += 0.1;
+    assert_eq!(rig.poll(), Changes::METERS);
+    assert_eq!(rig.model.frame().spectrum, rig.daemon.spectrum);
+
+    rig.daemon.preamp_db = -1.0;
+    assert_eq!(rig.poll(), Changes::STATE);
+}
+
+#[test]
+fn a_clip_stays_lit_for_a_quarter_second() {
+    let mut rig = Rig::new();
+    rig.daemon.meters.clip = true;
+    rig.poll();
+    rig.daemon.meters.clip = false;
+    rig.wait(200);
+    rig.poll();
+    assert!(rig.model.is_clipping());
+    rig.wait(60);
+    assert_eq!(rig.model.tick(), Changes::METERS);
+    assert!(!rig.model.is_clipping());
+}
+
+#[test]
+fn a_short_loss_keeps_the_state_but_takes_no_edits() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.daemon(DaemonEvent::Reconnecting), Changes::CONNECTION);
+    assert!(rig.model.state().is_some() && !rig.model.connection().is_connected());
+    rig.model.set_preamp(-3.0);
+    assert!(rig.commands().is_empty());
+    assert!(!rig.model.is_dirty() && !rig.model.can_undo());
+    assert_eq!(rig.text(), NOT_CONNECTED);
+    assert!(rig.poll().contains(Changes::CONNECTION));
+    rig.daemon(DaemonEvent::Reconnecting);
+    rig.daemon(DaemonEvent::Disconnected);
+    assert!(rig.model.state().is_none());
+}
+
+#[test]
+fn every_action_is_refused_without_a_daemon() {
+    let mut rig = Rig::offline();
+    let m = &mut rig.model;
+    m.add_default_band();
+    m.remove_band(0);
+    m.set_effect_intensity(FxEffectId::Bass, 0.5);
+    m.reset_effects();
+    m.undo();
+    m.set_output("x".into());
+    assert_eq!(m.save_profile("New"), Action::Refused);
+    assert_eq!(m.recall_slot(AbSlot::A), Action::Refused);
+    assert!(rig.commands().is_empty());
+}
+
+#[test]
+fn messages_expire_after_four_seconds() {
+    let mut rig = Rig::new();
+    rig.model.say("hello");
+    rig.wait(3900);
+    rig.model.tick();
+    assert_eq!(rig.text(), "hello");
+    rig.wait(200);
+    assert_eq!(rig.model.tick(), Changes::STATUS);
+    assert!(rig.model.status().is_none());
+}
+
+// ── Edits, undo, dirty ───────────────────────────────────────────────────────
+
+#[test]
+fn an_edit_shows_at_once_and_holds_against_older_snapshots() {
+    let mut rig = Rig::new();
+    rig.model.set_preamp(-3.0);
+    assert!(rig.model.take_changes().contains(Changes::STATE));
+    assert_eq!(rig.commands().len(), 1);
+    rig.poll();
+    assert!(near(rig.model.state().unwrap().preamp_db, -3.0));
+    rig.daemon.preamp_db = -3.0;
+    assert_eq!(rig.poll(), Changes::NONE);
+    rig.daemon.preamp_db = -5.0;
+    rig.poll();
+    assert!(near(rig.model.state().unwrap().preamp_db, -5.0));
+}
+
+#[test]
+fn a_failed_command_takes_the_shown_value_back() {
+    let mut rig = Rig::new();
+    let before = rig.model.state().unwrap().preamp_db;
+    rig.model.set_preamp(-3.0);
+    rig.daemon(DaemonEvent::CommandFailed(CommandError::Daemon(
+        "bad".into(),
+    )));
+    assert!(near(rig.model.state().unwrap().preamp_db, before));
+    assert_eq!(rig.text(), "Daemon: bad");
+    assert_eq!(rig.model.status().unwrap().kind, StatusKind::Error);
+}
+
+#[test]
+fn an_ignored_edit_gives_way_after_two_seconds_without_any_event() {
+    let mut rig = Rig::new();
+    let before = rig.model.state().unwrap().preamp_db;
+    rig.model.set_preamp(-3.0);
+    rig.model.take_changes();
+    rig.wait(2100);
+    assert!(rig.model.tick().contains(Changes::STATE));
+    assert!(near(rig.model.state().unwrap().preamp_db, before));
+}
+
+#[test]
+fn undo_and_redo_send_the_whole_chain_and_mark_it_unsaved() {
+    let mut rig = Rig::new();
+    let before = rig.model.state().unwrap().preamp_db;
+    rig.model.begin_gesture();
+    for db in [-1.0, -2.0, -3.0] {
+        rig.model.set_preamp(db);
+        rig.wait(1000);
+    }
+    rig.model.end_gesture();
+    rig.model.set_dither(Some(16));
+    rig.commands();
+    rig.model.dirty = false;
+
+    rig.model.undo();
+    assert!(matches!(
+        rig.commands().as_slice(),
+        [
+            Command::ApplyState { .. },
+            Command::SetDither { bits: None }
+        ]
+    ));
+    rig.model.undo();
+    assert!(near(rig.model.state().unwrap().preamp_db, before));
+    assert!(rig.model.is_dirty() && !rig.model.can_undo());
+    rig.model.redo();
+    assert!(near(rig.model.state().unwrap().preamp_db, -3.0));
+    rig.model.redo();
+    assert_eq!(rig.model.state().unwrap().dither_bits, Some(16));
+    assert!(!rig.model.can_redo());
+}
+
+#[test]
+fn plain_sends_are_neither_undoable_nor_unsaved() {
+    let mut rig = Rig::new();
+    rig.model.set_output("bluez.hd660s".into());
+    rig.model.follow_default_output();
+    rig.model.set_phase(Phase::Linear);
+    rig.model.swap_channels(0, 1);
+    rig.model.clear_routing();
+    rig.model.clear_convolution();
+    rig.model.set_convolution_enabled(Switch::Off);
+    rig.model.set_app_volume("firefox.41", 9.0);
+    rig.model
+        .set_sink_mute("bluez_output.AC_12_2F.1", Switch::On);
+    assert_eq!(rig.commands().len(), 9);
+    assert!(!rig.model.is_dirty() && !rig.model.can_undo());
+    let state = rig.model.state().unwrap();
+    assert!(near(state.apps[0].volume, 4.0));
+    assert!(state.sinks[1].muted);
+}
+
+#[test]
+fn fitted_eq_is_one_step_and_an_identical_one_is_none() {
+    let mut rig = Rig::new();
+    rig.model.apply_eq(-4.0, Vec::new());
+    rig.model.apply_eq(-4.0, Vec::new());
+    assert_eq!(rig.commands().len(), 1);
+    assert!(rig.bands().is_empty());
+    rig.model.undo();
+    assert!(!rig.model.can_undo());
+    assert_eq!(rig.bands(), rig.daemon.bands);
+}
+
+// ── Bands ────────────────────────────────────────────────────────────────────
+
+#[test]
+fn a_new_band_is_selected() {
+    let mut rig = Rig::new();
+    let count = rig.bands().len();
+    rig.model.add_default_band();
+    let (index, band) = rig.model.selected_band().unwrap();
+    assert_eq!((index, band.band_type), (count, BandType::Peaking));
+    assert!(near(band.freq, 1000.0) && near(band.q, 1.4));
+    // An older snapshot must not move the selection back.
+    rig.poll();
+    assert_eq!(rig.model.selected_band().unwrap().0, count);
+}
+
+#[test]
+fn removing_a_band_keeps_selection_and_lock_on_their_bands() {
+    let mut rig = Rig::new();
+    rig.model.toggle_axis_lock(3, Axis::Gain);
+    let freq = rig.bands()[3].freq;
+    rig.model.remove_band(1);
+    assert!(near(rig.model.selected_band().unwrap().1.freq, freq));
+    let lock = AxisLock {
+        band: 2,
+        held: Axis::Gain,
+    };
+    assert_eq!(rig.model.axis_lock(), Some(lock));
+    rig.model.remove_band(4);
+    assert_eq!(rig.model.axis_lock(), Some(lock));
+    rig.model.remove_band(2);
+    assert_eq!(rig.model.axis_lock(), None);
+    rig.model.remove_band(99);
+    assert_eq!(rig.commands().len(), 3);
+}
+
+#[test]
+fn a_shrunken_band_list_clamps_the_selection() {
+    let mut rig = Rig::new();
+    rig.model.toggle_axis_lock(4, Axis::Frequency);
+    rig.daemon.bands.truncate(2);
+    rig.poll();
+    assert_eq!(rig.model.selected_band().unwrap().0, 1);
+    assert_eq!(rig.model.axis_lock(), None);
+    rig.daemon.bands.clear();
+    rig.poll();
+    assert!(rig.model.selected_band().is_none());
+}
+
+#[test]
+fn a_drag_respects_the_axis_lock() {
+    let mut rig = Rig::new();
+    let start = rig.bands()[1].clone();
+    rig.model.toggle_axis_lock(1, Axis::Frequency);
+    rig.model.drag_band(1, 500.0, 5.0);
+    assert!(near(rig.bands()[1].freq, start.freq) && near(rig.bands()[1].gain_db, 5.0));
+    rig.model.toggle_axis_lock(1, Axis::Gain);
+    rig.model.drag_band(1, 500.0, 9.0);
+    assert!(near(rig.bands()[1].freq, 500.0) && near(rig.bands()[1].gain_db, 5.0));
+    rig.model.toggle_axis_lock(1, Axis::Gain);
+    rig.model.drag_band(1, 600.0, 99.0);
+    assert!(near(rig.bands()[1].freq, 600.0) && near(rig.bands()[1].gain_db, 40.0));
+}
+
+#[test]
+fn band_values_are_clamped_and_useless_edits_skipped() {
+    let mut rig = Rig::new();
+    rig.daemon.sample_rate = 32_000.0;
+    rig.poll();
+    rig.model.set_band_freq(0, 20_000.0);
+    assert!(rig.bands()[0].freq < 16_000.0);
+    rig.commands();
+    rig.model.dirty = false;
+    let band = rig.bands()[0].clone();
+    rig.model.set_band_freq(0, 20_000.0);
+    rig.model.set_band_gain(0, band.gain_db);
+    rig.model.set_band_gain(0, f64::NAN);
+    rig.model.set_band_q(0, f64::INFINITY);
+    rig.model.set_band_slope(0, 13);
+    rig.model.set_band_enabled(0, band.enabled.into());
+    rig.model.set_band_gain(99, 1.0);
+    // Band 0 is a shelf: no dynamics.
+    rig.model.set_band_dynamics(0, Some(BandDynamics::DEFAULT));
+    assert!(rig.commands().is_empty() && !rig.model.is_dirty());
+}
+
+#[test]
+fn leaving_peaking_drops_the_dynamics_like_the_daemon_does() {
+    let mut rig = Rig::new();
+    let wild = BandDynamics {
+        attack_ms: 0.0,
+        ..BandDynamics::DEFAULT
+    };
+    rig.model.set_band_dynamics(1, Some(wild));
+    assert!(near(rig.bands()[1].dynamics.unwrap().attack_ms, 0.1));
+    rig.model.set_band_type(1, BandType::Notch);
+    assert!(rig.bands()[1].dynamics.is_none());
+}
+
+#[test]
+fn channel_toggles_turn_a_full_mask_back_into_all() {
+    let mut rig = Rig::new();
+    rig.model.toggle_band_channel(0, 1);
+    assert_eq!(rig.bands()[0].channels, ChannelMask::single(0));
+    rig.model.toggle_band_channel(0, 1);
+    assert_eq!(rig.bands()[0].channels, ChannelMask::ALL);
+}
+
+#[test]
+fn audition_toggles_and_switches_mode() {
+    let mut rig = Rig::new();
+    rig.model.toggle_audition(2, AuditionMode::Solo);
+    rig.daemon.audition = Some(resonance_ipc::BandAudition {
+        band: 2,
+        mode: AuditionMode::Solo,
+    });
+    rig.poll();
+    rig.model.toggle_audition(2, AuditionMode::Listen);
+    rig.model.toggle_audition(2, AuditionMode::Solo);
+    let sent: Vec<_> = rig
+        .commands()
+        .into_iter()
+        .map(|c| match c {
+            Command::SetBandAudition { index, mode } => (index, mode),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            (Some(2), AuditionMode::Solo),
+            (Some(2), AuditionMode::Listen),
+            (None, AuditionMode::Solo)
+        ]
+    );
+    assert!(!rig.model.is_dirty());
+}
+
+// ── Effects ──────────────────────────────────────────────────────────────────
+
+#[test]
+fn moving_a_disabled_effect_turns_it_on_in_one_step() {
+    let mut rig = Rig::new();
+    rig.model.set_effect_enabled(FxEffectId::Bass, Switch::Off);
+    rig.wait(1000);
+    rig.commands();
+    rig.model.set_effect_intensity(FxEffectId::Bass, -3.0);
+    assert_eq!(rig.commands().len(), 2);
+    let bass = |rig: &Rig| rig.model.state().unwrap().effects.get(FxEffectId::Bass);
+    assert!(near(bass(&rig).0, -1.0) && bass(&rig).1);
+    rig.model.undo();
+    assert!(!bass(&rig).1);
+}
+
+#[test]
+fn resetting_effects_is_one_undo_step() {
+    let mut rig = Rig::new();
+    let before = rig.model.state().unwrap().effects.clone();
+    rig.model.reset_effects();
+    rig.model.reset_effects();
+    assert_eq!(rig.commands().len(), 1);
+    rig.model.undo();
+    assert_eq!(rig.model.state().unwrap().effects, before);
+    assert!(!rig.model.can_undo());
+}
+
+// ── Profiles ─────────────────────────────────────────────────────────────────
+
+#[test]
+fn saving_a_new_name_clears_dirty_only_when_confirmed() {
+    let mut rig = Rig::new();
+    rig.model.set_preamp(-3.0);
+    assert_eq!(rig.model.save_profile(" a/b "), Action::Started);
+    assert!(rig.model.is_dirty());
+    assert!(
+        rig.finish(Ok(OpOutput::Done))
+            .contains(Changes::PROFILE_EVENTS)
+    );
+    assert!(!rig.model.is_dirty());
+    assert_eq!(
+        rig.model.take_profile_events(),
+        [ProfileEvent::Saved { name: "a_b".into() }]
+    );
+}
+
+#[test]
+fn a_failed_save_keeps_the_edits_unsaved_and_moves_nothing() {
+    let mut rig = Rig::new();
+    rig.model.set_preamp(-3.0);
+    assert_eq!(rig.model.save_and_quit("New"), Action::Started);
+    let changes = rig.finish(denied());
+    assert!(!changes.contains(Changes::QUIT));
+    assert!(rig.model.is_dirty() && rig.model.take_profile_events().is_empty());
+    assert_eq!(rig.text(), "Could not save 'New': no");
+}
+
+#[test]
+fn edits_made_while_saving_stay_unsaved() {
+    let mut rig = Rig::new();
+    rig.model.set_preamp(-3.0);
+    assert_eq!(rig.model.save_profile("New"), Action::Started);
+    rig.model.set_preamp(-4.0);
+    rig.finish(Ok(OpOutput::Done));
+    assert!(rig.model.is_dirty());
+}
+
+#[test]
+fn the_overwrite_check_uses_the_name_the_daemon_would_write() {
+    let mut rig = Rig::new();
+    rig.daemon(DaemonEvent::Profiles {
+        names: vec!["a_b".into()],
+        saved: None,
+    });
+    let Action::Confirm(confirm) = rig.model.save_profile("  a/b.") else {
+        panic!("must ask");
+    };
+    assert_eq!(confirm.title(), "Overwrite profile");
+    assert!(confirm.body().starts_with("Profile 'a_b' already exists."));
+    assert!(rig.requests().is_empty());
+    assert_eq!(rig.model.confirm(confirm), Action::Started);
+    assert_eq!(rig.model.save_profile(" . "), Action::Refused);
+}
+
+#[test]
+fn quitting_asks_only_with_unsaved_edits_and_before_overwriting() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.model.request_quit(), QuitDecision::Close);
+    rig.model.set_preamp(-3.0);
+    let ask = QuitDecision::Ask {
+        suggested_name: "Reference".into(),
+    };
+    assert_eq!(rig.model.request_quit(), ask);
+    let Action::Confirm(confirm) = rig.model.save_and_quit("Reference") else {
+        panic!("must ask");
+    };
+    assert_eq!(rig.model.confirm(confirm), Action::Started);
+    assert!(rig.finish(Ok(OpOutput::Done)).contains(Changes::QUIT));
+    assert_eq!(rig.model.request_quit(), QuitDecision::Close);
+}
+
+#[test]
+fn a_failed_load_does_not_clear_dirty() {
+    let mut rig = Rig::new();
+    rig.model.set_preamp(-3.0);
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+    rig.finish(denied());
+    assert!(rig.model.is_dirty());
+    assert_eq!(rig.model.current_profile(), Some("Reference"));
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+    rig.finish(Ok(OpOutput::Done));
+    assert!(!rig.model.is_dirty());
+    assert_eq!(rig.model.current_profile(), Some("Late Night"));
+}
+
+#[test]
+fn a_load_is_announced_once_whoever_made_it() {
+    let mut rig = Rig::new();
+    // The profile loaded before the GUI started is not news.
+    assert!(rig.model.take_profile_events().is_empty());
+    let activated = |name: &str| [ProfileEvent::Activated { name: name.into() }];
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+    rig.finish(Ok(OpOutput::Done));
+    rig.daemon.current_preset = Some("Late Night".into());
+    rig.poll();
+    assert_eq!(rig.model.take_profile_events(), activated("Late Night"));
+    rig.daemon.current_preset = Some("Bass Heavy".into());
+    assert!(rig.poll().contains(Changes::PROFILE_EVENTS));
+    assert_eq!(rig.model.take_profile_events(), activated("Bass Heavy"));
+}
+
+#[test]
+fn rename_duplicate_and_delete_report_after_the_daemon_agrees() {
+    let mut rig = Rig::new();
+    assert_eq!(
+        rig.model.rename_profile("Reference", "Ref"),
+        Action::Started
+    );
+    assert!(rig.model.take_profile_events().is_empty());
+    rig.finish(denied());
+    assert!(rig.model.take_profile_events().is_empty());
+    assert_eq!(
+        rig.model.rename_profile("Reference", "Ref"),
+        Action::Started
+    );
+    rig.finish(Ok(OpOutput::Done));
+    let mut names = demo::profiles();
+    names[0] = "Ref".into();
+    rig.daemon(DaemonEvent::Profiles { names, saved: None });
+    // The daemon still reports the old name; the rename must stick.
+    rig.poll();
+    assert_eq!(rig.model.current_profile(), Some("Ref"));
+
+    assert_eq!(rig.model.duplicate_profile("Ref"), Action::Started);
+    rig.finish(Ok(OpOutput::Done));
+
+    let Action::Confirm(confirm) = rig.model.delete_profile("Harman 660S") else {
+        panic!("must ask");
+    };
+    assert!(confirm.body().contains("mapped to 1 output device;"));
+    assert_eq!(rig.model.confirm(confirm), Action::Started);
+    rig.finish(Ok(OpOutput::Done));
+    assert_eq!(
+        rig.model.take_profile_events(),
+        [
+            ProfileEvent::Renamed {
+                from: "Reference".into(),
+                to: "Ref".into()
+            },
+            ProfileEvent::Duplicated {
+                from: "Ref".into(),
+                to: "Ref copy".into()
+            },
+            ProfileEvent::Deleted {
+                name: "Harman 660S".into()
+            },
+        ]
+    );
+    assert_eq!(rig.model.rename_profile("Ref", " Ref "), Action::Refused);
+}
+
+#[test]
+fn an_import_loads_under_the_name_the_daemon_chose() {
+    let mut rig = Rig::new();
+    let started = rig.model.import_preset("/x/My Rock.fac".into());
+    assert_eq!(started, Action::Started);
+    rig.finish(Ok(OpOutput::Imported("My Rock".into())));
+    assert_eq!(rig.model.current.as_deref(), Some("My Rock"));
+    assert_eq!(rig.text(), "Imported 'My Rock'");
+}
+
+#[test]
+fn changes_since_the_last_save_are_listed() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.model.recent_changes(), Some(Vec::new()));
+    rig.model.set_preamp(-3.0);
+    let changes = rig.model.recent_changes().unwrap();
+    assert!(matches!(changes.as_slice(), [Change::Edited { label, .. }] if label == "Preamp"));
+    rig.daemon.current_preset = Some("/some/file.fac".into());
+    rig.poll();
+    assert_eq!(rig.model.recent_changes(), None);
+}
+
+#[test]
+fn an_ab_recall_is_undoable_only_when_it_worked() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.model.recall_slot(AbSlot::A), Action::Started);
+    rig.finish(denied());
+    assert!(!rig.model.can_undo() && !rig.model.is_dirty());
+    assert_eq!(rig.model.store_slot(AbSlot::A), Action::Started);
+    rig.finish(Ok(OpOutput::Done));
+    assert!(rig.model.has_slot(AbSlot::A) && !rig.model.has_slot(AbSlot::B));
+    assert_eq!(rig.model.recall_slot(AbSlot::A), Action::Started);
+    rig.finish(Ok(OpOutput::Done));
+    assert!(rig.model.can_undo() && rig.model.is_dirty());
+    rig.daemon(DaemonEvent::Reconnecting);
+    assert!(!rig.model.has_slot(AbSlot::A));
+}
+
+// ── Dialogs, services, preferences ───────────────────────────────────────────
+
+/// Let the dialog's folder listing and previews finish.
+fn settle(rig: &mut Rig) {
+    let (tx, events) = async_channel::unbounded();
+    let (jobs, rx) = mpsc::channel();
+    for job in rig.workers.files.try_iter() {
+        jobs.send(job).unwrap();
+    }
+    drop(jobs);
+    browser::spawn(rx, tx).unwrap();
+    while let Ok(event) = events.recv_blocking() {
+        rig.model.apply_event(event);
+    }
+}
+
+#[test]
+fn exports_ask_before_replacing_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("Reference.toml");
+    std::fs::write(&target, "").unwrap();
+    let mut rig = Rig::new();
+    // Not `open_dialog`: that would create the real preset folder.
+    let purpose = Purpose::Export(ExportSource::Live);
+    rig.model.dialog = Some(FileDialog::open_at(
+        rig.model.file_jobs.clone(),
+        purpose,
+        "Reference".into(),
+        dir.path().to_owned(),
+        browser::Missing::UseParent,
+    ));
+    settle(&mut rig);
+    let Action::Confirm(confirm) = rig.model.accept_dialog() else {
+        panic!("must ask");
+    };
+    assert_eq!(confirm.title(), "Overwrite file");
+    assert!(rig.model.dialog().is_some());
+    assert_eq!(rig.model.confirm(confirm), Action::Started);
+    assert!(rig.model.dialog().is_none());
+    let path = target.display().to_string();
+    assert!(matches!(
+        rig.requests().as_slice(),
+        [Request::Run { op: Op::ExportLive { path: p }, .. }] if *p == path
+    ));
+}
+
+#[test]
+fn a_picked_measurement_is_handed_over_not_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("m.csv"), "").unwrap();
+    let mut rig = Rig::new();
+    rig.model.dialog = Some(FileDialog::open_at(
+        rig.model.file_jobs.clone(),
+        Purpose::LoadMeasurement,
+        String::new(),
+        dir.path().to_owned(),
+        browser::Missing::UseParent,
+    ));
+    settle(&mut rig);
+    assert_eq!(rig.model.accept_dialog(), Action::Refused);
+    assert_eq!(rig.model.activate_dialog_row(1), Action::Started);
+    let picked = (Purpose::LoadMeasurement, dir.path().join("m.csv"));
+    assert_eq!(rig.model.take_picked_file(), Some(picked));
+    assert!(rig.requests().is_empty());
+}
+
+#[test]
+fn one_service_action_runs_at_a_time() {
+    let mut rig = Rig::new();
+    rig.model.run_service(ServiceAction::Restart);
+    rig.model.run_service(ServiceAction::Stop);
+    let queued: Vec<_> = rig.workers.service.try_iter().collect();
+    assert_eq!(queued, [ServiceRequest::Run(ServiceAction::Restart)]);
+    let done = ServiceEvent::Finished {
+        action: ServiceAction::Restart,
+        result: Err(io::Error::other("boom")),
+    };
+    rig.model.apply_event(AppEvent::Service(done));
+    assert_eq!(rig.model.service_busy(), None);
+    assert_eq!(rig.text(), "Could not restart the daemon: boom");
+}
+
+#[test]
+fn without_a_service_manager_the_daemon_is_stopped_directly() {
+    let mut rig = Rig::new();
+    let snapshot = ServiceSnapshot {
+        daemon: ServiceManager::Missing,
+        tray: resonance_ipc::tray::control::TrayStatus {
+            running: false,
+            autostart: false,
+        },
+    };
+    rig.model
+        .apply_event(AppEvent::Service(ServiceEvent::Status(snapshot)));
+    rig.model.stop_daemon();
+    assert!(matches!(rig.commands().as_slice(), [Command::Shutdown]));
+    assert!(rig.workers.service.try_iter().next().is_none());
+}
+
+#[test]
+fn hidden_but_active_features_are_named() {
+    let mut rig = Rig::new();
+    rig.daemon.dither_bits = Some(24);
+    rig.daemon.convolution = Some(ConvolutionState {
+        path: "/x.wav".into(),
+        name: "x".into(),
+        ir_sample_rate: 48_000.0,
+        ir_channels: 1,
+        taps: 64,
+        latency_frames: 128,
+        enabled: true,
+    });
+    for band in &mut rig.daemon.bands {
+        band.channels = ChannelMask::ALL;
+        band.slope_db_oct = 12;
+        band.dynamics = None;
+        band.scope = resonance_ipc::BandScope::Stereo;
+    }
+    rig.poll();
+    rig.model.update_prefs(|p| {
+        p.ui_mode = UiMode::Advanced;
+        p.show_dither = true;
+    });
+    assert!(rig.model.shows(AdvancedFeature::Dither));
+    assert_eq!(rig.model.advanced_hint().as_deref(), Some("adv: ir"));
+    rig.model.update_prefs(|p| p.ui_mode = UiMode::Simple);
+    assert_eq!(rig.model.advanced_hint().as_deref(), Some("adv: dither ir"));
+    assert_eq!(rig.model.latency_frames(), 128);
+}
+
+#[test]
+fn preferences_are_written_once_after_a_pause() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gui.toml");
+    let mut rig = Rig::new();
+    rig.model.prefs_path = Some(path.clone());
+    rig.model.update_prefs(|_| {});
+    assert_eq!(rig.model.take_changes(), Changes::NONE);
+    rig.model.update_prefs(|p| p.theme = "Nord".into());
+    assert_eq!(rig.model.tick(), Changes::PREFS);
+    assert!(!path.exists());
+    rig.wait(600);
+    rig.model.tick();
+    assert_eq!(prefs::load(&path, &path).prefs.theme, "Nord");
+}
+
+#[test]
+fn devices_show_presence_and_mapping() {
+    let mut rig = Rig::new();
+    rig.daemon
+        .available_sinks
+        .retain(|s| s != "bluez.wh1000xm5");
+    rig.daemon.active_output = Some("bluez.hd660s".into());
+    rig.poll();
+    let rows = rig.model.devices();
+    let summary: Vec<_> = rows
+        .iter()
+        .map(|r| (r.presence, r.profile.as_deref().unwrap_or("")))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (labels::DevicePresence::Present, "Reference"),
+            (labels::DevicePresence::Active, "Harman 660S"),
+            (labels::DevicePresence::Absent, "Commute"),
+        ]
+    );
+}
+
+#[test]
+fn the_demo_sends_nothing_and_keeps_edits() {
+    let (mut model, workers) = Model::new(Source::Demo, Loaded::default(), None);
+    model.load_demo();
+    assert!(model.connection().is_connected());
+    model.set_preamp(-3.0);
+    model.skew += Duration::from_secs(10);
+    model.tick();
+    assert!(near(model.state().unwrap().preamp_db, -3.0));
+    model.undo();
+    model.run_service(ServiceAction::Stop);
+    assert_eq!(model.save_profile("New"), Action::Refused);
+    assert!(workers.requests.try_iter().next().is_none());
+    assert!(workers.service.try_iter().next().is_none());
+    let live = ProfileSummary::from(model.state().unwrap());
+    assert_eq!(
+        model.saved_profile("Reference"),
+        Some(&SavedProfile::Ready(live))
+    );
+}

@@ -28,17 +28,21 @@ gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
 async-channel = "2"
 log = "0.4"
 unicode-segmentation = "1"
+thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 postcard = { workspace = true }
 toml = { workspace = true }
 anyhow = { workspace = true }
+# One-time import of the old GUI's settings store.
+ron = { version = "0.12", default-features = false, features = ["std"] }
 # squig.link measurement downloader (background thread).
 ureq = { workspace = true }
 
 [dev-dependencies]
 # Headless test platform (TestAppContext, simulated input).
 gpui = { version = "=0.3.0", default-features = false, features = ["test-support"] }
+tempfile = "3"
 
 [lints]
 workspace = true
