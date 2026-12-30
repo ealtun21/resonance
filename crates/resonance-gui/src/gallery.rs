@@ -15,10 +15,10 @@ use crate::icons::{Icon, icon};
 use crate::kit::{
     Accordion, Align, Badge, Button, ButtonStyle, Card, Checkbox, Chip, Dialog, DialogAction,
     DialogLayer, Divider, EmptyState, Field, Fill, FormRow, IconButton, Kicker, Link, ListRow,
-    Menu, MenuItem, Meter, NumberField, Pill, Popover, PopoverState, ProgressBar, ScrollArea,
-    SearchBox, Segmented, Select, SelectItem, SelectStyle, Side, Sign, Slider, SliderStyle,
-    Spinner, Tag, TagTone, TextInput, TextInputState, ToastTone, Toggle, VSlider, ValueRange,
-    VirtualList, chrome, dialog, format_number, parse_number,
+    Menu, MenuItem, Meter, MiniPlot, NumberField, Pill, PlotFill, Popover, PopoverState,
+    ProgressBar, ScrollArea, SearchBox, Segmented, Select, SelectItem, SelectStyle, Series, Side,
+    Sign, Slider, SliderStyle, Spinner, Tag, TagTone, TextInput, TextInputState, ToastTone, Toggle,
+    VSlider, ValueRange, VirtualList, chrome, dialog, format_number, parse_number,
 };
 use crate::theme::{self, ActiveTheme, ControlSize, TextRole, TextStyleExt, Theme, Tint, Tokens};
 
@@ -63,6 +63,12 @@ const TONES: [(&str, &str, f64); 8] = [
     ("Sparkle", "12 kHz", 2.0),
     ("Air", "16 kHz", 1.0),
 ];
+
+/// Plot heights the pages use: hero, tone curve, per-channel response, effect card.
+const PLOT_HERO: Pixels = px(150.0);
+const PLOT_TONE: Pixels = px(96.0);
+const PLOT_CHANNELS: Pixels = px(120.0);
+const PLOT_MINI: Pixels = px(64.0);
 
 /// Saved profiles: name, meta line, tag.
 const PROFILES: [(&str, &str, &str); 6] = [
@@ -153,6 +159,18 @@ pub(crate) fn open(cx: &mut App) {
     };
     cx.open_window(options, |window, cx| cx.new(|cx| Gallery::new(window, cx)))
         .detach_and_log_err(cx);
+}
+
+/// Where a frequency sits across a plot: 20 Hz at the left edge, 20 kHz at the right.
+fn log_x(hz: f64) -> f32 {
+    ((hz / 20.0).log10() / 3.0) as f32
+}
+
+/// A made-up response in dB at `x` across a plot, for the curve specimens.
+fn sample_db(x: f32) -> f32 {
+    let l = 20f32.log10() + 3.0 * x;
+    let bump = |centre: f32, width: f32| (-((l - centre) / width).powi(2)).exp();
+    5.5 * bump(1.55, 0.45) - 1.2 + 3.5 * bump(3.45, 0.28) - 4.5 * bump(4.1, 0.22)
 }
 
 fn hz_text(hz: f64) -> String {
@@ -430,6 +448,10 @@ impl Gallery {
             .body_gap(t.space.s7)
             .child(Demo::new("Kicker").child(Kicker::new("Equalizer").note("the Kicker widget")))
             .children(roles.map(|(role, name, sample)| {
+                // The badge role is dark text for an accent fill: shown on one.
+                if role == TextRole::Badge {
+                    return Demo::new(name).child(Badge::new(sample));
+                }
                 Demo::new(name).child(div().text_spec(t.role(role)).child(sample))
             }))
     }
@@ -1308,6 +1330,101 @@ impl Gallery {
             .child(Demo::new("Divider").child(div().flex_1().child(Divider::horizontal())))
     }
 
+    fn curves(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let t = cx.theme();
+        // A point every few pixels draws as a smooth line.
+        let response = |scale: f32| {
+            (0..=160_u8).map(move |step| {
+                let x = f32::from(step) / 160.0;
+                (x, sample_db(x) * scale)
+            })
+        };
+        // One point above each slider column, and the end values out to the edges.
+        let columns = self.tones.len() as f32;
+        let edge = |x: f32, db: Option<&f64>| db.map(|db| (x, *db as f32));
+        let tones = edge(0.0, self.tones.first())
+            .into_iter()
+            .chain(
+                self.tones
+                    .iter()
+                    .enumerate()
+                    .map(move |(column, db)| ((column as f32 + 0.5) / columns, *db as f32)),
+            )
+            .chain(edge(1.0, self.tones.last()));
+        Self::card(
+            "Curves",
+            "read-only plots · the tone curve follows the sliders",
+            t,
+        )
+        .child(
+            Demo::new("Hero").child(
+                MiniPlot::new("plot-hero")
+                    .label("What the equalizer is doing right now")
+                    .series(
+                        Series::new(response(1.0))
+                            .fill(PlotFill::ToBottom, t.accent_tint(Tint::CurveFill)),
+                    )
+                    .guides([100.0, 1000.0, 10_000.0].map(log_x))
+                    .mark(log_x(60.0), "bass")
+                    .mark(log_x(800.0), "mids")
+                    .mark(log_x(8000.0), "treble")
+                    .flex_1()
+                    .h(PLOT_HERO),
+            ),
+        )
+        .child(
+            Demo::new("Tone").child(
+                MiniPlot::new("plot-tone")
+                    .label("Tone curve")
+                    .series(
+                        Series::new(tones)
+                            .smooth()
+                            .fill(PlotFill::ToZero, t.accent_tint(Tint::Hover)),
+                    )
+                    .range_db(-10.0, 10.0)
+                    .flex_1()
+                    .h(PLOT_TONE),
+            ),
+        )
+        .child(
+            Demo::new("Channels").child(
+                MiniPlot::new("plot-channels")
+                    .label("Per-channel response")
+                    .series(Series::new(response(1.0)).color(t.channel_color(0)))
+                    .series(
+                        Series::new(response(0.85))
+                            .color(t.channel_color(1))
+                            .dashed(),
+                    )
+                    .range_db(-14.0, 14.0)
+                    .flex_1()
+                    .h(PLOT_CHANNELS),
+            ),
+        )
+        .child(
+            Demo::new("Mini")
+                .child(
+                    MiniPlot::new("plot-mini")
+                        .label("Fidelity")
+                        .series(
+                            Series::new([(0.0, 0.0), (0.6, 0.0), (1.0, 5.0)])
+                                .width(t.size.curve_thin)
+                                .fill(PlotFill::ToBottom, t.accent_ramp.s900),
+                        )
+                        .range_db(-6.0, 12.0)
+                        .flex_1()
+                        .h(PLOT_MINI),
+                )
+                .child(
+                    MiniPlot::new("plot-empty")
+                        .label("Nothing loaded")
+                        .no_zero_line()
+                        .flex_1()
+                        .h(PLOT_MINI),
+                ),
+        )
+    }
+
     fn floating(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
         let said = |what: &'static str| {
@@ -2043,6 +2160,7 @@ impl Render for Gallery {
             .child(Self::colours(cx))
             .child(Self::status(cx))
             .child(self.inspector(cx))
+            .child(self.curves(cx))
             .child(self.floating(cx))
             .child(self.lists(cx))
             .child(self.applications(cx))

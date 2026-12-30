@@ -9,7 +9,8 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder,
 };
 
-use super::slider::{Gesture, Step, ValueRange, differs, wheel_steps};
+use super::scroll::wheel_is_free;
+use super::slider::{Gesture, Step, ValueRange, Wheel, differs};
 use super::{TextInput, TextInputState, focus_handle, focus_ring};
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt};
 
@@ -78,7 +79,7 @@ struct NumberState {
     input: Entity<TextInputState>,
     editing: bool,
     drag: Option<Drag>,
-    wheel_carry: f32,
+    wheel: Wheel,
 }
 
 type Format = Rc<dyn Fn(f64) -> String>;
@@ -336,7 +337,7 @@ impl RenderOnce for NumberField {
             input: cx.new(|cx| TextInputState::new(window, cx)),
             editing: false,
             drag: None,
-            wheel_carry: 0.0,
+            wheel: Wheel::default(),
         });
         let (editing, input) = {
             let state = state.read(cx);
@@ -459,13 +460,28 @@ impl RenderOnce for NumberField {
                     }
                 }
             })
+            .on_mouse_move({
+                let state = state.clone();
+                move |_, _, cx| state.update(cx, |state, _| state.wheel.point(true))
+            })
+            .on_hover({
+                let state = state.clone();
+                move |hovered, _, cx| {
+                    if !*hovered {
+                        state.update(cx, |state, _| state.wheel.point(false));
+                    }
+                }
+            })
             .on_scroll({
                 let (state, gesture) = (state.clone(), gesture.clone());
                 move |event: &ScrollEvent, window, cx| {
+                    let free = wheel_is_free(cx);
+                    let Some(steps) =
+                        state.update(cx, |state, _| state.wheel.steps(event.delta, free))
+                    else {
+                        return;
+                    };
                     cx.stop_propagation();
-                    let steps = state.update(cx, |state, _| {
-                        wheel_steps(event.delta, &mut state.wheel_carry)
-                    });
                     if steps != 0.0 {
                         let step = Step::for_modifiers(event.modifiers);
                         gesture.jump(range.stepped(value, steps, step), window, cx);

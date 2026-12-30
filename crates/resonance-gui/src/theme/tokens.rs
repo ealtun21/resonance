@@ -180,6 +180,10 @@ pub(crate) struct Sizes {
     pub(crate) thumb_min: Pixels,
     /// Pointer travel before a press on a number field counts as a drag.
     pub(crate) drag_slop: Pixels,
+    /// Curve lines: the main one, a second series, and the dash and gap of a dashed one.
+    pub(crate) curve: Pixels,
+    pub(crate) curve_thin: Pixels,
+    pub(crate) curve_dash: [Pixels; 2],
 }
 
 /// Durations and the easing curve.
@@ -195,6 +199,8 @@ pub(crate) struct Motion {
     pub(crate) spinner_turn: Duration,
     /// Type-ahead buffer lifetime in lists.
     pub(crate) type_ahead: Duration,
+    /// How long after the wheel scrolled a page a slider under the pointer leaves it alone.
+    pub(crate) wheel_hold: Duration,
     pub(crate) ease: fn(f32) -> f32,
 }
 
@@ -484,6 +490,9 @@ const SIZES: Sizes = Sizes {
     caret: px(1.5),
     thumb_min: px(24.0),
     drag_slop: px(3.0),
+    curve: px(2.0),
+    curve_thin: px(1.6),
+    curve_dash: [px(5.0), px(4.0)],
 };
 
 const MOTION: Motion = Motion {
@@ -494,6 +503,7 @@ const MOTION: Motion = Motion {
     caret_blink: Duration::from_millis(530),
     spinner_turn: Duration::from_millis(900),
     type_ahead: Duration::from_millis(700),
+    wheel_hold: Duration::from_millis(400),
     ease: gpui::ease_in_out,
 };
 

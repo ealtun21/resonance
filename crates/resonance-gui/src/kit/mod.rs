@@ -19,7 +19,8 @@
 //!   `cx.listener(|this, value, window, cx| …)` fits. Sliders and number fields also
 //!   report `on_begin` and `on_end`, so one gesture can be one undo step. The kit never
 //!   touches app state.
-//! - Keyboard: every control is a tab stop and works from the keyboard. Call
+//! - Keyboard: every control is a tab stop and works from the keyboard, and a
+//!   `ScrollArea` scrolls to the control Tab lands on. Call
 //!   [`init`] once at startup; it binds Tab and Shift-Tab. Text fields carry the key
 //!   context `TextInput`: bind single-key app shortcuts with the predicate `!TextInput`.
 //!   A text field gives up focus when the pointer is pressed outside it.
@@ -42,6 +43,7 @@ mod display;
 mod list;
 mod menu;
 mod number;
+mod plot;
 mod popover;
 mod scroll;
 mod select;
@@ -54,9 +56,9 @@ mod toggle;
 use std::rc::Rc;
 
 use gpui::{
-    AnyView, App, AppContext, ClickEvent, Context, Div, ElementId, FocusHandle, IntoElement,
-    KeyBinding, ParentElement, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, Window, actions, div,
+    AnyView, App, AppContext, ClickEvent, Context, Div, ElementId, FocusHandle, Global,
+    IntoElement, KeyBinding, ParentElement, Pixels, Render, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, WeakFocusHandle, Window, actions, canvas, div,
 };
 
 pub(crate) use button::{Button, ButtonStyle, IconButton, Link};
@@ -68,6 +70,7 @@ pub(crate) use display::{
 pub(crate) use list::{Accordion, ListRow, VirtualList};
 pub(crate) use menu::{Menu, MenuItem};
 pub(crate) use number::{NumberField, Sign, format_number, parse_number};
+pub(crate) use plot::{MiniPlot, PlotFill, Series};
 pub(crate) use popover::{Align, Popover, PopoverState, Side};
 pub(crate) use scroll::ScrollArea;
 pub(crate) use select::{Select, SelectItem, SelectStyle};
@@ -158,8 +161,16 @@ pub(crate) fn focus_visible(focus: &FocusHandle, window: &Window) -> bool {
     focus.is_focused(window) && window.last_input_was_keyboard()
 }
 
+/// The control the keyboard last brought into view: each is scrolled to once, so the
+/// wheel can move away from it afterwards.
+#[derive(Default)]
+struct Revealed(Option<WeakFocusHandle>);
+
+impl Global for Revealed {}
+
 /// The 2 px accent ring, 2 px outside a control of corner radius `radius`. Add it as a
-/// child of a `relative()` control when [`focus_visible`] holds.
+/// child of a `relative()` control when [`focus_visible`] holds. The first time it shows
+/// on a control it asks the `ScrollArea` around it to bring the control into view.
 pub(crate) fn focus_ring(
     focus: &FocusHandle,
     radius: Pixels,
@@ -169,6 +180,19 @@ pub(crate) fn focus_ring(
     let t = cx.theme();
     let out = t.size.focus_ring + t.size.focus_offset + t.size.border;
     focus_visible(focus, window).then(|| {
+        let focus = focus.downgrade();
+        let reveal = canvas(
+            move |bounds, window, cx| {
+                let revealed = cx.default_global::<Revealed>();
+                if revealed.0.as_ref() != Some(&focus) {
+                    revealed.0 = Some(focus);
+                    window.request_autoscroll(bounds);
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size_full();
         div()
             .absolute()
             .top(-out)
@@ -178,6 +202,7 @@ pub(crate) fn focus_ring(
             .rounded(radius + t.size.focus_ring + t.size.focus_offset)
             .border(t.size.focus_ring)
             .border_color(t.focus_ring)
+            .child(reveal)
     })
 }
 
