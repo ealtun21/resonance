@@ -19,12 +19,19 @@ const MAX_FILE_BYTES: u64 = 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ProfileName(String);
 
+/// Longest name whose file, with `.toml` after it, a file system takes.
+const MAX_NAME_BYTES: usize = 255 - ".toml".len();
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("profile name is empty")]
-pub(crate) struct EmptyName;
+pub(crate) enum NameError {
+    #[error("Enter a profile name")]
+    Empty,
+    #[error("This name is too long: use a shorter one")]
+    TooLong,
+}
 
 impl ProfileName {
-    pub(crate) fn parse(raw: &str) -> Result<Self, EmptyName> {
+    pub(crate) fn parse(raw: &str) -> Result<Self, NameError> {
         let clean = |s: &str| {
             s.trim()
                 .replace(['/', '\\'], "_")
@@ -41,7 +48,9 @@ impl ProfileName {
             name = next;
         }
         if name.is_empty() {
-            Err(EmptyName)
+            Err(NameError::Empty)
+        } else if name.len() > MAX_NAME_BYTES {
+            Err(NameError::TooLong)
         } else {
             Ok(Self(name))
         }
@@ -544,7 +553,7 @@ mod tests {
         assert_eq!(parse(" a/b "), Ok("a_b".into()));
         assert_eq!(parse("..\\x.."), Ok("_x".into()));
         assert_eq!(parse(". a ."), Ok("a".into()));
-        assert_eq!(parse(" .. "), Err(EmptyName));
+        assert_eq!(parse(" .. "), Err(NameError::Empty));
         assert!(ProfileName::parse("a/b").unwrap().same_file("a_b"));
     }
 

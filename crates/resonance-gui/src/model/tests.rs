@@ -660,6 +660,31 @@ fn edits_from_before_the_gui_started_are_unsaved() {
 }
 
 #[test]
+fn a_name_too_long_for_a_file_is_refused_before_it_is_sent() {
+    let fits = "ş".repeat(125);
+    let long = format!("{fits}x");
+    let mut rig = Rig::new();
+    assert_eq!(rig.model.save_profile(&fits), Action::Started);
+    rig.requests();
+    let tries: [fn(&mut Model, &str) -> Action; 4] = [
+        Model::save_profile,
+        Model::save_and_quit,
+        |model, name| model.rename_profile("Reference", name),
+        // The copy gets a longer name.
+        |model, name| model.duplicate_profile(name.trim_end_matches('x')),
+    ];
+    for act in tries {
+        rig.model.say("");
+        assert_eq!(act(&mut rig.model, &long), Action::Refused);
+        assert_eq!(rig.text(), "This name is too long: use a shorter one");
+    }
+    // A file in another format can have a name that only just does not fit.
+    let file = format!("/x/{}.fac", "a".repeat(251));
+    assert_eq!(rig.model.import_preset(file.into()), Action::Refused);
+    assert!(rig.requests().is_empty());
+}
+
+#[test]
 fn quitting_asks_only_with_unsaved_edits_and_before_overwriting() {
     let mut rig = Rig::new();
     assert_eq!(rig.model.request_quit(), QuitDecision::Close);

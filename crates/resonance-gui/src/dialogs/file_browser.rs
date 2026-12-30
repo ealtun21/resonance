@@ -22,6 +22,7 @@ use crate::model::browser::{Browser, Choice, FileDialog, Item, ItemKind, Purpose
 use crate::model::event::Changes;
 use crate::model::labels::plural_s;
 use crate::model::library::{Accept, Action};
+use crate::model::profiles::{NameError, ProfileName};
 use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint};
 
 /// Rows Page Up and Page Down move by.
@@ -708,7 +709,12 @@ impl FileBrowser {
             Choice::Nothing if self.browser(cx).is_some_and(Browser::is_loading) => {
                 ("Reading the folder…".to_owned(), t.text_muted)
             }
-            Choice::Nothing | Choice::Load(_) => ("Type a name".to_owned(), t.text_muted),
+            Choice::Nothing | Choice::Load(_) => {
+                match ProfileName::parse(&self.name.read(cx).text()) {
+                    Err(e @ NameError::TooLong) => (e.to_string(), t.cut),
+                    Ok(_) | Err(NameError::Empty) => ("Type a name".to_owned(), t.text_muted),
+                }
+            }
         };
         div()
             .flex()

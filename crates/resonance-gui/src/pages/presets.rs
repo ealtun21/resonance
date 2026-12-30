@@ -26,7 +26,7 @@ use crate::model::labels::{
 };
 use crate::model::library::{Action, other_slot, slot_name};
 use crate::model::prefs::UiMode;
-use crate::model::profiles::{Change, ProfileName, ProfileSummary, SavedProfile};
+use crate::model::profiles::{Change, NameError, ProfileName, ProfileSummary, SavedProfile};
 use crate::model::{Model, SlotContent};
 use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint, Tokens};
 
@@ -366,6 +366,7 @@ impl Presets {
                     )),
             )
             .children(hint.map(|hint| note(hint, t)))
+            .children(too_long(&typed, t))
     }
 
     /// "Unsaved changes to X", which leads to the name field.
@@ -572,7 +573,7 @@ impl Presets {
                     .on_cancel(move |_, cx| cancel(cx))
                     .on_blur(move |_, _, cx| on_blur(cx)),
             )
-            .child(note(hint, t))
+            .child(too_long(&typed, t).unwrap_or_else(|| note(hint, t)))
     }
 
     // ── Import and export ────────────────────────────────────────────────────
@@ -1062,6 +1063,16 @@ fn note(text: impl Into<SharedString>, t: &Tokens) -> Div {
         .child(text.into())
 }
 
+/// Says so when the typed name does not fit a file.
+fn too_long(typed: &str, t: &Tokens) -> Option<Div> {
+    let problem = ProfileName::parse(typed).err()?;
+    (problem == NameError::TooLong).then(|| {
+        note(problem.to_string(), t)
+            .debug_selector(|| "name-problem".into())
+            .text_color(t.cut)
+    })
+}
+
 /// Says so when the daemon's rule turns the typed name into another one.
 fn cleaned_note(typed: &str, name: &ProfileName) -> Option<String> {
     (typed.trim() != name.as_str()).then(|| format!("Will be saved as \"{name}\""))
@@ -1270,6 +1281,33 @@ mod tests {
         cx.run_until_parked();
         // The sample session refuses, which shows that the model was asked to save.
         assert!(said(&app, cx).unwrap().starts_with("Demo mode"));
+    }
+
+    #[gpui::test]
+    fn a_name_that_is_too_long_is_said_under_the_field(cx: &mut TestAppContext) {
+        let (_app, page, cx) = testing::open(cx, Session::sample(), Presets::new);
+        testing::click(cx, "save-current");
+        assert!(!testing::shown(cx, "name-problem"));
+        let type_long = |field: &Entity<TextInputState>, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                field.update(cx, |field, cx| field.set_text("a".repeat(251), cx));
+                page.update(cx, |_, cx| cx.notify());
+            });
+            cx.run_until_parked();
+        };
+        let field = page.read_with(cx, |page, _| page.save_name.clone());
+        type_long(&field, cx);
+        assert!(testing::shown(cx, "name-problem"));
+
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            page.update(cx, |page, cx| page.start_rename("Late Night", window, cx));
+        });
+        cx.run_until_parked();
+        assert!(!testing::shown(cx, "name-problem"));
+        let field = page.read_with(cx, |page, _| page.rename.as_ref().unwrap().input.clone());
+        type_long(&field, cx);
+        assert!(testing::shown(cx, "name-problem"));
     }
 
     #[gpui::test]

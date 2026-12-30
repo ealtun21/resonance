@@ -2,7 +2,7 @@
 
 use super::browser::{Choice, ExportSource, FileDialog, FsEvent, Purpose};
 use super::labels::{MODIFIER, next_copy_name, plural_s};
-use super::profiles::{Change, ProfileName, ProfileSummary, SavedProfile, diff};
+use super::profiles::{Change, NameError, ProfileName, ProfileSummary, SavedProfile, diff};
 use super::undo::{Origin, Snapshot};
 use super::worker::{AfterSave, CommandError, Op, OpOutput, Request, SlotStep};
 use super::{Changes, Connection, Hold, Model, SeenPreset, SlotContent};
@@ -258,13 +258,17 @@ impl Model {
     /// like it: the daemon would replace a profile of the same name.
     pub(crate) fn import_preset(&mut self, path: PathBuf) -> Action {
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
-        let name = stem.and_then(|s| ProfileName::parse(&s).ok()).map(|name| {
-            if self.name_taken(&name) {
-                self.copy_name(name.as_str())
-            } else {
-                name.to_string()
+        let name = match ProfileName::parse(stem.as_deref().unwrap_or_default()) {
+            Ok(name) if self.name_taken(&name) => {
+                ProfileName::parse(&self.copy_name(name.as_str()))
             }
-        });
+            name => name,
+        };
+        if name == Err(NameError::TooLong) {
+            self.say_error(NameError::TooLong.to_string());
+            return Action::Refused;
+        }
+        let name = name.ok().map(|name| name.to_string());
         let Some(path) = self.utf8_path(path) else {
             return Action::Refused;
         };
@@ -290,11 +294,9 @@ impl Model {
     }
 
     fn parse_name(&mut self, raw: &str) -> Option<ProfileName> {
-        let name = ProfileName::parse(raw).ok();
-        if name.is_none() {
-            self.say_error("Enter a profile name");
-        }
-        name
+        ProfileName::parse(raw)
+            .map_err(|e| self.say_error(e.to_string()))
+            .ok()
     }
 
     /// The first free one of `X copy`, `X copy 2`, ...
