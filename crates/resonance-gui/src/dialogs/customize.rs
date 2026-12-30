@@ -98,8 +98,6 @@ impl Customizer {
             .h(t.size.vtrack_h)
             .range_db(-PREVIEW_DB, PREVIEW_DB)
             .label("Target before and after customizing")
-            .mark(0.05, "20 Hz")
-            .mark(0.95, "20 k")
             .when_some(preview, |plot, preview| {
                 plot.series(
                     Series::new(plotted(&preview.base))
@@ -119,6 +117,15 @@ impl Customizer {
                     .child(caption),
             )
             .child(plot)
+            // Under the plot: the curves reach its corners.
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .text_spec(t.role(TextRole::MonoAxis))
+                    .child("20 Hz")
+                    .child("20 kHz"),
+            )
     }
 
     fn slider(&self, adjustment: Adjustment, cx: &App) -> impl IntoElement + use<> {

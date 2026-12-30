@@ -75,6 +75,32 @@ fn plot_area(bounds: Bounds<Pixels>, t: &Tokens) -> Bounds<Pixels> {
     )
 }
 
+/// Where the plot is free of the dB labels, which have the left edge to themselves.
+fn gutter(bounds: Bounds<Pixels>, t: &Tokens) -> Pixels {
+    bounds.left() + t.space.s16 * 2.0
+}
+
+/// The ends of the guide through a locked node. It stays inside the labels: the region words
+/// above the plot, the frequencies below it, the dB at the left.
+fn lock_guide(
+    held: Axis,
+    node: Point<Pixels>,
+    area: Bounds<Pixels>,
+    t: &Tokens,
+) -> (Point<Pixels>, Point<Pixels>) {
+    let inset = t.space.s2;
+    match held {
+        Axis::Frequency => (
+            point(node.x, area.top() + inset),
+            point(node.x, area.bottom() - inset),
+        ),
+        Axis::Gain => (
+            point(gutter(area, t), node.y),
+            point(area.right() - inset, node.y),
+        ),
+    }
+}
+
 fn float(pixels: Pixels) -> f64 {
     f64::from(f32::from(pixels))
 }
@@ -523,8 +549,7 @@ fn paint_regions(
     cx: &mut App,
 ) {
     let spec = t.role(TextRole::MonoAxis);
-    // The dB labels have the left edge to themselves.
-    let gutter = bounds.left() + t.space.s16 * 2.0;
+    let gutter = gutter(bounds, t);
     let mut names = Vec::new();
     let mut regions = Vec::new();
     for (index, region) in TONAL_REGIONS.iter().enumerate() {
@@ -1349,18 +1374,11 @@ impl Plot {
         else {
             return;
         };
-        let (inset, cap, thick) = (t.space.s2, t.space.s10, t.size.curve);
-        let (from, to, cap) = match lock.held {
-            Axis::Frequency => (
-                point(at.x, bounds.top() + inset),
-                point(at.x, bounds.bottom() - inset),
-                size(cap, thick),
-            ),
-            Axis::Gain => (
-                point(bounds.left() + inset, at.y),
-                point(bounds.right() - inset, at.y),
-                size(thick, cap),
-            ),
+        let (cap, thick) = (t.space.s10, t.size.curve);
+        let (from, to) = lock_guide(lock.held, at, frame.area, t);
+        let cap = match lock.held {
+            Axis::Frequency => size(cap, thick),
+            Axis::Gain => size(thick, cap),
         };
         let color = Tint::Outline.of(t.text);
         let mut guide = PathBuilder::stroke(thick).dash_array(&t.size.curve_dash);

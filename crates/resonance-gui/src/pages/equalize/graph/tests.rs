@@ -247,6 +247,20 @@ fn the_reference_adds_its_curves_under_the_eq() {
 }
 
 #[test]
+fn the_lock_guide_keeps_off_the_labels() {
+    let t = Tokens::default();
+    let bounds = Bounds::new(point(px(80.0), px(110.0)), size(px(800.0), px(400.0)));
+    let area = plot_area(bounds, &t);
+    let node = area.center();
+    let (top, bottom) = lock_guide(Axis::Frequency, node, area, &t);
+    assert!(top.y >= area.top() && bottom.y + t.size.curve <= area.bottom());
+    assert_eq!((top.x, bottom.x), (node.x, node.x));
+    let (left, right) = lock_guide(Axis::Gain, node, area, &t);
+    assert!(left.x >= gutter(bounds, &t) && right.x < area.right());
+    assert_eq!((left.y, right.y), (node.y, node.y));
+}
+
+#[test]
 fn the_axis_ignores_the_depth_of_a_stop_band() {
     let mut session = Session::sample();
     for reference in [false, true] {
