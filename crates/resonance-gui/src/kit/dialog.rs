@@ -219,13 +219,13 @@ impl DialogLayer {
         }
     }
 
-    #[cfg(test)]
-    pub(super) const fn open_dialogs(&self) -> usize {
+    /// How many dialogs are stacked up.
+    pub(crate) const fn open_dialogs(&self) -> usize {
         self.dialogs.len()
     }
 
     #[cfg(test)]
-    pub(super) const fn toasts(&self) -> usize {
+    pub(crate) const fn toasts(&self) -> usize {
         self.toasts.len()
     }
 
