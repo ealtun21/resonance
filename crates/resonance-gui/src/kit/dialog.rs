@@ -418,9 +418,11 @@ impl DialogLayer {
         div()
             .id(("dialog", level))
             .occlude()
-            // A press on the scrim keeps the keyboard in the dialog.
+            // A press that focuses nothing in the dialog still keeps the keyboard in it.
             .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                window.focus(&card_focus, cx);
+                if !card_focus.contains_focused(window, cx) {
+                    window.focus(&card_focus, cx);
+                }
             })
             .absolute()
             .top_0()

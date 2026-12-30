@@ -100,8 +100,9 @@ fn edit_for(keystroke: &Keystroke, keys: Keys) -> Option<Edit> {
             horizontal(Motion::WordRight, Motion::Right, Motion::End),
             select,
         ),
-        "home" | "up" => Edit::Move(Motion::Home, select),
-        "end" | "down" => Edit::Move(Motion::End, select),
+        // Up and Down are left alone: around a search field they move through the list.
+        "home" => Edit::Move(Motion::Home, select),
+        "end" => Edit::Move(Motion::End, select),
         "backspace" => Edit::Delete(horizontal(Motion::WordLeft, Motion::Left, Motion::Home)),
         "delete" => Edit::Delete(horizontal(Motion::WordRight, Motion::Right, Motion::End)),
         "a" if shortcut => Edit::SelectAll,
