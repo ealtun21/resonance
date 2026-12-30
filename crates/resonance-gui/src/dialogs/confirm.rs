@@ -9,12 +9,7 @@ use crate::model::library::{Action, Confirm};
 /// Ask `confirm`; on yes the model carries it out.
 pub(crate) fn open(app: &AppHandle, confirm: Confirm, window: &mut Window, cx: &mut App) {
     let label = confirm.action_label();
-    let yes = match &confirm {
-        Confirm::DeleteProfile { .. } => DialogAction::destroy(label),
-        Confirm::OverwriteProfile { .. } | Confirm::OverwriteFile { .. } => {
-            DialogAction::confirm(label)
-        }
-    };
+    let yes = DialogAction::destroy(label);
     let dialog = Dialog::new(confirm.title())
         .message(confirm.body())
         .action(DialogAction::cancel("Cancel"))
