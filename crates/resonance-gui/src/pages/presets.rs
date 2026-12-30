@@ -21,9 +21,7 @@ use crate::model::actions::DeviceRow;
 use crate::model::browser::{ExportSource, Purpose};
 use crate::model::event::Changes;
 use crate::model::format;
-use crate::model::labels::{
-    DevicePresence, bands_meta, device_sub_line, device_transport, plural_s,
-};
+use crate::model::labels::{DevicePresence, bands_meta, device_sub_line, plural_s};
 use crate::model::library::{Action, other_slot, slot_name};
 use crate::model::prefs::UiMode;
 use crate::model::profiles::{Change, NameError, ProfileName, ProfileSummary, SavedProfile};
@@ -967,7 +965,7 @@ impl Presets {
             })
             .child(dot)
             .child(
-                icon(device_icon(&node, &label))
+                icon(super::mixer::output_icon(&node, &label))
                     .size(t.size.icon_lg)
                     .color(if live { t.accent } else { t.neutral.s500 }),
             )
@@ -1137,19 +1135,6 @@ fn profile_meta(saved: Option<&SavedProfile>, measured: bool) -> String {
     .flatten()
     .collect::<Vec<_>>()
     .join(" · ")
-}
-
-fn device_icon(node: &str, label: &str) -> Icon {
-    let label = label.to_lowercase();
-    if label.contains("headphone") || label.contains("headset") {
-        return Icon::Headphones;
-    }
-    match device_transport(node) {
-        "Bluetooth" => Icon::Bluetooth,
-        "USB" => Icon::Usb,
-        "HDMI" => Icon::Monitor,
-        _ => Icon::SpeakerHifi,
-    }
 }
 
 fn change_row(change: Change, last: bool, t: &Tokens) -> impl IntoElement + use<> {
@@ -1462,14 +1447,6 @@ mod tests {
         let name = testing::bounds(cx, "preview-name");
         assert!(name.size.width > gpui::px(100.0));
         assert!(name.right() < gpui::px(900.0 - 18.0), "{name:?}");
-    }
-
-    #[test]
-    fn a_device_has_the_icon_of_its_kind() {
-        let icon = |label| device_icon("alsa_output.pci", label);
-        assert_eq!(icon("My Headphones"), Icon::Headphones);
-        assert_eq!(icon("Speakers"), Icon::SpeakerHifi);
-        assert_eq!(device_icon("bluez.x", "Buds"), Icon::Bluetooth);
     }
 
     #[gpui::test]

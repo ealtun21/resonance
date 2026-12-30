@@ -422,6 +422,12 @@ impl RenderOnce for Popover {
                 .flex()
                 .flex_col()
                 .min_w(min_width)
+                // One very long row must not stretch a list across the window: rows cut their text.
+                .max_w(if self.match_width {
+                    min_width.max(t.size.card_min_w)
+                } else {
+                    window.viewport_size().width - t.space.s8 * 2.0
+                })
                 .max_h(window.viewport_size().height - t.space.s8 * 2.0)
                 .bg(t.popover)
                 .border(t.size.border)

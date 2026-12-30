@@ -177,7 +177,7 @@ fn app_icon(name: &str) -> Icon {
     }
 }
 
-fn output_icon(node: &str, label: &str) -> Icon {
+pub(super) fn output_icon(node: &str, label: &str) -> Icon {
     let label = label.to_lowercase();
     if label.contains("headphone") || label.contains("headset") {
         return Icon::Headphones;
