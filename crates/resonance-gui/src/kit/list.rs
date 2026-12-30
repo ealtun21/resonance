@@ -3,15 +3,35 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
-    UniformListScrollHandle, Window, div, prelude::FluentBuilder, uniform_list,
+    AnyElement, App, AppContext, ClickEvent, Div, ElementId, Empty, InteractiveElement,
+    IntoElement, ParentElement, RenderOnce, Role, SharedString, Stateful,
+    StatefulInteractiveElement, StyleRefinement, Styled, StyledText, UniformListScrollHandle,
+    Window, div, prelude::FluentBuilder, uniform_list,
 };
 
 use super::scroll::{Bar, ScrollbarState, keep_wheel, scrollbar};
-use super::{Handler, IconButton, OnClick, focus_handle, focus_visible, reveal};
+use super::{Handler, IconButton, OnClick, TooltipView, focus_handle, focus_visible, reveal};
 use crate::icons::{Icon, icon};
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint};
+
+/// One line of text that ends in an ellipsis when there is no room for all of it, and then
+/// shows the whole in a tooltip.
+fn cut_off(id: &'static str, text: SharedString, cx: &App) -> Stateful<Div> {
+    let line = StyledText::new(text.clone());
+    let layout = line.layout().clone();
+    div()
+        .id(id)
+        .truncate()
+        .child(line)
+        .tooltip_show_delay(cx.theme().motion.tooltip_delay)
+        .tooltip(move |_, cx| {
+            if layout.text() == text.as_ref() {
+                cx.new(|_| Empty).into()
+            } else {
+                cx.new(|_| TooltipView(text.clone())).into()
+            }
+        })
+}
 
 /// A row of a list in a card: icon, title and meta line, a trailing slot, and actions
 /// that appear when the row is hovered or holds keyboard focus.
@@ -205,17 +225,12 @@ impl RenderOnce for ListRow {
                     .flex_1()
                     .min_w_0()
                     .child(
-                        div()
-                            .truncate()
+                        cut_off("title", self.title, cx)
                             .text_spec(t.role(TextRole::RowTitle))
-                            .text_color(title_color)
-                            .child(self.title),
+                            .text_color(title_color),
                     )
                     .children(self.meta.map(|meta| {
-                        div()
-                            .truncate()
-                            .text_spec(t.role(TextRole::RowMeta))
-                            .child(meta)
+                        cut_off("meta", meta, cx).text_spec(t.role(TextRole::RowMeta))
                     })),
             )
             .children(self.trailing)

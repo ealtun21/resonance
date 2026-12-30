@@ -2148,3 +2148,35 @@ fn a_long_select_opens_at_the_current_choice(cx: &mut TestAppContext) {
     click_from_the_bottom(cx, "select", 1.0);
     host.read_with(cx, |host, _| assert_eq!(host.state, 24));
 }
+
+#[gpui::test]
+fn a_list_row_shows_text_that_is_cut_off_in_a_tooltip(cx: &mut TestAppContext) {
+    let (_host, cx) = host(
+        cx,
+        |_, _| (),
+        |(), _, _| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .w(px(200.0))
+                .child(marked(
+                    "row",
+                    ListRow::new("row", "Short")
+                        .meta("A second line that is much longer than the row it has to fit in"),
+                ))
+                .into_any_element()
+        },
+    );
+    let delay = cx.update(|_, cx| cx.theme().motion.tooltip_delay);
+    let row = bounds(cx, "row");
+    let shows = |cx: &mut VisualTestContext, y: f32| {
+        let at = point(row.left() + px(30.0), row.top() + px(y));
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.executor().advance_clock(delay * 2);
+        cx.run_until_parked();
+        cx.debug_bounds("tooltip").is_some()
+    };
+    assert!(!shows(cx, 16.0), "the title fits");
+    assert!(shows(cx, 38.0), "the second line is cut off");
+}
