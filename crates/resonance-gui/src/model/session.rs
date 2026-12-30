@@ -14,7 +14,7 @@ use super::tone::{
     self, Choice, EditPhase, ListeningTest, StartingPoint, TestProgress, ToneSlot, ToneValues,
     Variant,
 };
-use super::undo::Snapshot;
+use super::undo::{Dial, Edit, Label, Snapshot};
 use super::{Connection, Hold, Model};
 use async_channel::Sender as EventSender;
 use resonance_ipc::{Command, DaemonState};
@@ -389,7 +389,7 @@ impl Session {
                 self.model.say(format!("added target: {name}"));
             }
             Some(RefUpdate::Fitted { command, bands }) => {
-                if self.replace_chain(command) == Action::Started {
+                if self.replace_chain("Auto-EQ".into(), command) == Action::Started {
                     self.model.say(format!("Auto-EQ: fitted {bands} bands"));
                 }
             }
@@ -489,7 +489,7 @@ impl Session {
     // ── Chain edits that span the models ─────────────────────────────────────
 
     /// Send a command that replaces the chain as one undo step of its own.
-    fn replace_chain(&mut self, command: Command) -> Action {
+    fn replace_chain(&mut self, label: Label, command: Command) -> Action {
         if !self.model.check_editable() {
             return Action::Refused;
         }
@@ -497,10 +497,10 @@ impl Session {
             return Action::Refused;
         };
         match chain_of(command, current) {
-            Ok(target) => self.model.restore(target),
+            Ok(target) => self.model.restore(label, target),
             Err(other) => {
                 self.model.begin_gesture();
-                self.model.edit(other);
+                self.model.edit(Edit::Whole(label), other);
                 self.model.end_gesture();
             }
         }
@@ -543,14 +543,18 @@ impl Session {
             }
             _ => None,
         };
-        self.model.edit_with(command, bands.map(Pending::Bands));
+        self.model.edit_with(
+            Edit::Dial(Dial::Tone(slot)),
+            command,
+            bands.map(Pending::Bands),
+        );
     }
 
     /// Set all eight sliders to a starting point, as one undo step.
     pub(crate) fn use_starting_point(&mut self, point: StartingPoint) {
         if let Some(command) = self.model.state().map(|state| point.command(state)) {
             // The status line already reports a refusal.
-            let _shown = self.replace_chain(command);
+            let _shown = self.replace_chain(point.label().into(), command);
         }
     }
 
@@ -647,6 +651,7 @@ impl Session {
         match chain_of(run.test.apply(), run.before.clone()) {
             Ok(result) if result != run.before => {
                 // Not `restore`: that would undo to the last variant played.
+                self.model.history.announce(Some("listening test".into()));
                 self.model.history.record_alone(run.before);
                 self.model.apply_snapshot(result);
             }

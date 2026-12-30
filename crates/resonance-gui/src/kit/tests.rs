@@ -1557,29 +1557,114 @@ fn the_wheel_scrolls_the_page_past_a_slider(cx: &mut TestAppContext) {
     let scrolled = offset(cx);
     assert!(scrolled < px(-112.0));
 
-    // Pointing at the slider is not enough right after scrolling; a moment later it is.
-    host.update_in(cx, |host, window, _| {
-        host.state.0.set_offset(point(px(0.0), px(-112.0)));
-        window.refresh();
-    });
-    cx.run_until_parked();
+    // Pointing at the slider is not enough either, however long ago the page moved.
+    let put_back = |cx: &mut VisualTestContext| {
+        host.update_in(cx, |host, window, _| {
+            host.state.0.set_offset(point(px(0.0), px(-112.0)));
+            window.refresh();
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(hold * 2);
+    };
+    put_back(cx);
     cx.simulate_mouse_move(at + point(px(1.0), px(0.0)), None, Modifiers::none());
     wheel(cx, at, -NOTCH);
     assert!(close(value(cx), 50.0));
-    host.update_in(cx, |host, window, _| {
-        host.state.0.set_offset(point(px(0.0), px(-112.0)));
-        window.refresh();
-    });
-    cx.run_until_parked();
+    assert!(offset(cx) < px(-112.0));
+
+    // With keyboard focus the wheel is the slider's, and the page stays.
+    cx.simulate_keystrokes("tab");
+    put_back(cx);
     cx.simulate_mouse_move(at, None, Modifiers::none());
-    cx.executor().advance_clock(hold * 2);
     wheel(cx, at, -NOTCH);
     assert!(
         close(value(cx), 49.0),
         "wheel down is one step down, got {}",
         value(cx)
     );
+    cx.simulate_event(ScrollEvent {
+        position: at,
+        delta: ScrollDelta::Lines(point(-NOTCH, 0.0)),
+        modifiers: Modifiers::shift(),
+        ..ScrollEvent::default()
+    });
+    assert!(close(value(cx), 48.9), "Shift gave {}", value(cx));
     assert_eq!(offset(cx), px(-112.0), "and the page stays");
+}
+
+#[gpui::test]
+fn the_wheel_is_for_the_control_only_where_nothing_around_it_scrolls(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| (ScrollHandle::new(), 50.0_f64, px(0.0)),
+        |state, _, cx| {
+            let change = |host: &mut Host<(ScrollHandle, f64, Pixels)>,
+                          value: &f64,
+                          _: &mut Window,
+                          cx: &mut Context<_>| {
+                host.state.1 = *value;
+                cx.notify();
+            };
+            let range = ValueRange::new(0.0, 100.0, 1.0);
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(
+                    ScrollArea::new("page")
+                        .track(&state.0)
+                        .w(px(300.0))
+                        .h(px(300.0))
+                        // One that fits, inside the page: the page still counts.
+                        .child(
+                            ScrollArea::new("inner")
+                                .child(marked(
+                                    "slider",
+                                    Slider::new("slider", state.1, range)
+                                        .w_full()
+                                        .on_change(cx.listener(change)),
+                                ))
+                                .child(
+                                    div().flex().child(marked(
+                                        "number",
+                                        NumberField::new("number", state.1, range)
+                                            .on_change(cx.listener(change)),
+                                    )),
+                                )
+                                .child(
+                                    div().flex().child(marked(
+                                        "vertical",
+                                        VSlider::new("vertical", state.1, range)
+                                            .on_change(cx.listener(change)),
+                                    )),
+                                ),
+                        )
+                        .child(div().h(state.2)),
+                )
+                .into_any_element()
+        },
+    );
+    for control in ["slider", "number", "vertical"] {
+        for (rest, taken) in [(px(0.0), true), (px(600.0), false)] {
+            host.update(cx, |host, cx| {
+                host.state.0.set_offset(Point::default());
+                host.state.1 = 50.0;
+                host.state.2 = rest;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let at = center(cx, control);
+            cx.simulate_mouse_move(at, None, Modifiers::none());
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(5));
+            wheel(cx, at, -NOTCH);
+            let (offset, value) =
+                host.read_with(cx, |host, _| (host.state.0.offset().y, host.state.1));
+            assert_eq!(close(value, 49.0), taken, "{control}: {value}");
+            assert_eq!(close(value, 50.0), !taken, "{control}: {value}");
+            assert_eq!(offset == px(0.0), taken, "{control}: page at {offset:?}");
+        }
+    }
 }
 
 /// A slider and a number field on the same value, to put both through the same input.
@@ -1588,6 +1673,7 @@ struct Pair {
     range: ValueRange,
     fill: Fill,
     disabled: bool,
+    hidden: bool,
 }
 
 fn pair(
@@ -1606,8 +1692,12 @@ fn pair(
             range,
             fill,
             disabled: false,
+            hidden: false,
         },
         |state, _, cx| {
+            if state.hidden {
+                return div().into_any_element();
+            }
             let begin = |host: &mut Host<Pair>, _: &f64, _: &mut Window, _: &mut Context<_>| {
                 host.state.gesture.begins += 1;
             };
@@ -1742,6 +1832,96 @@ fn the_wheel_still_works_after_a_key_press(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_mouse_press_brings_the_keyboard_along(cx: &mut TestAppContext) {
+    // Which control heard a key last.
+    let (host, cx) = host(
+        cx,
+        |_, _| Vec::<&'static str>::new(),
+        |_, _, cx| {
+            let heard = |name: &'static str| {
+                move |host: &mut Host<Vec<&'static str>>, _: &mut Context<_>| host.state.push(name)
+            };
+            let value = |name| {
+                let heard = heard(name);
+                cx.listener(move |host, _: &f64, _, cx| heard(host, cx))
+            };
+            let click = |name| {
+                let heard = heard(name);
+                cx.listener(move |host, _: &gpui::ClickEvent, _, cx| heard(host, cx))
+            };
+            let segment = heard("segmented");
+            let (switch, check) = (heard("toggle"), heard("checkbox"));
+            div()
+                .w(px(300.0))
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(marked(
+                    "slider",
+                    Slider::new("slider", 50.0, PERCENT)
+                        .w_full()
+                        .on_change(value("slider")),
+                ))
+                .child(div().flex().child(marked(
+                    "number",
+                    NumberField::new("number", 50.0, PERCENT).on_change(value("number")),
+                )))
+                .child(
+                    div().flex().child(marked(
+                        "segmented",
+                        Segmented::new("segmented", 1)
+                            .option("One")
+                            .option("Two")
+                            .option("Three")
+                            .on_change(
+                                cx.listener(move |host, _: &usize, _, cx| segment(host, cx)),
+                            ),
+                    )),
+                )
+                .child(
+                    div().flex().child(marked(
+                        "toggle",
+                        Toggle::new("toggle", "Toggle", false)
+                            .on_change(cx.listener(move |host, _: &bool, _, cx| switch(host, cx))),
+                    )),
+                )
+                .child(
+                    div().flex().child(marked(
+                        "checkbox",
+                        Checkbox::new("checkbox", "Checkbox", false)
+                            .on_change(cx.listener(move |host, _: &bool, _, cx| check(host, cx))),
+                    )),
+                )
+                .child(div().flex().child(marked(
+                    "button",
+                    Button::new("button", "Button").on_click(click("button")),
+                )))
+                .child(marked(
+                    "row",
+                    ListRow::new("row", "Row").on_click(click("row")),
+                ))
+                .into_any_element()
+        },
+    );
+    for (control, key) in [
+        ("slider", "right"),
+        ("number", "right"),
+        ("segmented", "right"),
+        ("toggle", "space"),
+        ("checkbox", "space"),
+        ("button", "space"),
+        ("row", "enter"),
+    ] {
+        click(cx, control);
+        // The ring is drawn for the keyboard only.
+        assert!(cx.update(|window, _| !window.last_input_was_keyboard()));
+        host.update(cx, |host, _| host.state.clear());
+        press(cx, key);
+        host.read_with(cx, |host, _| assert_eq!(host.state, [control], "{control}"));
+    }
+}
+
+#[gpui::test]
 fn key_combinations_are_not_for_the_control(cx: &mut TestAppContext) {
     let (host, cx) = pair(cx, 50.0, PERCENT, Fill::FromMin);
     for control in ["slider", "number"] {
@@ -1817,6 +1997,30 @@ fn a_control_disabled_while_dragged_ends_its_gesture(cx: &mut TestAppContext) {
         drag_to(cx, at + point(px(48.0), px(0.0)));
         cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
         host.read_with(cx, |host, _| assert_eq!(host.state.gesture.ends.len(), 1));
+    }
+}
+
+#[gpui::test]
+fn a_control_that_leaves_while_dragged_ends_its_gesture(cx: &mut TestAppContext) {
+    let (host, cx) = pair(cx, 50.0, PERCENT, Fill::FromMin);
+    for control in ["slider", "number"] {
+        set_value(cx, &host, 50.0);
+        let at = center(cx, control);
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        drag_to(cx, at + point(px(24.0), px(0.0)));
+        for hidden in [true, false] {
+            host.update(cx, |host, cx| {
+                host.state.hidden = hidden;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            host.read_with(cx, |host, _| {
+                let gesture = &host.state.gesture;
+                assert_eq!(gesture.begins, 1, "{control}");
+                assert_eq!(gesture.ends, vec![gesture.value], "{control}");
+            });
+        }
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
     }
 }
 
@@ -2220,6 +2424,79 @@ fn a_list_row_shows_text_that_is_cut_off_in_a_tooltip(cx: &mut TestAppContext) {
     };
     assert!(!shows(cx, 16.0), "the title fits");
     assert!(shows(cx, 38.0), "the second line is cut off");
+}
+
+#[gpui::test]
+fn a_tooltip_makes_way_for_what_its_control_opened(cx: &mut TestAppContext) {
+    let (_host, cx) = host(
+        cx,
+        |_, cx| cx.new(DialogLayer::new),
+        |layer, _, _| {
+            let trigger = |name: &'static str| Button::new(name, name).tooltip("What it does");
+            div()
+                .size_full()
+                .p(px(100.0))
+                .flex()
+                .items_start()
+                .gap(px(100.0))
+                .child(marked(
+                    "menu",
+                    Menu::new("menu", trigger("Menu")).item(MenuItem::new("Item")),
+                ))
+                .child(marked(
+                    "popover",
+                    Popover::new("popover", trigger("Popover")).content(|_, _| {
+                        marked("inside", Button::new("inside", "Inside").tooltip("Help"))
+                    }),
+                ))
+                .child(marked(
+                    "dialog",
+                    trigger("Dialog")
+                        .on_click(|_, window, cx| dialog::open(Dialog::new("Title"), window, cx)),
+                ))
+                .child(layer.clone())
+                .into_any_element()
+        },
+    );
+    let delay = cx.update(|_, cx| cx.theme().motion.tooltip_delay);
+    let shows = |cx: &mut VisualTestContext, at: Point<Pixels>| {
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.executor().advance_clock(delay * 2);
+        cx.run_until_parked();
+        cx.debug_bounds("tooltip").is_some()
+    };
+    let away = point(px(5.0), px(400.0));
+    let aside = |at: Point<Pixels>| at + point(px(2.0), px(0.0));
+    for control in ["menu", "popover", "dialog"] {
+        let at = center(cx, control);
+        assert!(shows(cx, at), "{control}: at rest");
+        cx.simulate_click(at, Modifiers::none());
+        assert!(!shows(cx, aside(at)), "{control}: after the press");
+        assert!(!shows(cx, away), "{control}: away");
+        assert!(!shows(cx, at), "{control}: back while it is open");
+        if control == "popover" {
+            let inside = center(cx, "inside");
+            assert!(shows(cx, inside), "a tooltip in the card");
+        }
+        cx.simulate_keystrokes("escape");
+
+        // Pressed before the tooltip had time to show.
+        assert!(!shows(cx, away));
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.executor().advance_clock(delay / 2);
+        cx.simulate_click(at, Modifiers::none());
+        cx.executor().advance_clock(delay * 2);
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("tooltip").is_none(),
+            "{control}: quick press"
+        );
+        cx.simulate_keystrokes("escape");
+
+        assert!(!shows(cx, away));
+        assert!(shows(cx, at), "{control}: closed again");
+        assert!(!shows(cx, away));
+    }
 }
 
 /// A dialog body that shows where it is.

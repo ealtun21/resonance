@@ -6,12 +6,11 @@ use gpui::{
     App, AppContext, CursorStyle, DispatchPhase, ElementId, Entity, FocusHandle, Hitbox,
     HitboxBehavior, HoverListenerMode, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce,
-    Role, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div,
-    prelude::FluentBuilder,
+    Role, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    canvas, div, prelude::FluentBuilder,
 };
 
-use super::scroll::wheel_is_free;
-use super::slider::{Gesture, Step, ValueRange, Wheel, differs, is_combination};
+use super::slider::{Gesture, Step, ValueRange, Wheel, differs, is_combination, on_leave};
 use super::{TextInput, TextInputState, focus_handle, focus_ring};
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt};
 
@@ -83,7 +82,16 @@ struct NumberState {
     input: Entity<TextInputState>,
     editing: bool,
     drag: Option<Drag>,
+    /// Hears when the field leaves the screen under that drag; goes with the drag.
+    leaving: Option<Subscription>,
     wheel: Wheel,
+}
+
+impl NumberState {
+    fn stop(&mut self) -> Option<Drag> {
+        self.leaving = None;
+        self.drag.take()
+    }
 }
 
 type Format = Rc<dyn Fn(f64) -> String>;
@@ -245,7 +253,7 @@ impl NumberField {
 fn start_editing(state: &Entity<NumberState>, text: String, window: &mut Window, cx: &mut App) {
     let input = state.update(cx, |state, cx| {
         state.editing = true;
-        state.drag = None;
+        state.stop();
         cx.notify();
         state.input.clone()
     });
@@ -268,12 +276,18 @@ fn pointer_layer(
     edit_text: String,
 ) -> impl IntoElement {
     canvas(
-        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        {
+            let state = state.clone();
+            move |bounds, window, cx| {
+                state.update(cx, |state, cx| state.wheel.place(cx));
+                window.insert_hitbox(bounds, HitboxBehavior::Normal)
+            }
+        },
         move |_, hitbox: Hitbox, window, cx| {
             window.set_cursor_style(CursorStyle::ResizeLeftRight, &hitbox);
             let slop = cx.theme().size.drag_slop;
             window.on_mouse_event({
-                let state = state.clone();
+                let (state, gesture) = (state.clone(), gesture.clone());
                 move |event: &MouseDownEvent, phase, window, cx| {
                     if phase != DispatchPhase::Bubble
                         || event.button != MouseButton::Left
@@ -288,7 +302,18 @@ fn pointer_layer(
                     }
                     window.focus(&focus, cx);
                     window.capture_pointer(hitbox.id);
+                    let leaving = on_leave(&focus, window, cx, {
+                        let (state, gesture) = (state.clone(), gesture.clone());
+                        move |window, cx| {
+                            if let Some(drag) = state.update(cx, |state, _| state.stop())
+                                && drag.moved
+                            {
+                                gesture.end(drag.last, window, cx);
+                            }
+                        }
+                    });
                     state.update(cx, |state, _| {
+                        state.leaving = Some(leaving);
                         state.drag = Some(Drag {
                             origin_value: gesture.value,
                             origin: event.position.x,
@@ -310,7 +335,7 @@ fn pointer_layer(
                     };
                     if event.pressed_button.is_none() && !drag.chorded {
                         // The release was lost (it happened outside the window).
-                        state.update(cx, |state, _| state.drag = None);
+                        state.update(cx, |state, _| state.stop());
                         if drag.moved {
                             gesture.end(drag.last, window, cx);
                         }
@@ -349,7 +374,7 @@ fn pointer_layer(
                     });
                     return;
                 }
-                if let Some(drag) = state.update(cx, |state, _| state.drag.take())
+                if let Some(drag) = state.update(cx, |state, _| state.stop())
                     && drag.moved
                 {
                     gesture.end(drag.last, window, cx);
@@ -370,6 +395,7 @@ impl RenderOnce for NumberField {
             input: cx.new(|cx| TextInputState::new(window, cx)),
             editing: false,
             drag: None,
+            leaving: None,
             wheel: Wheel::default(),
         });
         state.update(cx, |state, _| state.wheel.drawn());
@@ -417,7 +443,7 @@ impl RenderOnce for NumberField {
         if self.disabled {
             let field = field.opacity(t.disabled_opacity).child(shown);
             // Disabled under the pointer: the release is not heard.
-            if let Some(drag) = state.update(cx, |state, _| state.drag.take())
+            if let Some(drag) = state.update(cx, |state, _| state.stop())
                 && drag.moved
             {
                 window.defer(cx, move |window, cx| gesture.end(drag.last, window, cx));
@@ -522,11 +548,11 @@ impl RenderOnce for NumberField {
                 }
             })
             .on_scroll({
-                let (state, gesture) = (state.clone(), gesture.clone());
+                let (state, gesture, focus) = (state.clone(), gesture.clone(), focus.clone());
                 move |event: &ScrollEvent, window, cx| {
-                    let free = wheel_is_free(cx);
+                    let focused = focus.is_focused(window);
                     let turn = state.update(cx, |state, cx| {
-                        let turn = state.wheel.turn(event, free, range, value);
+                        let turn = state.wheel.turn(event, focused, range, value, cx);
                         turn.inspect(|_| cx.notify())
                     });
                     let Some((from, to)) = turn else {

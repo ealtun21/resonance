@@ -5,7 +5,7 @@ use super::pending::Pending;
 use super::prefs::UiMode;
 use super::profiles::{IrRef, Phase};
 use super::service::{ServiceAction, ServiceManager, ServiceRequest};
-use super::undo::Snapshot;
+use super::undo::{Dial, Edit, Snapshot};
 use super::worker::{Op, Request};
 use super::{Changes, Model, Source};
 use resonance_ipc::tray::TrayConfig;
@@ -13,6 +13,7 @@ use resonance_ipc::{
     AuditionMode, BandAudition, BandDynamics, BandScope, BandState, BandType, ChannelMask, Command,
     DaemonState, EffectsState, FxEffectId,
 };
+use std::borrow::Cow;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
@@ -30,6 +31,7 @@ pub(crate) const RELEASE_MS: RangeInclusive<f64> = 1.0..=5000.0;
 const NEW_BAND_FREQ: f64 = 1000.0;
 const NEW_BAND_Q: f64 = 1.4;
 const DEFAULT_SLOPE: u8 = 12;
+const IMPULSE_RESPONSE: Edit = Edit::Whole(Cow::Borrowed("impulse response"));
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Switch {
@@ -96,31 +98,46 @@ impl Model {
     pub(crate) fn set_power(&mut self, power: Switch) {
         let enabled = power.is_on();
         if self.state().is_none_or(|s| s.enabled != enabled) {
-            self.edit_with(Command::SetPower { enabled }, [Pending::Power(enabled)]);
+            self.edit_with(
+                Edit::Whole("power".into()),
+                Command::SetPower { enabled },
+                [Pending::Power(enabled)],
+            );
         }
     }
 
     pub(crate) fn set_preamp(&mut self, db: f64) {
         if let Some(db) = within(db, &PREAMP_DB) {
-            self.edit_with(Command::SetPreamp { db }, [Pending::Preamp(db)]);
+            self.edit_with(
+                Edit::Dial(Dial::Preamp),
+                Command::SetPreamp { db },
+                [Pending::Preamp(db)],
+            );
         }
     }
 
     pub(crate) fn set_dither(&mut self, bits: Option<u32>) {
         if self.state().is_none_or(|s| s.dither_bits != bits) {
-            self.edit_with(Command::SetDither { bits }, [Pending::Dither(bits)]);
+            self.edit_with(
+                Edit::Whole("dither".into()),
+                Command::SetDither { bits },
+                [Pending::Dither(bits)],
+            );
         }
     }
 
     /// Replace bands and preamp with a fitted EQ, as one undo step.
     pub(crate) fn apply_eq(&mut self, preamp_db: f64, bands: Vec<BandState>) {
         if let Some(current) = self.chain_snapshot() {
-            self.restore(Snapshot {
-                preamp_db,
-                enabled: true,
-                bands,
-                ..current
-            });
+            self.restore(
+                "Auto-EQ".into(),
+                Snapshot {
+                    preamp_db,
+                    enabled: true,
+                    bands,
+                    ..current
+                },
+            );
         }
     }
 
@@ -168,16 +185,22 @@ impl Model {
     }
 
     /// Send a band edit unless it changes nothing.
-    fn edit_band(&mut self, index: usize, cmd: Command, change: impl FnOnce(&mut BandState)) {
+    fn edit_band(
+        &mut self,
+        index: usize,
+        edit: Edit,
+        cmd: Command,
+        change: impl FnOnce(&mut BandState),
+    ) {
         let Some(state) = self.state() else {
-            return self.edit(cmd);
+            return self.edit(edit, cmd);
         };
         let mut bands = state.bands.clone();
         if let Some(band) = bands.get_mut(index) {
             change(band);
         }
         if bands != state.bands {
-            self.edit_with(cmd, [Pending::Bands(bands)]);
+            self.edit_with(edit, cmd, [Pending::Bands(bands)]);
         }
     }
 
@@ -213,6 +236,7 @@ impl Model {
             dynamics: None,
         });
         self.edit_with(
+            Edit::Whole(format!("added band {}", index + 1).into()),
             Command::AddBand {
                 band_type,
                 freq,
@@ -236,41 +260,52 @@ impl Model {
             ..l
         });
         self.selected -= usize::from(self.selected > index);
-        self.edit_with(Command::RemoveBand { index }, [Pending::Bands(bands)]);
+        let edit = Edit::Whole(format!("removed band {}", index + 1).into());
+        self.edit_with(edit, Command::RemoveBand { index }, [Pending::Bands(bands)]);
     }
 
     pub(crate) fn set_band_enabled(&mut self, index: usize, switch: Switch) {
         let enabled = switch.is_on();
-        self.edit_band(index, Command::SetBandEnabled { index, enabled }, |b| {
-            b.enabled = enabled;
-        });
+        self.edit_band(
+            index,
+            Edit::band(index, "switch"),
+            Command::SetBandEnabled { index, enabled },
+            |b| {
+                b.enabled = enabled;
+            },
+        );
     }
 
     pub(crate) fn set_band_type(&mut self, index: usize, band_type: BandType) {
-        self.edit_band(index, Command::SetBandType { index, band_type }, |b| {
-            b.band_type = band_type;
-            if !band_type.uses_dynamics() {
-                b.dynamics = None;
-            }
-        });
+        self.edit_band(
+            index,
+            Edit::band(index, "type"),
+            Command::SetBandType { index, band_type },
+            |b| {
+                b.band_type = band_type;
+                if !band_type.uses_dynamics() {
+                    b.dynamics = None;
+                }
+            },
+        );
     }
 
     pub(crate) fn set_band_freq(&mut self, index: usize, freq: f64) {
         let rate = self.state().map_or(0.0, |s| s.sample_rate);
         if let Some(freq) = clamp_freq(freq, rate) {
-            self.set_band_params(index, |b| b.freq = freq);
+            self.set_band_params(index, Dial::BandFreq(index), |b| b.freq = freq);
         }
     }
 
     pub(crate) fn set_band_gain(&mut self, index: usize, gain_db: f64) {
         if let Some(gain_db) = within(gain_db, &GAIN_DB) {
-            self.set_band_params(index, |b| b.gain_db = gain_db);
+            self.set_band_params(index, Dial::BandGain(index), |b| b.gain_db = gain_db);
         }
     }
 
     pub(crate) fn set_band_q(&mut self, index: usize, q: f64) {
         if let Some(q) = within(q, &Q) {
-            self.set_band_params(index, |b| b.q = q);
+            self.set_band_params(index, Dial::BandQ(index), |b| b.q = q);
         }
     }
 
@@ -282,7 +317,7 @@ impl Model {
             return;
         };
         let held = self.lock.filter(|l| l.band == index).map(|l| l.held);
-        self.set_band_params(index, |b| match held {
+        self.set_band_params(index, Dial::BandNode(index), |b| match held {
             Some(Axis::Frequency) => b.gain_db = gain_db,
             Some(Axis::Gain) => b.freq = freq,
             None => {
@@ -292,7 +327,7 @@ impl Model {
         });
     }
 
-    fn set_band_params(&mut self, index: usize, change: impl FnOnce(&mut BandState)) {
+    fn set_band_params(&mut self, index: usize, dial: Dial, change: impl FnOnce(&mut BandState)) {
         let Some(mut band) = self.band(index).cloned() else {
             return;
         };
@@ -306,7 +341,7 @@ impl Model {
             gain_db,
             q,
         };
-        self.edit_band(index, cmd, |b| *b = band);
+        self.edit_band(index, Edit::Dial(dial), cmd, |b| *b = band);
     }
 
     /// 12, 24 or 48 dB per octave; other values are ignored.
@@ -316,22 +351,34 @@ impl Model {
                 index,
                 slope_db_oct,
             };
-            self.edit_band(index, cmd, |b| b.slope_db_oct = slope_db_oct);
+            self.edit_band(index, Edit::band(index, "slope"), cmd, |b| {
+                b.slope_db_oct = slope_db_oct;
+            });
         }
     }
 
     pub(crate) fn set_band_scope(&mut self, index: usize, scope: BandScope) {
-        self.edit_band(index, Command::SetBandScope { index, scope }, |b| {
-            b.scope = scope;
-        });
+        self.edit_band(
+            index,
+            Edit::band(index, "scope"),
+            Command::SetBandScope { index, scope },
+            |b| {
+                b.scope = scope;
+            },
+        );
     }
 
     pub(crate) fn set_band_channels(&mut self, index: usize, channels: ChannelMask) {
         let global = self.state().is_some_and(|s| channels.is_global(s.channels));
         let channels = if global { ChannelMask::ALL } else { channels };
-        self.edit_band(index, Command::SetBandChannels { index, channels }, |b| {
-            b.channels = channels;
-        });
+        self.edit_band(
+            index,
+            Edit::band(index, "channels"),
+            Command::SetBandChannels { index, channels },
+            |b| {
+                b.channels = channels;
+            },
+        );
     }
 
     pub(crate) fn toggle_band_channel(&mut self, index: usize, channel: usize) {
@@ -348,9 +395,9 @@ impl Model {
 
     /// Set or clear a band's dynamic EQ. Only peaking bands have one.
     pub(crate) fn set_band_dynamics(&mut self, index: usize, dynamics: Option<BandDynamics>) {
-        let supported = self
-            .band(index)
-            .is_some_and(|b| b.band_type.uses_dynamics());
+        let old = self.band(index);
+        let supported = old.is_some_and(|b| b.band_type.uses_dynamics());
+        let old = old.and_then(|b| b.dynamics);
         if dynamics.is_some() && !supported {
             return;
         }
@@ -367,8 +414,20 @@ impl Model {
             Some(Some(d)) => Some(d),
             None => None,
         };
+        let numbers = |d: BandDynamics| [d.threshold_db, d.range_db, d.attack_ms, d.release_ms];
+        let turned = old.zip(dynamics).and_then(|(old, new)| {
+            let mut pairs = numbers(old).into_iter().zip(numbers(new));
+            pairs.position(|(old, new): (f64, f64)| old.to_bits() != new.to_bits())
+        });
+        let edit = match turned {
+            Some(number) => Edit::Dial(Dial::BandDynamics {
+                band: index,
+                number,
+            }),
+            None => Edit::band(index, "dynamics"),
+        };
         let cmd = Command::SetBandDynamics { index, dynamics };
-        self.edit_band(index, cmd, |b| b.dynamics = dynamics);
+        self.edit_band(index, edit, cmd, |b| b.dynamics = dynamics);
     }
 
     pub(crate) fn audition(&self) -> Option<BandAudition> {
@@ -394,14 +453,18 @@ impl Model {
         let Some(effects) = self.changed_effects(effect, |(_, _)| (value, true)) else {
             return;
         };
+        let edit = Edit::Dial(Dial::Effect(effect));
         if self.state().is_some_and(|s| !s.effects.get(effect).1) {
-            self.edit(Command::SetEffectEnabled {
-                effect,
-                enabled: true,
-            });
+            self.edit(
+                edit.clone(),
+                Command::SetEffectEnabled {
+                    effect,
+                    enabled: true,
+                },
+            );
         }
         let cmd = Command::SetEffectIntensity { effect, value };
-        self.edit_with(cmd, [Pending::Effects(effects)]);
+        self.edit_with(edit, cmd, [Pending::Effects(effects)]);
     }
 
     pub(crate) fn set_effect_enabled(&mut self, effect: FxEffectId, switch: Switch) {
@@ -410,7 +473,8 @@ impl Model {
             return;
         };
         let cmd = Command::SetEffectEnabled { effect, enabled };
-        self.edit_with(cmd, [Pending::Effects(effects)]);
+        let edit = Edit::Whole(format!("{} effect", effect.label()).into());
+        self.edit_with(edit, cmd, [Pending::Effects(effects)]);
     }
 
     fn changed_effects(
@@ -431,15 +495,22 @@ impl Model {
     /// Turn every effect off and to zero, as one undo step.
     pub(crate) fn reset_effects(&mut self) {
         if let Some(current) = self.chain_snapshot() {
-            self.restore(Snapshot {
-                effects: EffectsState::default(),
-                ..current
-            });
+            self.restore(
+                "effects reset".into(),
+                Snapshot {
+                    effects: EffectsState::default(),
+                    ..current
+                },
+            );
         }
     }
 
     pub(crate) fn clear_convolution(&mut self) {
-        self.edit_with(Command::ClearConvolutionIr, [Pending::Convolution(None)]);
+        self.edit_with(
+            IMPULSE_RESPONSE,
+            Command::ClearConvolutionIr,
+            [Pending::Convolution(None)],
+        );
     }
 
     pub(crate) fn set_convolution_enabled(&mut self, switch: Switch) {
@@ -450,6 +521,7 @@ impl Model {
             enabled,
         });
         self.edit_with(
+            IMPULSE_RESPONSE,
             Command::SetConvolutionEnabled { enabled },
             ir.map(|ir| Pending::Convolution(Some(ir))),
         );
@@ -464,6 +536,7 @@ impl Model {
                 enabled: true,
             };
             self.edit_with(
+                IMPULSE_RESPONSE,
                 Command::SetConvolutionIr { path },
                 [Pending::Convolution(Some(ir))],
             );
@@ -474,7 +547,11 @@ impl Model {
     pub(crate) fn set_phase(&mut self, phase: Phase) {
         let linear = phase == Phase::Linear;
         if self.state().is_none_or(|s| s.phase_mode_linear != linear) {
-            self.edit_with(Command::SetPhaseMode { linear }, [Pending::Phase(phase)]);
+            self.edit_with(
+                Edit::Whole("phase mode".into()),
+                Command::SetPhaseMode { linear },
+                [Pending::Phase(phase)],
+            );
         }
     }
 

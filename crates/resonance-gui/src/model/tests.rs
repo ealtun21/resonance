@@ -251,6 +251,23 @@ fn a_drag_cut_off_by_a_lost_connection_does_not_swallow_later_edits() {
 }
 
 #[test]
+fn the_undo_history_ends_with_the_daemon_but_outlives_a_stall() {
+    let mut rig = Rig::new();
+    rig.model.set_preamp(-1.0);
+    rig.wait(1000);
+    rig.model.set_preamp(-2.0);
+    rig.model.undo();
+    rig.serve();
+    rig.daemon(DaemonEvent::Reconnecting);
+    rig.poll();
+    assert!(rig.model.can_undo() && rig.model.can_redo());
+    rig.daemon(DaemonEvent::Reconnecting);
+    rig.daemon(DaemonEvent::Disconnected);
+    rig.poll();
+    assert!(!rig.model.can_undo() && !rig.model.can_redo());
+}
+
+#[test]
 fn every_action_is_refused_without_a_daemon() {
     let mut rig = Rig::offline();
     let m = &mut rig.model;
@@ -375,6 +392,167 @@ fn undo_and_redo_send_the_whole_chain_and_mark_it_unsaved() {
     rig.model.redo();
     assert_eq!(rig.model.state().unwrap().dither_bits, Some(16));
     assert!(!rig.model.can_redo());
+}
+
+#[test]
+fn a_gesture_that_ends_where_it_began_leaves_no_step() {
+    let mut rig = Rig::new();
+    let start = rig.preamp();
+    rig.model.set_dither(Some(16));
+    rig.wait(1000);
+    // A press on the track jumps, the second press of the double click resets.
+    for db in [start - 5.0, start] {
+        rig.model.begin_gesture();
+        rig.model.set_preamp(db);
+        rig.model.end_gesture();
+        rig.wait(100);
+    }
+    // The next notch is a step of its own, not part of the one that is gone.
+    rig.model.begin_gesture();
+    rig.model.set_preamp(start + 1.0);
+    rig.model.end_gesture();
+    rig.model.undo();
+    assert!(near(rig.preamp(), start));
+    assert_eq!(rig.model.state().unwrap().dither_bits, Some(16));
+
+    // Out and back in one drag.
+    rig.model.begin_gesture();
+    rig.model.set_preamp(start - 5.0);
+    rig.model.set_preamp(start);
+    rig.model.end_gesture();
+    rig.model.undo();
+    assert_eq!(rig.model.state().unwrap().dither_bits, None);
+    assert!(!rig.model.can_undo());
+}
+
+#[test]
+fn undo_and_redo_say_what_they_changed() {
+    type Act = fn(&mut Model);
+    let acts: [(Act, &str); 14] = [
+        (|m| m.set_preamp(-2.0), "preamp"),
+        (|m| m.set_power(Switch::Off), "power"),
+        (|m| m.set_dither(Some(16)), "dither"),
+        (|m| m.set_phase(Phase::Linear), "phase mode"),
+        (|m| m.set_band_gain(2, -7.0), "band 3"),
+        (|m| m.set_band_type(2, BandType::Notch), "band 3 type"),
+        (
+            |m| m.set_band_dynamics(1, Some(BandDynamics::DEFAULT)),
+            "band 2 dynamics",
+        ),
+        (|m| m.remove_band(0), "removed band 1"),
+        (
+            |m| m.set_effect_intensity(FxEffectId::Bass, -0.5),
+            "Bass effect",
+        ),
+        (|m| m.load_convolution("/x.wav".into()), "impulse response"),
+        (|m| m.apply_eq(-4.0, Vec::new()), "Auto-EQ"),
+        (Model::reset_effects, "effects reset"),
+        (
+            |m| assert_eq!(m.load_profile("Late Night"), Action::Started),
+            "loaded profile Late Night",
+        ),
+        (
+            |m| {
+                m.fake_slot(SlotContent::Stored);
+                assert_eq!(m.switch_slot(AbSlot::B), Action::Started);
+            },
+            "A/B switch",
+        ),
+    ];
+    for (act, label) in acts {
+        let mut rig = Rig::new();
+        rig.stored[1] = Some(DaemonState {
+            preamp_db: -11.0,
+            ..demo::state()
+        });
+        act(&mut rig.model);
+        let runs = rig.requests();
+        for request in runs {
+            if let Request::Run { op, revision } = request {
+                let result = rig.run(&op);
+                rig.daemon(DaemonEvent::OpDone {
+                    op,
+                    revision,
+                    result,
+                });
+            }
+        }
+        rig.model.undo();
+        assert_eq!(rig.text(), format!("Undone: {label}"));
+        rig.model.redo();
+        assert_eq!(rig.text(), format!("Redone: {label}"));
+    }
+
+    // Made by another client, and from a file.
+    let mut rig = Rig::new();
+    rig.daemon.current_preset = Some("/home/me/Pop.toml".into());
+    rig.poll();
+    rig.model.undo();
+    assert_eq!(rig.text(), "Undone: loaded profile Pop.toml");
+}
+
+#[test]
+fn only_quick_repeats_on_one_dial_are_one_step() {
+    let steps = |act: fn(&mut Model)| {
+        let mut rig = Rig::new();
+        let before = rig.model.shown();
+        act(&mut rig.model);
+        let mut steps = 0;
+        while rig.model.can_undo() {
+            rig.model.undo();
+            steps += 1;
+        }
+        assert_eq!(rig.model.shown(), before);
+        steps
+    };
+    assert_eq!(steps(|m| (0..30).for_each(|_| m.add_default_band())), 30);
+    assert_eq!(
+        steps(|m| (0..4).for_each(|_| m.toggle_band_channel(2, 0))),
+        4
+    );
+    assert_eq!(steps(|m| (0..3).for_each(|_| m.remove_band(0))), 3);
+    assert_eq!(
+        steps(|m| {
+            m.set_effect_enabled(FxEffectId::Bass, Switch::Off);
+            m.set_effect_enabled(FxEffectId::Bass, Switch::On);
+            m.set_phase(Phase::Linear);
+        }),
+        3
+    );
+    // Repeats of one value, by a button or by the wheel; another value or band is apart.
+    assert_eq!(
+        steps(|m| [1.0, 2.0, 3.0].into_iter().for_each(|db| m.set_preamp(db))),
+        1
+    );
+    assert_eq!(
+        steps(|m| {
+            m.set_band_gain(1, 5.0);
+            m.set_band_gain(1, 6.0);
+            m.set_band_q(1, 3.0);
+            m.set_band_q(2, 3.0);
+        }),
+        3
+    );
+    // Off to on and up by one move of its slider.
+    assert_eq!(
+        steps(|m| m.set_effect_intensity(FxEffectId::Surround, 0.77)),
+        1
+    );
+}
+
+#[test]
+fn wheel_notches_on_two_bands_are_two_steps() {
+    let mut rig = Rig::new();
+    for (index, gain) in [(1, 5.0), (1, 6.0), (2, 5.0), (2, 6.0)] {
+        rig.model.begin_gesture();
+        rig.model.set_band_gain(index, gain);
+        rig.model.end_gesture();
+    }
+    rig.model.undo();
+    assert!(near(rig.bands()[1].gain_db, 6.0));
+    rig.model.undo();
+    assert!(!rig.model.can_undo());
+    assert_eq!(rig.bands(), rig.daemon.bands);
 }
 
 #[test]

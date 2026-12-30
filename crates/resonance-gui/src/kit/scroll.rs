@@ -3,7 +3,7 @@
 use gpui::{
     AnyElement, App, Bounds, DispatchPhase, Div, ElementId, Entity, Global, Hitbox, HitboxBehavior,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, RenderOnce, ScrollEvent, ScrollHandle, SharedString,
+    ParentElement, Pixels, Point, RenderOnce, ScrollDelta, ScrollEvent, ScrollHandle, SharedString,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, canvas, div, point,
     prelude::FluentBuilder, px,
 };
@@ -46,9 +46,50 @@ struct PageWheel(Option<Instant>);
 
 impl Global for PageWheel {}
 
-/// Whether a control may take a wheel event for itself. Not while the wheel is scrolling
-/// the page: a slider that comes under the pointer then must not start to change.
-pub(super) fn wheel_is_free(cx: &App) -> bool {
+/// A scroll area, as the controls inside it see it.
+#[derive(Clone)]
+pub(super) struct Around {
+    handle: ScrollHandle,
+    axes: Axes,
+}
+
+impl Around {
+    /// Whether the content is too long for a turn of the wheel to leave it alone.
+    fn scrolls(&self, delta: ScrollDelta) -> bool {
+        // Less than a pixel is rounding, not something to scroll to.
+        let pixel = px(1.0);
+        let turn = delta.pixel_delta(pixel);
+        let most = self.handle.max_offset();
+        let (scroll_y, scroll_x) = self.axes.scrolling();
+        (scroll_y && turn.y != Pixels::ZERO && most.y >= pixel)
+            || (scroll_x && turn.x != Pixels::ZERO && most.x >= pixel)
+    }
+}
+
+/// The scroll areas around the element that is being laid out, outermost first.
+#[derive(Default)]
+struct Areas(Vec<Around>);
+
+impl Global for Areas {}
+
+/// The scroll areas around a control. Call it while the control prepaints.
+pub(super) fn areas_around(cx: &App) -> Vec<Around> {
+    cx.try_global::<Areas>()
+        .map_or_default(|areas| areas.0.clone())
+}
+
+/// Whether a control may take a wheel event for itself: it has the keyboard, or nothing
+/// around it scrolls that way. Never while the wheel is scrolling the page: a control that
+/// comes under the pointer then must not start to change.
+pub(super) fn wheel_is_free(
+    event: &ScrollEvent,
+    focused: bool,
+    around: &[Around],
+    cx: &App,
+) -> bool {
+    if !focused && around.iter().any(|area| area.scrolls(event.delta)) {
+        return false;
+    }
     let now = cx.background_executor().now();
     cx.try_global::<PageWheel>()
         .and_then(|wheel| wheel.0)
@@ -292,6 +333,17 @@ enum Axes {
     Both,
 }
 
+impl Axes {
+    /// Whether it scrolls up and down, and sideways.
+    const fn scrolling(self) -> (bool, bool) {
+        match self {
+            Self::Vertical => (true, false),
+            Self::Horizontal => (false, true),
+            Self::Both => (true, true),
+        }
+    }
+}
+
 /// A region that scrolls its children, with a thin scrollbar that shows on hover.
 ///
 /// Give it a size (or let a flex parent size it): children stack inside as in a `div`.
@@ -357,10 +409,10 @@ impl RenderOnce for ScrollArea {
         let (own, vertical, horizontal) = scroll_state(&self.id, window, cx);
         let handle = self.handle.unwrap_or(own);
         let group = SharedString::from(format!("scroll-{:?}", self.id));
-        let (scroll_y, scroll_x) = match self.axes {
-            Axes::Vertical => (true, false),
-            Axes::Horizontal => (false, true),
-            Axes::Both => (true, true),
+        let (scroll_y, scroll_x) = self.axes.scrolling();
+        let around = Around {
+            handle: handle.clone(),
+            axes: self.axes,
         };
         let margin = cx.theme().space.s8;
         let outer = Rc::new(Cell::new(None));
@@ -368,7 +420,10 @@ impl RenderOnce for ScrollArea {
         let take_outer = canvas(
             {
                 let outer = Rc::clone(&outer);
-                move |_, window, _| outer.set(window.take_autoscroll())
+                move |_, window, cx| {
+                    outer.set(window.take_autoscroll());
+                    cx.default_global::<Areas>().0.push(around);
+                }
             },
             |_, (), _, _| {},
         );
@@ -377,6 +432,7 @@ impl RenderOnce for ScrollArea {
             {
                 let handle = handle.clone();
                 move |_, window, cx| {
+                    cx.default_global::<Areas>().0.pop();
                     let Some(target) = window.take_autoscroll() else {
                         if let Some(outer) = outer.take() {
                             window.request_autoscroll(outer);

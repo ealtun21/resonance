@@ -28,6 +28,7 @@ use crate::model::actions::{Axis, GAIN_DB, Q};
 use crate::model::event::Changes;
 use crate::model::format;
 use crate::model::labels::{self, AdvancedFeature};
+use crate::model::prefs::{Page, UiMode};
 use crate::model::reference::{BoundsPoint, Channels, EqInput, Overlay, SeriesKey};
 use crate::model::session::Session;
 use crate::theme::{ActiveTheme, TextRole, TextSpec, TextStyleExt, Tint, Tokens, lerp_color};
@@ -821,6 +822,13 @@ impl Plot {
                 this.stale = true;
                 cx.notify();
             }
+            // The release of a drag is not heard while the graph is off the screen.
+            if changes.intersects(Changes::PREFS | Changes::CONNECTION)
+                && this.gesture != Gesture::Idle
+                && !this.is_on_screen(cx)
+            {
+                this.finish(cx);
+            }
         })
         .detach();
         // The pill that opens the tour is lit while it runs.
@@ -1132,6 +1140,13 @@ impl Plot {
         if ends {
             self.finish(cx);
         }
+    }
+
+    fn is_on_screen(&self, cx: &App) -> bool {
+        let session = self.app.read(cx);
+        session.page() == Page::Equalize
+            && session.mode() == UiMode::Advanced
+            && session.model.connection().is_connected()
     }
 
     fn finish(&mut self, cx: &mut Context<Self>) {
