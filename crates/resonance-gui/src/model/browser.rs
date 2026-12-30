@@ -686,7 +686,7 @@ fn preview_curve(bands: &[BandState]) -> Vec<CurvePoint> {
     if bands.is_empty() {
         return Vec::new();
     }
-    Response::of(bands, PREVIEW_RATE).sample(ViewRange::FULL, PREVIEW_CURVE_POINTS)
+    Response::of(bands, PREVIEW_RATE).trace(ViewRange::FULL, PREVIEW_CURVE_POINTS)
 }
 
 fn preset_bands(preset: &resonance_preset::model::Preset) -> Vec<BandState> {

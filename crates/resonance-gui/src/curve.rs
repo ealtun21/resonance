@@ -478,25 +478,8 @@ impl Response {
             .sum()
     }
 
-    /// `n` log-spaced points over `view`, clamped to ±[`MAX_DB`]. Each point keeps the largest
-    /// value found around it, so narrow peaks are not missed between points.
-    pub(crate) fn sample(&self, view: ViewRange, n: usize) -> Vec<CurvePoint> {
-        let step = view.span() / (n.max(2) - 1) as f64;
-        log_grid(view, n)
-            .map(|log_f| {
-                let db = [-0.5, -0.25, 0.0, 0.25, 0.5]
-                    .into_iter()
-                    .map(|s| self.db_at(10f64.powf(log_f + s * step)))
-                    .max_by(|a, b| a.abs().total_cmp(&b.abs()))
-                    .unwrap_or(0.0);
-                (log_f, db.clamp(-MAX_DB, MAX_DB))
-            })
-            .collect()
-    }
-
-    /// As [`Self::sample`], for a curve that is looked at closely: a slope is drawn where it
-    /// is, and only a peak or dip that falls between two points is moved onto them. `sample`
-    /// holds the far side of every slope, and so steps where a curve crosses 0 dB.
+    /// `n` log-spaced points over `view`, clamped to ±[`MAX_DB`]. A slope is drawn where it
+    /// is, and only a peak or dip that falls between two points is moved onto them.
     pub(crate) fn trace(&self, view: ViewRange, n: usize) -> Vec<CurvePoint> {
         let step = view.span() / (n.max(2) - 1) as f64;
         log_grid(view, n)
@@ -686,25 +669,25 @@ mod tests {
 
     #[test]
     fn sampling_covers_the_view_keeps_narrow_peaks_and_stays_finite() {
-        let narrow = Response::of(&[band(BandType::Peaking, 1000.0, 12.0, 8.0)], RATE);
-        let pts = narrow.sample(ViewRange::FULL, 400);
-        assert_eq!(pts.len(), 400);
+        let narrow = Response::of(&[band(BandType::Peaking, 1000.0, 12.0, 30.0)], RATE);
+        let pts = narrow.trace(ViewRange::FULL, 240);
+        assert_eq!(pts.len(), 240);
         near(pts[0].0, LOG_MIN, 1e-9);
-        near(pts[399].0, LOG_MAX, 1e-9);
+        near(pts[239].0, LOG_MAX, 1e-9);
         assert!(pts.iter().any(|&(_, db)| db > 11.0));
 
         let notch = Response::of(&[band(BandType::Notch, 1000.0, 0.0, 1.0)], RATE);
         assert!(notch.db_at(1000.0).is_finite());
         assert!(
             notch
-                .sample(ViewRange::FULL, 0)
+                .trace(ViewRange::FULL, 0)
                 .iter()
                 .all(|p| p.1.abs() <= MAX_DB)
         );
     }
 
     #[test]
-    fn a_trace_is_the_response_on_slopes_and_keeps_narrow_peaks() {
+    fn a_trace_is_the_response_on_slopes() {
         let bands = [
             band(BandType::LowShelf, 105.0, 6.0, 0.7),
             band(BandType::Peaking, 180.0, -3.0, 0.6),
@@ -717,20 +700,8 @@ mod tests {
                 .map(|&(log_f, db)| (db - broad.db_at(10f64.powf(log_f))).abs())
                 .fold(0.0, f64::max)
         };
-        // Where the curves cross 0 dB the peak-holding sampler is half a point off.
+        // No step where the curves cross 0 dB.
         assert!(worst(broad.trace(ViewRange::FULL, 240)) < 0.02);
-        assert!(worst(broad.sample(ViewRange::FULL, 240)) > 0.1);
-
-        let narrow = Response::of(&[band(BandType::Peaking, 1000.0, 12.0, 30.0)], RATE);
-        let points = narrow.trace(ViewRange::FULL, 240);
-        assert_eq!(points.len(), 240);
-        assert!(points.iter().any(|&(_, db)| db > 11.0));
-        assert!(
-            narrow
-                .trace(ViewRange::FULL, 0)
-                .iter()
-                .all(|p| p.1.is_finite())
-        );
     }
 
     fn axes() -> PlotAxes {

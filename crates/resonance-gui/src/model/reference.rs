@@ -880,7 +880,7 @@ impl ReferenceModel {
             let mean = response.mean_db();
             measured
                 .iter()
-                .zip(response.sample(view, n))
+                .zip(response.trace(view, n))
                 .map(|(&(log_f, db), (_, eq_db))| (log_f, db + eq_db - mean))
                 .collect()
         };
