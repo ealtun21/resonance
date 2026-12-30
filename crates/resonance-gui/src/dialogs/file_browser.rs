@@ -172,9 +172,14 @@ impl FileBrowser {
         let cwd = dialog.browser.cwd().to_owned();
         let search = SharedString::from(dialog.browser.search().to_owned());
         let filename = SharedString::from(dialog.filename.clone());
-        if self.cwd != cwd {
-            let shown = shown_path(&cwd);
-            self.path.update(cx, |path, cx| path.set_text(shown, cx));
+        let moved = self.cwd != cwd;
+        // A typed path that led nowhere gives way to the folder on screen.
+        let rejected = dialog.browser.error().is_some()
+            && !self.path.read(cx).focus_handle().is_focused(window);
+        if moved || rejected {
+            refill(&self.path, &shown_path(&cwd).into(), cx);
+        }
+        if moved {
             self.cwd = cwd;
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
@@ -341,7 +346,63 @@ impl FileBrowser {
 
     // ── Rendering ────────────────────────────────────────────────────────────
 
-    fn render_places(&self, browser: &Browser, cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// The path field. At rest a long folder shows its end, which the field cannot do.
+    fn render_path(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let t = cx.theme();
+        let field = TextInput::new(&self.path)
+            .w_full()
+            .size(ControlSize::H28)
+            .label("Folder path")
+            .placeholder("type a path and press Enter")
+            .select_on_focus()
+            .on_submit(cx.listener(|this, text: &SharedString, window, cx| {
+                window.focus(&this.list_focus, cx);
+                this.change(cx, |dialog| dialog.browser.go_to_typed(text));
+            }))
+            .on_cancel({
+                let this = cx.weak_entity();
+                move |window, cx| {
+                    // Gone means the dialog closed in between.
+                    let _gone = this.update(cx, |this, cx| this.reset_path(window, cx));
+                }
+            });
+        let path = self.path.read(cx);
+        let resting = (!path.focus_handle().is_focused(window)).then(|| {
+            // Over the field's own text; it takes no clicks, so they reach the field.
+            div()
+                .absolute()
+                .top(t.size.border)
+                .bottom(t.size.border)
+                .left(t.space.s10 + t.size.border)
+                .right(t.space.s10 + t.size.border)
+                .flex()
+                .items_center()
+                .bg(t.well)
+                .child(
+                    div()
+                        .w_full()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis_start()
+                        .text_spec(t.role(TextRole::ControlLarge))
+                        .text_color(t.text)
+                        .child(path.text()),
+                )
+        });
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .child(field)
+            .children(resting)
+    }
+
+    fn render_places(
+        &self,
+        browser: &Browser,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let t = cx.theme();
         let library = Library::of(&self.purpose);
         let at_root = browser.cwd().parent().is_none();
@@ -376,25 +437,7 @@ impl FileBrowser {
                         });
                     })),
             )
-            .child(
-                TextInput::new(&self.path)
-                    .flex_1()
-                    .min_w_0()
-                    .size(ControlSize::H28)
-                    .label("Folder path")
-                    .placeholder("type a path and press Enter")
-                    .on_submit(cx.listener(|this, text: &SharedString, window, cx| {
-                        window.focus(&this.list_focus, cx);
-                        this.change(cx, |dialog| dialog.browser.go_to_typed(text));
-                    }))
-                    .on_cancel({
-                        let this = cx.weak_entity();
-                        move |window, cx| {
-                            // Gone means the dialog closed in between.
-                            let _gone = this.update(cx, |this, cx| this.reset_path(window, cx));
-                        }
-                    }),
-            )
+            .child(self.render_path(window, cx))
     }
 
     fn reset_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -591,10 +634,20 @@ impl FileBrowser {
             .border(t.size.border)
             .border_color(t.border)
             .rounded(t.radius.control);
-        let Some(file) = browser
+        let file = browser
             .selected()
-            .filter(|item| item.kind == ItemKind::File)
-        else {
+            .filter(|item| item.kind == ItemKind::File);
+        let lines = browser.preview().iter().map(|line| {
+            div()
+                .min_h(t.space.s8)
+                .text_spec(t.role(TextRole::MonoSmall))
+                .child(line.clone())
+        });
+        // A folder, the way up and an empty list have their own line.
+        if file.is_none() && !browser.preview().is_empty() {
+            return pane.p(t.space.s12).children(lines);
+        }
+        let Some(file) = file else {
             let hint = match self.purpose {
                 Purpose::LoadIr => "select a .wav to preview",
                 _ => "select a file to preview",
@@ -605,12 +658,6 @@ impl FileBrowser {
                 .child(EmptyState::new(Icon::File, "Preview").hint(hint));
         };
         let curve = browser.preview_curve();
-        let lines = browser.preview().iter().map(|line| {
-            div()
-                .min_h(t.space.s8)
-                .text_spec(t.role(TextRole::MonoSmall))
-                .child(line.clone())
-        });
         pane.child(
             div()
                 .flex()
@@ -789,7 +836,7 @@ impl Render for FileBrowser {
             return root;
         };
         let (browser, choice) = (&dialog.browser, dialog.choice());
-        root.child(self.render_places(browser, cx))
+        root.child(self.render_places(browser, window, cx))
             .child(self.render_filter(browser, cx))
             .child(
                 div()
@@ -896,6 +943,30 @@ mod tests {
         cx.run_until_parked();
         assert!(!testing::shown(cx, "dialog-file-browser"));
         assert!(cx.read(|cx| app.model(cx).dialog().is_none()));
+    }
+
+    #[gpui::test]
+    fn a_bad_typed_path_gives_way_to_the_folder(cx: &mut TestAppContext) {
+        let dir = folder();
+        let (app, _page, cx) = testing::open(cx, Session::sample(), Setup::new);
+        let browser = cx.update(|window, cx| {
+            app.update(cx, |session| {
+                session.open_files_at(Purpose::LoadPreset, dir.path());
+            });
+            cx.new(|cx| FileBrowser::new(app.clone(), Purpose::LoadPreset, window, cx))
+        });
+        work(&app, cx);
+        cx.update(|_, cx| {
+            browser.update(cx, |browser, cx| {
+                browser
+                    .path
+                    .update(cx, |path, cx| path.set_text("/no/such/folder", cx));
+                browser.change(cx, |dialog| dialog.browser.go_to_typed("/no/such/folder"));
+            });
+        });
+        work(&app, cx);
+        let text = cx.read(|cx| browser.read(cx).path.read(cx).text());
+        assert_eq!(text, shown_path(dir.path()));
     }
 
     #[gpui::test]

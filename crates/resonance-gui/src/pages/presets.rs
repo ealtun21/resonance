@@ -479,7 +479,7 @@ impl Presets {
                 let name = owned.clone();
                 move |this, event, window, cx| this.profile_clicked(&name, event, window, cx)
             }));
-        div()
+        let wrapper = div()
             .id(ElementId::Name(format!("hover-{name}").into()))
             .debug_selector(|| format!("profile-{name}"))
             .flex_none()
@@ -492,8 +492,9 @@ impl Presets {
                 }
                 cx.notify();
             }))
-            .child(row)
-            .into_any_element()
+            .child(row);
+        let hint = "click = load · double-click = rename";
+        kit::with_tooltip(wrapper, Some(hint.into()), cx).into_any_element()
     }
 
     /// A click loads, a double click renames.
@@ -995,10 +996,13 @@ impl Presets {
             )
             .child(
                 div()
+                    .id("name")
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_w_0()
+                    // The name is cut off in a narrow row.
+                    .map(|name| kit::with_tooltip(name, Some(label.clone().into()), cx))
                     .child(
                         div()
                             .flex()
@@ -1009,6 +1013,9 @@ impl Presets {
                                     .min_w_0()
                                     .truncate()
                                     .text_spec(t.role(TextRole::RowTitle))
+                                    .when(presence == DevicePresence::Absent, |name| {
+                                        name.text_color(t.text_muted)
+                                    })
                                     .child(label.clone()),
                             )
                             .children(live.then(|| Tag::new("LIVE").tone(TagTone::Boost))),
