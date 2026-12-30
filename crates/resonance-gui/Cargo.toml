@@ -24,6 +24,7 @@ resonance-autoeq = { path = "../resonance-autoeq" }
 # Linux needs only the two display-server features (text is cosmic-text, drawing is wgpu).
 gpui = { version = "=0.3.0", default-features = false, features = ["wayland", "x11"] }
 gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
+thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 postcard = { workspace = true }
