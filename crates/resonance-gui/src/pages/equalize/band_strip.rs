@@ -6,10 +6,9 @@ use gpui::{
 };
 use resonance_ipc::BandState;
 
-use super::band_editor::{edit_frequency, uses_gain};
+use super::band_editor::{audition_icon, edit_frequency, uses_gain};
 use super::graph::in_gesture;
 use crate::app::AppHandle;
-use crate::icons::Icon;
 use crate::kit::{Chip, ScrollArea};
 use crate::model::Model;
 use crate::model::event::Changes;
@@ -18,7 +17,14 @@ use crate::theme::ActiveTheme;
 
 actions!(
     band_strip,
-    [SelectPrevious, SelectNext, RemoveSelected, EditFrequency]
+    [
+        SelectPrevious,
+        SelectNext,
+        SelectFirst,
+        SelectLast,
+        RemoveSelected,
+        EditFrequency
+    ]
 );
 
 const CONTEXT: &str = "BandStrip";
@@ -50,6 +56,8 @@ impl BandStrip {
             KeyBinding::new("up", SelectPrevious, context),
             KeyBinding::new("right", SelectNext, context),
             KeyBinding::new("down", SelectNext, context),
+            KeyBinding::new("home", SelectFirst, context),
+            KeyBinding::new("end", SelectLast, context),
             KeyBinding::new("delete", RemoveSelected, context),
             KeyBinding::new("enter", EditFrequency, context),
             KeyBinding::new("f2", EditFrequency, context),
@@ -98,7 +106,7 @@ impl BandStrip {
         let selected = model
             .selected_band()
             .is_some_and(|(selected, _)| selected == index);
-        let audition = model.audition().is_some_and(|heard| heard.band == index);
+        let audition = model.audition().filter(|heard| heard.band == index);
         let app = self.app.clone();
         Chip::new(("band", index), chip_label(band))
             .index(index + 1)
@@ -108,7 +116,7 @@ impl BandStrip {
                     cx.theme().sign_color(band.gain_db),
                 )
             })
-            .when(audition, |chip| chip.icon(Icon::Ear))
+            .when_some(audition, |chip, heard| chip.icon(audition_icon(heard.mode)))
             .when(selected, Chip::selected)
             .when_some(self.chips.get(index), Chip::focus)
             .on_click(move |_, _, cx| app.update(cx, |session| session.model.select_band(index)))
@@ -170,6 +178,19 @@ impl Render for BandStrip {
             }))
             .on_action(cx.listener(|this, _: &SelectNext, window, cx| {
                 this.act(|model, index| model.select_band(index + 1), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectFirst, window, cx| {
+                this.act(|model, _| model.select_band(0), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectLast, window, cx| {
+                this.act(
+                    |model, _| {
+                        let count = model.state().map_or(0, |state| state.bands.len());
+                        model.select_band(count.saturating_sub(1));
+                    },
+                    window,
+                    cx,
+                );
             }))
             .on_action(cx.listener(|this, _: &RemoveSelected, window, cx| {
                 if !in_gesture(cx) {
@@ -235,7 +256,15 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(selected(&app, cx), Some(2));
 
-        for (key, now) in [("right", 3), ("left", 2), ("up", 1), ("down", 2)] {
+        for (key, now) in [
+            ("right", 3),
+            ("left", 2),
+            ("up", 1),
+            ("end", bands - 1),
+            ("home", 0),
+            ("down", 1),
+            ("right", 2),
+        ] {
             press(cx, key);
             cx.run_until_parked();
             assert_eq!(selected(&app, cx), Some(now), "{key}");

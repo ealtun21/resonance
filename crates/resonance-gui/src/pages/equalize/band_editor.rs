@@ -79,6 +79,13 @@ pub(super) const fn uses_gain(band_type: BandType) -> bool {
     }
 }
 
+pub(super) const fn audition_icon(mode: AuditionMode) -> Icon {
+    match mode {
+        AuditionMode::Solo => Icon::Ear,
+        AuditionMode::Listen => Icon::Headphones,
+    }
+}
+
 const fn stepped(range: &RangeInclusive<f64>, step: f64, fine: f64) -> ValueRange {
     ValueRange::new(*range.start(), *range.end(), step).fine_step(fine)
 }
@@ -568,17 +575,16 @@ impl BandEditor {
 
     fn audition_button(&self, index: usize, mode: AuditionMode, cx: &App) -> IconButton {
         let on = self.app.model(cx).audition() == Some(BandAudition { band: index, mode });
-        let (id, icon, tooltip) = match (mode, on) {
-            (AuditionMode::Solo, false) => ("band-solo", Icon::Ear, "Solo: hear only this band"),
-            (AuditionMode::Solo, true) => ("band-solo", Icon::Ear, "Stop the solo"),
+        let (id, tooltip) = match (mode, on) {
+            (AuditionMode::Solo, false) => ("band-solo", "Solo: hear only this band"),
+            (AuditionMode::Solo, true) => ("band-solo", "Stop the solo"),
             (AuditionMode::Listen, false) => (
                 "band-listen",
-                Icon::Headphones,
                 "Listen: hear only the frequencies this band works on",
             ),
-            (AuditionMode::Listen, true) => ("band-listen", Icon::Headphones, "Stop listening"),
+            (AuditionMode::Listen, true) => ("band-listen", "Stop listening"),
         };
-        IconButton::new(id, icon, tooltip)
+        IconButton::new(id, audition_icon(mode), tooltip)
             .bordered()
             .when(on, IconButton::selected)
             .on_click(self.on(move |model, _| model.toggle_audition(index, mode)))
@@ -840,5 +846,13 @@ mod tests {
         });
         let hint = cx.read(|cx| app.model(cx).band_hint(0));
         assert_eq!(hint.as_deref(), Some("adv: scope"));
+    }
+
+    #[test]
+    fn solo_and_listen_have_their_own_icons() {
+        assert_ne!(
+            audition_icon(AuditionMode::Solo),
+            audition_icon(AuditionMode::Listen)
+        );
     }
 }
