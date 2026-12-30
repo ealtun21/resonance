@@ -9,10 +9,12 @@ use gpui::{
     StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
 };
 
-use super::popover::{Popover, PopoverState, dismiss};
-use super::{Handler, TextInput, TextInputState, focus_handle, focus_ring, with_tooltip};
+use super::popover::{Popover, PopoverState};
+use super::{
+    Handler, ScrollArea, TextInput, TextInputState, focus_handle, focus_ring, with_tooltip,
+};
 use crate::icons::{Icon, icon};
-use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint};
+use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint, Tokens};
 
 /// Keyboard position in an open list, kept while the list's owner is on screen.
 pub(super) struct ListNav {
@@ -150,8 +152,10 @@ pub(super) fn list_row(
     cx: &App,
 ) -> Stateful<Div> {
     let t = cx.theme();
+    let id = id.into();
     div()
-        .id(id)
+        .id(id.clone())
+        .debug_selector(move || id.to_string())
         .flex()
         .flex_none()
         .items_center()
@@ -161,6 +165,19 @@ pub(super) fn list_row(
         .rounded(t.radius.readout)
         .cursor_pointer()
         .when(highlighted, |row| row.bg(tint))
+}
+
+/// How high a list may be: `most`, or less so that it ends with a whole row while it is
+/// scrolled to its top.
+pub(super) fn whole_rows(rows: impl IntoIterator<Item = Pixels>, most: Pixels) -> Pixels {
+    let mut end = Pixels::ZERO;
+    for row in rows {
+        if end + row > most {
+            return end;
+        }
+        end += row;
+    }
+    most
 }
 
 /// One choice of a [`Select`].
@@ -205,6 +222,23 @@ impl SelectItem {
 enum Entry {
     Header(SharedString),
     Item(usize, SelectItem),
+}
+
+impl Entry {
+    fn height(&self, t: &Tokens) -> Pixels {
+        let line = |role| {
+            let text = t.role(role);
+            text.size * text.line_height
+        };
+        match self {
+            Self::Header(_) => t.space.s8 + t.space.s4 + line(TextRole::Caption),
+            Self::Item(_, item) if item.meta.is_some() => {
+                let lines = line(TextRole::Control) + line(TextRole::RowMeta);
+                t.height.menu_row.max(lines + t.space.s5 * 2.0)
+            }
+            Self::Item(..) => t.height.menu_row,
+        }
+    }
 }
 
 /// What the closed select looks like.
@@ -528,9 +562,9 @@ impl RenderOnce for Select {
             .filter(|index| rows.iter().any(|(row, ..)| row == index))
             .or(first_match);
         let choose = {
-            let handler = self.on_change;
+            let (handler, popover) = (self.on_change, popover.clone());
             move |index: usize, window: &mut Window, cx: &mut App| {
-                dismiss(window, cx);
+                popover.update(cx, |popover, cx| popover.close(window, cx));
                 if let Some(handler) = &handler
                     && Some(index) != selected
                 {
@@ -594,6 +628,10 @@ impl RenderOnce for Select {
                 let t = cx.theme();
                 let tint = t.accent_tint(Tint::Active);
                 let none_match = rows.is_empty();
+                let height = whole_rows(
+                    entries.iter().map(|entry| entry.height(t)),
+                    t.height.menu_max - t.space.s4 * 2.0,
+                );
                 let list = entries
                     .into_iter()
                     .map(|entry| match entry {
@@ -682,16 +720,20 @@ impl RenderOnce for Select {
                             .id("list")
                             .flex()
                             .flex_col()
-                            .max_h(t.height.menu_max)
-                            .p(t.space.s4)
-                            .overflow_y_scroll()
-                            .track_scroll(&scroll)
+                            .py(t.space.s4)
                             .role(Role::ListBox)
-                            .children(list)
+                            .child(
+                                ScrollArea::new("rows")
+                                    .track(&scroll)
+                                    .bar_stays()
+                                    .max_h(height)
+                                    .px(t.space.s4)
+                                    .children(list),
+                            )
                             .when(none_match, |list| {
                                 list.child(
                                     div()
-                                        .px(t.space.s8)
+                                        .px(t.space.s12)
                                         .py(t.space.s6)
                                         .text_color(t.text_muted)
                                         .child("Nothing matches"),

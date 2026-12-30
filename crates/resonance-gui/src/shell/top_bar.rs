@@ -553,8 +553,7 @@ impl Shell {
         });
         let menu = profiles
             .fold(Menu::new("profile-menu", trigger), Menu::item)
-            .when(!model.profiles().is_empty(), Menu::separator)
-            .item(
+            .footer(
                 needs_daemon(MenuItem::new("Save current…"), model.connection())
                     .icon(Icon::FloppyDisk)
                     .on_click({

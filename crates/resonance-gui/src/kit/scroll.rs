@@ -157,12 +157,13 @@ const fn along(bar: Bar, position: Point<Pixels>) -> Pixels {
 }
 
 /// The scrollbar of `handle`, to add as a child of the `relative()` element named
-/// `group` that wraps the scrolling one. It shows while that element is hovered.
+/// `group` that wraps the scrolling one. It shows while that element is hovered, or always
+/// without a `group`.
 pub(super) fn scrollbar(
     bar: Bar,
     handle: &ScrollHandle,
     state: &Entity<ScrollbarState>,
-    group: SharedString,
+    group: Option<SharedString>,
     cx: &App,
 ) -> Option<Div> {
     let t = cx.theme();
@@ -283,9 +284,12 @@ pub(super) fn scrollbar(
     } else {
         t.neutral.s700
     });
-    let rail = div().absolute().when(!dragging, |rail| {
-        rail.opacity(0.0).group_hover(group, |s| s.opacity(1.0))
-    });
+    let rail = div()
+        .absolute()
+        .debug_selector(|| "scrollbar".into())
+        .when_some(group.filter(|_| !dragging), |rail, group| {
+            rail.opacity(0.0).group_hover(group, |s| s.opacity(1.0))
+        });
     Some(
         match bar {
             Bar::Vertical => rail
@@ -354,6 +358,7 @@ pub(crate) struct ScrollArea {
     id: ElementId,
     axes: Axes,
     handle: Option<ScrollHandle>,
+    bar_stays: bool,
     children: Vec<AnyElement>,
 }
 
@@ -365,6 +370,7 @@ impl ScrollArea {
             id: id.into(),
             axes: Axes::default(),
             handle: None,
+            bar_stays: false,
             children: Vec::new(),
         }
     }
@@ -388,6 +394,13 @@ impl ScrollArea {
     #[must_use]
     pub(crate) fn track(mut self, handle: &ScrollHandle) -> Self {
         self.handle = Some(handle.clone());
+        self
+    }
+
+    /// Shows the scrollbar without a hover: for a list that opens away from the pointer.
+    #[must_use]
+    pub(super) const fn bar_stays(mut self) -> Self {
+        self.bar_stays = true;
         self
     }
 }
@@ -415,6 +428,10 @@ impl RenderOnce for ScrollArea {
             axes: self.axes,
         };
         let margin = cx.theme().space.s8;
+        let bar_stays = self.bar_stays;
+        let bar_group = (!bar_stays).then(|| group.clone());
+        // What the scrollbar is drawn from: the frame before.
+        let drawn = (handle.bounds().size, handle.max_offset());
         let outer = Rc::new(Cell::new(None));
         // Taken before the children draw: a request from before this area is for one around it.
         let take_outer = canvas(
@@ -433,6 +450,9 @@ impl RenderOnce for ScrollArea {
                 let handle = handle.clone();
                 move |_, window, cx| {
                     cx.default_global::<Areas>().0.pop();
+                    if bar_stays && drawn != (handle.bounds().size, handle.max_offset()) {
+                        window.defer(cx, |window, _| window.refresh());
+                    }
                     let Some(target) = window.take_autoscroll() else {
                         if let Some(outer) = outer.take() {
                             window.request_autoscroll(outer);
@@ -500,7 +520,7 @@ impl RenderOnce for ScrollArea {
             });
         self.base
             .id(self.id)
-            .group(group.clone())
+            .group(group)
             .relative()
             .flex()
             .map(|area| match self.axes {
@@ -513,12 +533,12 @@ impl RenderOnce for ScrollArea {
             .child(reveal)
             .children(
                 scroll_y
-                    .then(|| scrollbar(Bar::Vertical, &handle, &vertical, group.clone(), cx))
+                    .then(|| scrollbar(Bar::Vertical, &handle, &vertical, bar_group.clone(), cx))
                     .flatten(),
             )
             .children(
                 scroll_x
-                    .then(|| scrollbar(Bar::Horizontal, &handle, &horizontal, group, cx))
+                    .then(|| scrollbar(Bar::Horizontal, &handle, &horizontal, bar_group, cx))
                     .flatten(),
             )
     }

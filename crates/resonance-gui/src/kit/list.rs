@@ -396,6 +396,12 @@ impl RenderOnce for VirtualList {
                     .min_h_0()
                     .track_scroll(&handle),
             )
-            .children(scrollbar(Bar::Vertical, &base_handle, &bar, group, cx))
+            .children(scrollbar(
+                Bar::Vertical,
+                &base_handle,
+                &bar,
+                Some(group),
+                cx,
+            ))
     }
 }

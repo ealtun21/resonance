@@ -15,8 +15,8 @@ use gpui::{
 use super::{
     Accordion, Button, Checkbox, Dialog, DialogAction, DialogLayer, Fill, IconButton, ListRow,
     Menu, MenuItem, MiniPlot, NumberField, Pill, PlotFill, Popover, ScrollArea, Segmented, Select,
-    Series, Slider, TextInput, TextInputState, ToastTone, Toggle, VSlider, ValueRange, VirtualList,
-    dialog,
+    SelectItem, Series, Slider, TextInput, TextInputState, ToastTone, Toggle, VSlider, ValueRange,
+    VirtualList, dialog,
 };
 use crate::icons::Icon;
 use crate::theme::{self, ActiveTheme, Theme};
@@ -2709,4 +2709,109 @@ fn an_icon_only_select_keeps_its_text_in_a_tooltip(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(point(px(500.0), px(400.0)), None, Modifiers::none());
     let at = center(cx, "select");
     assert!(tooltip_at(cx, at));
+}
+
+/// A menu of `count` profiles with "Save current…" pinned under them, that notes what ran.
+fn profiles_menu(count: usize, ran: &Rc<RefCell<Vec<usize>>>) -> Menu {
+    let run = |index: usize| {
+        let ran = Rc::clone(ran);
+        move |_: &mut Window, _: &mut gpui::App| ran.borrow_mut().push(index)
+    };
+    (0..count)
+        .fold(
+            Menu::new("menu", Button::new("open", "Profiles")),
+            |menu, index| menu.item(MenuItem::new(format!("Profile {index}")).on_click(run(index))),
+        )
+        .footer(MenuItem::new("Save current…").on_click(run(count)))
+}
+
+#[gpui::test]
+fn a_long_menu_shows_a_scrollbar_whole_rows_and_its_footer(cx: &mut TestAppContext) {
+    let ran = Rc::new(RefCell::new(Vec::new()));
+    let (host, cx) = host(cx, |_, _| 10_usize, {
+        let ran = Rc::clone(&ran);
+        move |count, _, _| {
+            div()
+                .flex()
+                .child(marked("menu", profiles_menu(*count, &ran)))
+                .into_any_element()
+        }
+    });
+    click(cx, "menu");
+    cx.run_until_parked();
+    // The bar is inset by 2 px from the part that scrolls.
+    let view = bounds(cx, "scrollbar").bottom() + px(2.0);
+    assert_eq!(bounds(cx, "item-8").bottom(), view);
+    assert_eq!(bounds(cx, "item-9").top(), view);
+    let footer = bounds(cx, "item-10");
+    assert_eq!(footer.top(), view + px(4.0 + 1.0 + 4.0));
+
+    // Down from the last row, End and typing reach the footer, and it does not move.
+    cx.simulate_keystrokes("end up");
+    assert_eq!(bounds(cx, "item-9").bottom(), view);
+    cx.simulate_keystrokes("down");
+    assert_eq!(bounds(cx, "item-10"), footer);
+    cx.simulate_keystrokes("enter enter end enter enter");
+    cx.simulate_input("s");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(*ran.borrow(), vec![10, 10, 10]);
+    click(cx, "menu");
+    cx.simulate_click(footer.center(), Modifiers::none());
+    assert_eq!(ran.borrow().len(), 4);
+
+    // One that fits has no bar, and an empty one is the footer alone.
+    host.update(cx, |host, cx| {
+        host.state = 9;
+        cx.notify();
+    });
+    click(cx, "menu");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("scrollbar").is_none());
+    assert_eq!(
+        bounds(cx, "item-9").top() - bounds(cx, "item-8").bottom(),
+        px(4.0 + 1.0 + 4.0)
+    );
+    cx.simulate_keystrokes("escape");
+    host.update(cx, |host, cx| {
+        host.state = 0;
+        cx.notify();
+    });
+    click(cx, "menu");
+    let trigger = bounds(cx, "menu").bottom();
+    assert_eq!(bounds(cx, "item-0").top(), trigger + px(4.0 + 1.0 + 4.0));
+}
+
+#[gpui::test]
+fn a_long_select_ends_with_a_whole_row_whatever_its_rows_are(cx: &mut TestAppContext) {
+    let (_host, cx) = host(
+        cx,
+        |_, _| (),
+        |(), _, _| {
+            let select = (0..20_usize).fold(Select::new("select", None), |select, index| {
+                let select = if index % 4 == 0 {
+                    select.section(format!("Section {index}"))
+                } else {
+                    select
+                };
+                let item = SelectItem::new(format!("Target {index}"));
+                select.item(if index % 2 == 0 {
+                    item.meta("A second line")
+                } else {
+                    item
+                })
+            });
+            marked("select", select).into_any_element()
+        },
+    );
+    click(cx, "select");
+    cx.run_until_parked();
+    let view = bounds(cx, "scrollbar").bottom() + px(2.0);
+    let nearest = (0..20_usize)
+        .map(|index| {
+            let selector: &'static str = format!("item-{index}").leak();
+            (bounds(cx, selector).bottom() - view).abs()
+        })
+        .fold(px(1000.0), Pixels::min);
+    // Text lines are not whole pixels high.
+    assert!(nearest < px(1.0), "the last row is cut by {nearest}");
 }
