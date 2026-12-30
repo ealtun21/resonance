@@ -58,8 +58,12 @@ mod tests {
         cx.simulate_keystrokes("escape");
         assert_eq!(said(cx), None);
 
+        // Enter alone is no yes.
         ask(cx);
-        cx.simulate_keystrokes("enter");
+        testing::press(cx, "enter");
+        assert_eq!(said(cx), None);
+        cx.simulate_keystrokes("tab tab");
+        testing::press(cx, "enter");
         cx.run_until_parked();
         // The sample session refuses, which shows that the model was asked.
         assert_eq!(

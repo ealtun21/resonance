@@ -257,8 +257,15 @@ impl Shell {
         }
     }
 
-    /// Give the keyboard to the page on screen, so that its shortcuts work.
+    /// Give the keyboard to the page on screen, so that its shortcuts work. A dialog in
+    /// front of it keeps the keyboard.
     fn focus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let in_dialog = self
+            .dialogs
+            .update(cx, |dialogs, cx| dialogs.focus_top(window, cx));
+        if in_dialog {
+            return;
+        }
         let focus = match self.body(cx) {
             Body::Page(Page::Equalize) => self.equalize.focus_handle(cx),
             Body::Page(Page::Effects) => self.effects.focus_handle(cx),
@@ -543,6 +550,8 @@ impl Render for Shell {
         div()
             // A shortcut needs a context to be found in, also from inside a dialog.
             .key_context("Window")
+            .capture_key_down(dialog::key_pressed)
+            .capture_key_up(dialog::key_released)
             .relative()
             .size_full()
             .bg(bg)

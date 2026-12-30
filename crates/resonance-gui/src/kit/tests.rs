@@ -6,9 +6,10 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, AppContext, Bounds, Context, Entity, InputEvent, InteractiveElement, IntoElement,
-    KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
-    Render, ScrollDelta, ScrollEvent, ScrollHandle, ScrollStrategy, Styled, TestAppContext,
-    UniformListScrollHandle, VisualTestContext, Window, div, point, prelude::FluentBuilder, px,
+    KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement,
+    Pixels, Point, Render, ScrollDelta, ScrollEvent, ScrollHandle, ScrollStrategy, Styled,
+    TestAppContext, UniformListScrollHandle, VisualTestContext, Window, div, point,
+    prelude::FluentBuilder, px,
 };
 
 use super::{
@@ -904,10 +905,12 @@ fn dialog_traps_focus_and_answers_enter_and_escape(cx: &mut TestAppContext) {
     // The window behind the scrim is out of reach.
     click(cx, "behind");
     assert_eq!(counts(cx), (0, 0, 0));
-    // Enter is the default action.
-    cx.simulate_keystrokes("enter");
-    assert_eq!(counts(cx), (1, 0, 0));
-    assert_eq!(open(cx), 0);
+    // Enter deletes nothing until Tab has moved to the button.
+    press(cx, "enter");
+    assert_eq!((open(cx), counts(cx)), (1, (0, 0, 0)));
+    cx.simulate_keystrokes("tab tab");
+    press(cx, "enter");
+    assert_eq!((open(cx), counts(cx)), (0, (1, 0, 0)));
 
     // Focus went back to the button that opened it.
     press(cx, "enter");
@@ -1003,6 +1006,26 @@ fn scroll_area_follows_the_wheel_and_the_thumb(cx: &mut TestAppContext) {
     drag_to(cx, bar + point(px(0.0), px(36.0)));
     cx.simulate_mouse_up(bar, MouseButton::Left, Modifiers::none());
     assert_eq!(offset(cx), px(-450.0));
+
+    // The right button does not end the drag. Wayland reports the last button only, and
+    // none once that one is up.
+    let down = |y: f32| bar + point(px(0.0), px(y));
+    cx.simulate_mouse_down(down(36.0), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_down(down(36.0), MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_move(down(27.0), MouseButton::Right, Modifiers::none());
+    assert_eq!(offset(cx), px(-337.5));
+    cx.simulate_mouse_up(down(27.0), MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_move(down(18.0), None, Modifiers::none());
+    assert_eq!(offset(cx), px(-225.0));
+    cx.simulate_mouse_up(down(18.0), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(down(0.0), None, Modifiers::none());
+    assert_eq!(offset(cx), px(-225.0));
+
+    // A release that never arrived is still noticed.
+    cx.simulate_mouse_down(down(18.0), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(down(0.0), None, Modifiers::none());
+    cx.simulate_mouse_move(down(0.0), MouseButton::Left, Modifiers::none());
+    assert_eq!(offset(cx), px(-225.0));
 }
 
 #[gpui::test]
@@ -2179,4 +2202,98 @@ fn a_list_row_shows_text_that_is_cut_off_in_a_tooltip(cx: &mut TestAppContext) {
     };
     assert!(!shows(cx, 16.0), "the title fits");
     assert!(shows(cx, 38.0), "the second line is cut off");
+}
+
+/// A dialog body that shows where it is.
+struct Marker;
+
+impl Render for Marker {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        marked("content", div().w_full().h(px(20.0)))
+    }
+}
+
+/// The middle of the last button of the top dialog, whose content is a [`Marker`].
+fn last_action(cx: &mut VisualTestContext) -> Point<Pixels> {
+    let content = bounds(cx, "content");
+    let space = cx.read(|cx| cx.theme().space.s16);
+    content.bottom_right() + point(px(-20.0), space + px(15.0))
+}
+
+#[gpui::test]
+fn two_quick_clicks_answer_one_dialog(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, cx| cx.new(DialogLayer::new),
+        |layer, _, _| div().size_full().child(layer.clone()).into_any_element(),
+    );
+    let open = |cx: &mut VisualTestContext| {
+        host.read_with(cx, |host, cx| host.state.read(cx).open_dialogs())
+    };
+    let ask = |action: DialogAction, window: &mut Window, cx: &mut gpui::App| {
+        let content = cx.new(|_| Marker);
+        dialog::open(
+            Dialog::new("Sure?").content(content).action(action),
+            window,
+            cx,
+        );
+    };
+    let click =
+        |click_count: usize, position: Point<Pixels>, window: &mut Window, cx: &mut gpui::App| {
+            let down = MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                click_count,
+                ..MouseDownEvent::default()
+            };
+            let up = MouseUpEvent {
+                position,
+                button: MouseButton::Left,
+                click_count,
+                ..MouseUpEvent::default()
+            };
+            window.dispatch_event(down.to_platform_input(), cx);
+            window.dispatch_event(up.to_platform_input(), cx);
+        };
+    // The next dialog is drawn between the clicks, or both arrive before that.
+    let drawn_between = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        let at = last_action(cx);
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.update(|window, cx| click(1, at, window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| click(2, at, window, cx));
+        cx.run_until_parked();
+    };
+    let at_once = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        let at = last_action(cx);
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.update(|window, cx| {
+            click(1, at, window, cx);
+            click(2, at, window, cx);
+        });
+        cx.run_until_parked();
+    };
+    let double_clicks: [&dyn Fn(&mut VisualTestContext); 2] = [&drawn_between, &at_once];
+
+    for double_click in double_clicks {
+        cx.update(|window, cx| {
+            ask(DialogAction::cancel("Close"), window, cx);
+            ask(DialogAction::cancel("Cancel"), window, cx);
+        });
+        double_click(cx);
+        assert_eq!(open(cx), 1);
+        double_click(cx);
+        assert_eq!(open(cx), 0);
+
+        // The answer opens the next question in the same place.
+        let next = DialogAction::confirm("Save").on_click(move |window, cx| {
+            ask(DialogAction::destroy("Overwrite"), window, cx);
+        });
+        cx.update(|window, cx| ask(next, window, cx));
+        double_click(cx);
+        assert_eq!(open(cx), 1, "the second click answered the next question");
+        cx.simulate_keystrokes("escape");
+    }
 }

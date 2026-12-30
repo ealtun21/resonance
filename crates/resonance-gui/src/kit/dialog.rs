@@ -3,9 +3,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyView, App, Context, FocusHandle, Global, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled, Task,
-    WeakEntity, Window, div, prelude::FluentBuilder,
+    AnyView, App, ClickEvent, Context, FocusHandle, Global, InteractiveElement, IntoElement,
+    KeyDownEvent, KeyUpEvent, ParentElement, Pixels, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Task, WeakEntity, Window, div, prelude::FluentBuilder,
 };
 
 use super::popover::dismiss;
@@ -32,6 +32,7 @@ pub(crate) struct DialogAction {
     style: ButtonStyle,
     purpose: Purpose,
     keep_open: bool,
+    tooltip: Option<SharedString>,
     handler: Option<Callback>,
 }
 
@@ -43,6 +44,7 @@ impl DialogAction {
             style: ButtonStyle::Secondary,
             purpose: Purpose::Plain,
             keep_open: false,
+            tooltip: None,
             handler: None,
         }
     }
@@ -64,11 +66,11 @@ impl DialogAction {
         }
     }
 
-    /// The same, in the cut colour: delete, discard.
+    /// A button in the cut colour: delete, overwrite. Enter does not stand for it: it has
+    /// to be clicked, or reached with Tab.
     pub(crate) fn destroy(label: impl Into<SharedString>) -> Self {
         Self {
             style: ButtonStyle::Danger,
-            purpose: Purpose::Default,
             ..Self::new(label)
         }
     }
@@ -82,6 +84,12 @@ impl DialogAction {
     }
 
     #[must_use]
+    pub(crate) fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
+        self
+    }
+
+    #[must_use]
     pub(crate) fn on_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.handler = Some(Rc::new(handler));
         self
@@ -90,8 +98,8 @@ impl DialogAction {
 
 /// A modal dialog: title, a message, optional content of your own, and an action row.
 ///
-/// Escape runs the cancel action (or just closes), Enter runs the confirm action, Tab
-/// stays inside the dialog.
+/// Escape runs the cancel action (or just closes), Enter runs the confirm action if there
+/// is one, Tab stays inside the dialog.
 pub(crate) struct Dialog {
     title: SharedString,
     message: Option<SharedString>,
@@ -167,12 +175,24 @@ struct Toast {
     _dismiss: Task<()>,
 }
 
+/// The Enter key, followed through the whole window: X11 reports a repeat of a held key
+/// as one more press.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum EnterKey {
+    #[default]
+    Up,
+    Pressed,
+    Repeating,
+}
+
 /// The window's dialog stack and toasts.
 ///
 /// The shell creates one with `cx.new(DialogLayer::new)` and adds it as the last child of
-/// its `relative()` root. Pages use [`open`], [`close`] and [`toast`].
+/// its `relative()` root, which also passes on [`key_pressed`] and [`key_released`]. Pages
+/// use [`open`], [`close`] and [`toast`].
 pub(crate) struct DialogLayer {
     dialogs: Vec<Open>,
+    enter: EnterKey,
     toasts: Vec<Toast>,
     next_toast: u64,
 }
@@ -208,12 +228,38 @@ pub(crate) fn toast(message: impl Into<SharedString>, tone: ToastTone, cx: &mut 
     }
 }
 
+/// For `capture_key_down` of the window's root.
+pub(crate) fn key_pressed(event: &KeyDownEvent, _: &mut Window, cx: &mut App) {
+    if event.keystroke.key != "enter" {
+        return;
+    }
+    if let Some(layer) = layer(cx) {
+        layer.update(cx, |layer, _| {
+            layer.enter = match layer.enter {
+                EnterKey::Up => EnterKey::Pressed,
+                EnterKey::Pressed | EnterKey::Repeating => EnterKey::Repeating,
+            };
+        });
+    }
+}
+
+/// For `capture_key_up` of the window's root.
+pub(crate) fn key_released(event: &KeyUpEvent, _: &mut Window, cx: &mut App) {
+    if event.keystroke.key != "enter" {
+        return;
+    }
+    if let Some(layer) = layer(cx) {
+        layer.update(cx, |layer, _| layer.enter = EnterKey::Up);
+    }
+}
+
 impl DialogLayer {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
         let this = cx.weak_entity();
         cx.set_global(Layer(this));
         Self {
             dialogs: Vec::new(),
+            enter: EnterKey::default(),
             toasts: Vec::new(),
             next_toast: 0,
         }
@@ -222,6 +268,17 @@ impl DialogLayer {
     /// How many dialogs are stacked up.
     pub(crate) const fn open_dialogs(&self) -> usize {
         self.dialogs.len()
+    }
+
+    /// Keeps the keyboard in the top dialog. Whether there is one.
+    pub(crate) fn focus_top(&self, window: &mut Window, cx: &mut App) -> bool {
+        let Some(top) = self.dialogs.last() else {
+            return false;
+        };
+        if !top.focus.contains_focused(window, cx) {
+            window.focus(&top.focus, cx);
+        }
+        true
     }
 
     #[cfg(test)]
@@ -304,7 +361,10 @@ impl DialogLayer {
             // A focused button answers Enter itself.
             "enter" if !on_a_button => {
                 cx.stop_propagation();
-                self.run_purpose(Purpose::Default, window, cx);
+                // A repeat may come from the press that opened this dialog.
+                if !event.is_held && self.enter != EnterKey::Repeating {
+                    self.run_purpose(Purpose::Default, window, cx);
+                }
             }
             _ => {}
         }
@@ -345,7 +405,14 @@ impl DialogLayer {
             Button::new(("action", index), action.label.clone())
                 .style(action.style)
                 .size(ControlSize::H30)
-                .on_click(cx.listener(move |this, _, window, cx| this.run(index, window, cx)))
+                .when_some(action.tooltip.clone(), Button::tooltip)
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    // The rest of a double click was not meant for the dialog that is in
+                    // front by now.
+                    if event.click_count() < 2 {
+                        this.run(index, window, cx);
+                    }
+                }))
         });
         let actions = (!dialog.actions.is_empty()).then(|| {
             div()

@@ -4,11 +4,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Entity, Focusable, KeyBinding, Modifiers, TestAppContext, VisualTestContext, actions, point,
+    AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, KeyDownEvent,
+    KeyUpEvent, Keystroke, Modifiers, MouseButton, Render, TestAppContext, VisualTestContext,
+    Window, actions, div, point, prelude::*,
 };
 
 use super::{Opened, Shell};
 use crate::app::AppHandle;
+use crate::kit::{Dialog, DialogAction, dialog};
 use crate::model::browser::Purpose;
 use crate::model::demo;
 use crate::model::event::AppEvent;
@@ -298,7 +301,7 @@ fn save_asks_for_a_name_when_no_profile_is_loaded(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(with_modifier!("s"));
     assert!(shown(cx, "profile-name"));
     // Without a name the dialog stays, and says why above itself.
-    cx.simulate_keystrokes("enter");
+    press(cx, "enter");
     cx.run_until_parked();
     assert_eq!(dialogs(cx), 1);
     assert_eq!(cx.read(|cx| shell.read(cx).dialogs.read(cx).toasts()), 1);
@@ -432,4 +435,130 @@ fn page_shortcuts_work_while_their_page_is_on_screen(cx: &mut TestAppContext) {
     assert!(!reaches_page(cx));
     cx.simulate_keystrokes("escape");
     assert!(reaches_page(cx));
+}
+
+#[gpui::test]
+fn the_keyboard_stays_in_the_dialog_when_its_control_lets_go(cx: &mut TestAppContext) {
+    let (app, shell, cx) = shell(cx, Session::sample());
+    let dialogs =
+        |cx: &mut VisualTestContext| cx.read(|cx| shell.read(cx).dialogs.read(cx).open_dialogs());
+    let page = |cx: &mut VisualTestContext| cx.read(|cx| app.read(cx).page());
+
+    // The search field has the focus, and any button outside takes it away.
+    for button in [MouseButton::Right, MouseButton::Middle, MouseButton::Left] {
+        shell.update_in(cx, |shell, window, cx| {
+            shell.open(Opened::ManageTargets, window, cx);
+        });
+        cx.run_until_parked();
+        let scrim = point(gpui::px(5.0), gpui::px(5.0));
+        cx.simulate_mouse_down(scrim, button, Modifiers::none());
+        cx.simulate_mouse_up(scrim, button, Modifiers::none());
+        cx.simulate_keystrokes(with_modifier!("3"));
+        assert_eq!(page(cx), Page::Equalize, "{button:?}: a page shortcut ran");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(dialogs(cx), 0, "{button:?}: Escape did not close");
+        assert!(page_has_focus(&shell, Page::Equalize, cx));
+    }
+
+    // The focused control is gone at the next draw.
+    let gone = Rc::new(Cell::new(false));
+    cx.update(|window, cx| {
+        let content = cx.new(|cx| Vanishing {
+            focus: cx.focus_handle(),
+            gone: gone.clone(),
+        });
+        let focus = content.read(cx).focus.clone();
+        dialog::open(Dialog::new("Rows").content(content), window, cx);
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked();
+    gone.set(true);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    cx.simulate_keystrokes(with_modifier!("3"));
+    assert_eq!(page(cx), Page::Equalize);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(dialogs(cx), 0);
+}
+
+/// A dialog body whose only control can be taken away.
+struct Vanishing {
+    focus: FocusHandle,
+    gone: Rc<Cell<bool>>,
+}
+
+impl Render for Vanishing {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().when(!self.gone.get(), |body| {
+            body.child(div().track_focus(&self.focus).child("row"))
+        })
+    }
+}
+
+#[gpui::test]
+fn undo_is_not_for_a_text_field(cx: &mut TestAppContext) {
+    let (app, _shell, cx) = shell(cx, Session::sample());
+    let on = |cx: &mut VisualTestContext| {
+        cx.read(|cx| app.model(cx).state().is_some_and(|state| state.enabled))
+    };
+    let was = on(cx);
+    click(cx, "power");
+    click(cx, "rail-presets");
+    click(cx, "save-current");
+    assert!(shown(cx, "save-field"));
+    cx.simulate_keystrokes(with_modifier!("z"));
+    assert_eq!(on(cx), !was, "undo ran while typing");
+
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes(with_modifier!("z"));
+    assert_eq!(on(cx), was);
+    click(cx, "save-current");
+    cx.simulate_keystrokes(with_modifier!("y"));
+    cx.simulate_keystrokes(with_modifier!("shift-z"));
+    assert_eq!(on(cx), was, "redo ran while typing");
+}
+
+#[gpui::test]
+fn a_held_enter_never_answers_the_dialog_it_opened(cx: &mut TestAppContext) {
+    let (_app, shell, cx) = shell(cx, Session::sample());
+    let dialogs =
+        |cx: &mut VisualTestContext| cx.read(|cx| shell.read(cx).dialogs.read(cx).open_dialogs());
+    let saved = Rc::new(Cell::new(0));
+    cx.update(|_, cx| {
+        cx.bind_keys([KeyBinding::new("f9", Probe, None)]);
+        let saved = saved.clone();
+        cx.on_action(move |_: &Probe, cx| {
+            let saved = saved.clone();
+            cx.defer(move |cx| {
+                let window = cx.windows().first().copied().unwrap();
+                window
+                    .update(cx, |_, window, cx| {
+                        let save = DialogAction::confirm("Save")
+                            .on_click(move |_, _| saved.set(saved.get() + 1));
+                        dialog::open(Dialog::new("Save?").action(save), window, cx);
+                    })
+                    .unwrap();
+            });
+        });
+    });
+    // Enter goes down on the page, the dialog opens meanwhile, and the key repeats. X11
+    // reports a repeat as one more press.
+    cx.simulate_keystrokes("enter f9 enter enter");
+    assert_eq!((dialogs(cx), saved.get()), (1, 0));
+    // Let go and pressed again, it is an answer.
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").expect("keystroke"),
+    });
+    assert_eq!((dialogs(cx), saved.get()), (1, 0));
+    press(cx, "enter");
+    assert_eq!((dialogs(cx), saved.get()), (0, 1));
+
+    // Wayland marks a repeat.
+    cx.simulate_keystrokes("f9");
+    cx.simulate_event(KeyDownEvent {
+        keystroke: Keystroke::parse("enter").expect("keystroke"),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    assert_eq!((dialogs(cx), saved.get()), (1, 1));
 }
