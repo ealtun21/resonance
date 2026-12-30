@@ -190,7 +190,7 @@ impl Setup {
                         }),
                 )
         });
-        card("Appearance")
+        card("Appearance", cx)
             .child(div().flex().flex_wrap().gap(t.space.s8).children(pills))
             .child(note(
                 "Native follows your desktop's accent and light/dark mode; Matugen live-reloads \
@@ -202,7 +202,7 @@ impl Setup {
     fn phase(&self, cx: &App) -> Card {
         let state = self.app.model(cx).state();
         let Some(state) = state else {
-            return card("EQ phase").child(note(NO_PHASE, cx));
+            return card("EQ phase", cx).child(note(NO_PHASE, cx));
         };
         let linear = state.phase_mode_linear;
         let ms = linear_latency_ms(state);
@@ -228,7 +228,7 @@ impl Setup {
                 .text_spec(cx.theme().role(TextRole::MonoSmall))
                 .child(latency),
         );
-        card("EQ phase")
+        card("EQ phase", cx)
             .child(kit::with_tooltip(row, Some(tooltip.into()), cx))
             .child(note(
                 format!(
@@ -262,7 +262,7 @@ impl Setup {
             },
             multichannel || prefs.per_channel_eq,
         );
-        card("Advanced features")
+        card("Advanced features", cx)
             .head_right(
                 div()
                     .text_spec(t.role(TextRole::Caption))
@@ -339,7 +339,7 @@ impl Setup {
                 busy.is_some(),
             ))
             .child(self.service_button("daemon-stop", "Stop", ServiceAction::Stop, busy.is_some()));
-        let card = card("Daemon").child(status).child(buttons);
+        let card = card("Daemon", cx).child(status).child(buttons);
         match manager {
             Some(ServiceManager::Available(state)) => {
                 let app = self.app.clone();
@@ -487,7 +487,7 @@ impl Setup {
             app.update(cx, |s| s.model.update_tray(|c| c.recent_count = count));
         });
 
-        card("Tray")
+        card("Tray", cx)
             .child(head)
             .child(at_login)
             .child(kit::with_tooltip(
@@ -559,11 +559,12 @@ impl Setup {
             ("DSP load", self.load.clone().into_any_element()),
             ("Version", value(env!("CARGO_PKG_VERSION").into())),
         ];
-        card("Engine")
+        card("Engine", cx)
             .children(rows.into_iter().map(|(label, value)| {
                 div()
                     .flex()
                     .justify_between()
+                    .items_baseline()
                     .gap(t.space.s16)
                     .text_spec(t.role(TextRole::Body))
                     .child(label)
@@ -597,8 +598,10 @@ fn label_id(feature: AdvancedFeature) -> SharedString {
     SharedString::from(format!("feature-{feature:?}"))
 }
 
-fn card(title: &'static str) -> Card {
-    Card::new().kicker(Kicker::new(title))
+fn card(title: &'static str, cx: &App) -> Card {
+    Card::new()
+        .kicker(Kicker::new(title))
+        .body_gap(cx.theme().space.s10)
 }
 
 fn note(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
