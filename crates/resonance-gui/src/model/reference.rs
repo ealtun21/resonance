@@ -11,7 +11,8 @@ use resonance_reference::download::{
     self, Catalog, DlCmd, DlEvent, Fetched, ModelEntry, TargetEntry,
 };
 use resonance_reference::reference::{
-    Channel, LibEntry, PersistedReference, ReferenceState, TargetSel, preference_bounds,
+    Channel, LibEntry, MeasurementBundle, PersistedReference, ReferenceState, TargetSel,
+    preference_bounds,
 };
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
@@ -1449,6 +1450,22 @@ impl ReferenceModel {
         self.last_profile = LastProfile::Seen(Some(profile.to_owned()));
         self.abandon_fetches();
         self.state.restore_measurement_for(profile);
+        self.fit_inputs_changed();
+    }
+
+    pub(crate) fn measurement(&self) -> Option<MeasurementBundle> {
+        self.state.measurement_bundle()
+    }
+
+    /// Undo or redo went back to a sound of `profile` that had `measurement` on screen.
+    pub(crate) fn on_profile_returned(
+        &mut self,
+        profile: Option<String>,
+        measurement: Option<MeasurementBundle>,
+    ) {
+        self.last_profile = LastProfile::Seen(profile);
+        self.abandon_fetches();
+        self.state.apply_measurement_bundle(measurement);
         self.fit_inputs_changed();
     }
 

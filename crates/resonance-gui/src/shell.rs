@@ -17,6 +17,7 @@ use crate::icons::{Icon, icon};
 use crate::kit::{self, DialogLayer, Spinner, ToastTone, chrome, dialog};
 use crate::model::browser::{ExportSource, Purpose};
 use crate::model::event::Changes;
+use crate::model::labels::MODIFIER;
 use crate::model::library::QuitDecision;
 use crate::model::prefs::{Page, UiMode, WindowSize, ZoomStep};
 use crate::model::{Connection, Model, StatusKind};
@@ -47,13 +48,6 @@ actions!(
         ZoomReset
     ]
 );
-
-/// The key that goes with a letter in a shortcut, as people read it.
-const MODIFIER: &str = if cfg!(target_os = "macos") {
-    "Cmd"
-} else {
-    "Ctrl"
-};
 
 /// A keystroke with that key, as gpui spells it. Its `cmd` is the Super key on Linux.
 macro_rules! with_modifier {

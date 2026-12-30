@@ -35,10 +35,11 @@ use startup::RunMode;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io;
+use std::mem::Discriminant;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
-use undo::{Edit, History, Label, Snapshot, Step};
+use undo::{Edit, History, Label, Origin, Snapshot, Step};
 use worker::{CommandError, DaemonEvent, Flushed, Op, OpOutput, Request};
 
 const STATUS_TTL: Duration = Duration::from_secs(4);
@@ -185,6 +186,9 @@ pub(crate) struct Model {
     seen_preset: SeenPreset,
     /// Profile or preset file the chain came from, also after a save or rename.
     current: Option<String>,
+    /// The load the chain came from, and how many there were.
+    load: u64,
+    loads: u64,
     profile_events: Vec<ProfileEvent>,
     slots: Slots,
     hold: Hold,
@@ -201,10 +205,14 @@ pub(crate) struct Model {
     lock: Option<AxisLock>,
     history: History,
     dirty: bool,
+    /// Whether `dirty` waits for a comparison with the saved file.
+    unsure: bool,
     /// Counts edits, so a save only clears `dirty` if nothing changed meanwhile.
     revision: u64,
 
     dialog: Option<FileDialog>,
+    /// Where each kind of file dialog was left in this run.
+    folders: HashMap<Discriminant<Purpose>, PathBuf>,
     picked: Option<(Purpose, PathBuf)>,
     status: Option<(Status, Instant)>,
 
@@ -271,6 +279,8 @@ impl Model {
             presets: Vec::new(),
             seen_preset: SeenPreset::NotYet,
             current: None,
+            load: 0,
+            loads: 0,
             profile_events: Vec::new(),
             slots: Slots::UNKNOWN,
             hold: Hold::Free,
@@ -283,8 +293,10 @@ impl Model {
             lock: None,
             history: History::default(),
             dirty: false,
+            unsure: false,
             revision: 0,
             dialog: None,
+            folders: HashMap::new(),
             picked: None,
             status: None,
             prefs: loaded.prefs,
@@ -403,6 +415,7 @@ impl Model {
                 if let Some(saved) = saved {
                     self.saved = saved;
                 }
+                self.compare_with_saved();
                 self.changes |= Changes::PROFILES;
             }
             DaemonEvent::Mappings(mappings) => {
@@ -416,7 +429,12 @@ impl Model {
             DaemonEvent::CommandFailed { command, error } => {
                 self.overlay.clear_set_by(&command);
                 self.refresh_view();
-                self.fail("Daemon", &error);
+                match &command {
+                    Command::SetConvolutionIr { path } => {
+                        self.say_error(library::file_failure(path, "load", &error));
+                    }
+                    _ => self.fail("Daemon", &error),
+                }
             }
             DaemonEvent::OpDone {
                 op,
@@ -447,10 +465,12 @@ impl Model {
         self.frame_print = print;
 
         self.overlay.settle(&raw);
-        let preset = raw.current_preset.clone();
-        self.history.announce(preset.as_deref().map(loaded_label));
-        self.follow_preset(preset);
+        let starts_anew = self.starts_anew(&raw);
+        self.history
+            .announce(raw.current_preset.as_deref().map(loaded_label));
+        self.follow_daemon(&raw);
         self.history.announce(None);
+        self.unsure |= starts_anew;
         if let Connection::Connected(live) = &mut self.connection {
             live.raw = raw;
         } else {
@@ -470,6 +490,7 @@ impl Model {
             }
         }
         self.refresh_view();
+        self.compare_with_saved();
     }
 
     /// Rebuild the shown state from the last snapshot and the pending edits.
@@ -768,11 +789,21 @@ impl Model {
                 None => state.convolution.as_ref().map(IrRef::from),
             },
             slot: self.edited_slot(),
+            origin: self.origin(),
         })
+    }
+
+    fn origin(&self) -> Origin {
+        Origin {
+            load: self.load,
+            profile: self.current.clone(),
+            dirty: self.dirty,
+        }
     }
 
     fn apply_snapshot(&mut self, target: Snapshot) {
         self.touch();
+        self.return_to(&target.origin);
         self.edit_in(target.slot);
         self.play(target);
     }
@@ -796,6 +827,7 @@ impl Model {
             phase,
             convolution: _,
             slot: _,
+            origin: _,
         } = target;
         self.send_with(
             Command::ApplyState {

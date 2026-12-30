@@ -493,16 +493,23 @@ fn undo_and_redo_say_what_they_changed() {
 
 #[test]
 fn only_quick_repeats_on_one_dial_are_one_step() {
+    // The unsaved mark stays after an undo, so only the sound is compared.
+    let sound = |model: &Model| {
+        model.shown().map(|mut shown| {
+            shown.origin = undo::Origin::default();
+            shown
+        })
+    };
     let steps = |act: fn(&mut Model)| {
         let mut rig = Rig::new();
-        let before = rig.model.shown();
+        let before = sound(&rig.model);
         act(&mut rig.model);
         let mut steps = 0;
         while rig.model.can_undo() {
             rig.model.undo();
             steps += 1;
         }
-        assert_eq!(rig.model.shown(), before);
+        assert_eq!(sound(&rig.model), before);
         steps
     };
     assert_eq!(steps(|m| (0..30).for_each(|_| m.add_default_band())), 30);
@@ -807,6 +814,62 @@ fn the_overwrite_check_uses_the_name_the_daemon_would_write() {
 }
 
 #[test]
+fn edits_from_before_the_gui_started_are_unsaved() {
+    let start = |db: f64| {
+        let mut rig = Rig::offline();
+        rig.daemon.preamp_db += db;
+        rig.poll();
+        // The files come a little later than the first state.
+        assert!(!rig.model.is_dirty());
+        let changes = rig.daemon(DaemonEvent::Profiles {
+            names: demo::profiles(),
+            saved: Some(demo::saved()),
+        });
+        assert!(changes.contains(Changes::STATE) || db == 0.0);
+        rig
+    };
+    assert!(!start(0.0).model.is_dirty());
+    let mut rig = start(2.0);
+    assert!(rig.model.is_dirty());
+    assert!(matches!(rig.model.request_quit(), QuitDecision::Ask { .. }));
+
+    // A restarted daemon plays the saved sound again.
+    rig.daemon(DaemonEvent::Disconnected);
+    rig.daemon = demo::state();
+    rig.poll();
+    assert!(!rig.model.is_dirty());
+    // Later changes made elsewhere are not the user's edits.
+    rig.daemon.preamp_db += 1.0;
+    rig.poll();
+    assert!(!rig.model.is_dirty());
+}
+
+#[test]
+fn a_name_too_long_for_a_file_is_refused_before_it_is_sent() {
+    let fits = "ş".repeat(125);
+    let long = format!("{fits}x");
+    let mut rig = Rig::new();
+    assert_eq!(rig.model.save_profile(&fits), Action::Started);
+    rig.requests();
+    let tries: [fn(&mut Model, &str) -> Action; 4] = [
+        Model::save_profile,
+        Model::save_and_quit,
+        |model, name| model.rename_profile("Reference", name),
+        // The copy gets a longer name.
+        |model, name| model.duplicate_profile(name.trim_end_matches('x')),
+    ];
+    for act in tries {
+        rig.model.say("");
+        assert_eq!(act(&mut rig.model, &long), Action::Refused);
+        assert_eq!(rig.text(), "This name is too long: use a shorter one");
+    }
+    // A file in another format can have a name that only just does not fit.
+    let file = format!("/x/{}.fac", "a".repeat(251));
+    assert_eq!(rig.model.import_preset(file.into()), Action::Refused);
+    assert!(rig.requests().is_empty());
+}
+
+#[test]
 fn quitting_asks_only_with_unsaved_edits_and_before_overwriting() {
     let mut rig = Rig::new();
     assert_eq!(rig.model.request_quit(), QuitDecision::Close);
@@ -842,15 +905,18 @@ fn a_load_is_announced_once_whoever_made_it() {
     let mut rig = Rig::new();
     // The profile loaded before the GUI started is not news.
     assert!(rig.model.take_profile_events().is_empty());
-    let activated = |name: &str| [ProfileEvent::Activated { name: name.into() }];
+    let activated = |name: &str, load| {
+        let name = name.into();
+        [ProfileEvent::Activated { name, load }]
+    };
     assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
     rig.finish(Ok(OpOutput::Done));
     rig.daemon.current_preset = Some("Late Night".into());
     rig.poll();
-    assert_eq!(rig.model.take_profile_events(), activated("Late Night"));
+    assert_eq!(rig.model.take_profile_events(), activated("Late Night", 1));
     rig.daemon.current_preset = Some("Bass Heavy".into());
     assert!(rig.poll().contains(Changes::PROFILE_EVENTS));
-    assert_eq!(rig.model.take_profile_events(), activated("Bass Heavy"));
+    assert_eq!(rig.model.take_profile_events(), activated("Bass Heavy", 2));
 }
 
 #[test]
@@ -864,6 +930,192 @@ fn undo_after_a_load_brings_the_edits_back() {
     rig.model.undo();
     rig.serve();
     assert!(near(rig.preamp(), -3.0));
+}
+
+/// The profile the chain belongs to, and whether it has unsaved edits.
+fn belongs(rig: &Rig) -> (Option<&str>, bool) {
+    (rig.model.current_profile(), rig.model.is_dirty())
+}
+
+#[test]
+fn undo_and_redo_across_a_load_bring_back_the_profile_and_its_unsaved_mark() {
+    let mut rig = Rig::new();
+    rig.model.set_preamp(-3.0);
+    rig.serve();
+    for name in ["Late Night", "Bass Heavy"] {
+        assert_eq!(rig.model.load_profile(name), Action::Started);
+        rig.serve();
+    }
+    rig.model.undo();
+    rig.serve();
+    assert_eq!(belongs(&rig), (Some("Late Night"), false));
+    rig.model.undo();
+    rig.serve();
+    // The daemon still names the profile it loaded last.
+    rig.poll();
+    assert!(near(rig.preamp(), -3.0));
+    assert_eq!(belongs(&rig), (Some("Reference"), true));
+    let QuitDecision::Ask { suggested_name } = rig.model.request_quit() else {
+        panic!("must ask");
+    };
+    assert_eq!(suggested_name, "Reference");
+    rig.model.redo();
+    rig.serve();
+    assert!(near(rig.preamp(), -9.0));
+    assert_eq!(belongs(&rig), (Some("Late Night"), false));
+}
+
+#[test]
+fn undo_across_an_import_or_a_device_switch_brings_back_the_profile() {
+    let mut rig = Rig::new();
+    assert_eq!(
+        rig.model.import_preset("/x/Rock.fac".into()),
+        Action::Started
+    );
+    rig.finish(Ok(OpOutput::Imported("Rock".into())));
+    rig.model.undo();
+    assert_eq!(belongs(&rig), (Some("Reference"), false));
+
+    rig.model.set_preamp(-3.0);
+    rig.requests();
+    rig.daemon.preamp_db = -7.0;
+    rig.daemon.current_preset = Some("Bass Heavy".into());
+    rig.poll();
+    assert_eq!(belongs(&rig), (Some("Bass Heavy"), false));
+    rig.model.undo();
+    assert_eq!(belongs(&rig), (Some("Reference"), true));
+}
+
+#[test]
+fn a_renamed_profile_is_loaded_again_only_when_that_changes_nothing() {
+    let rename = |rig: &mut Rig| {
+        let action = rig.model.rename_profile("Reference", "Ref");
+        assert_eq!(action, Action::Started);
+        rig.finish(Ok(OpOutput::Done));
+        rig.commands()
+    };
+    let load = Command::LoadProfile { name: "Ref".into() };
+    let mut rig = Rig::new();
+    assert_eq!(rename(&mut rig), [load]);
+    rig.model.profiles.push("Ref".into());
+    rig.daemon.current_preset = Some("Ref".into());
+    rig.poll();
+    assert_eq!(belongs(&rig), (Some("Ref"), false));
+    assert!(!rig.model.can_undo());
+
+    let mut edited = Rig::new();
+    edited.model.set_preamp(-3.0);
+    edited.requests();
+    assert_eq!(rename(&mut edited), []);
+    // Changed from the command line.
+    let mut changed = Rig::new();
+    changed.daemon.preamp_db = -3.0;
+    changed.poll();
+    assert_eq!(rename(&mut changed), []);
+    let mut other = Rig::new();
+    assert_eq!(other.model.load_profile("Late Night"), Action::Started);
+    other.serve();
+    assert_eq!(rename(&mut other), []);
+}
+
+#[test]
+fn a_load_over_unsaved_changes_says_how_to_get_them_back() {
+    let hint = |text: &str| text.contains(" over unsaved changes: ") && text.contains("+Z ");
+    let mut rig = Rig::new();
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+    rig.serve();
+    assert_eq!(rig.text(), "Loaded 'Late Night'");
+    rig.model.set_preamp(-3.0);
+    assert_eq!(rig.model.load_profile("Bass Heavy"), Action::Started);
+    rig.serve();
+    assert!(hint(rig.text()), "{}", rig.text());
+
+    // An output switch that loads a profile speaks up only when it costs something.
+    rig.model.set_preamp(-3.0);
+    rig.requests();
+    rig.model.say("");
+    rig.daemon.current_preset = Some("Late Night".into());
+    rig.poll();
+    assert!(hint(rig.text()), "{}", rig.text());
+    rig.model.say("");
+    rig.daemon.current_preset = Some("Bass Heavy".into());
+    rig.poll();
+    assert_eq!(rig.text(), "");
+}
+
+#[test]
+fn undo_after_a_load_knows_what_happened_to_the_profile_meanwhile() {
+    let away = |then: fn(&mut Model) -> Action| {
+        let mut rig = Rig::new();
+        assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+        rig.serve();
+        let action = match then(&mut rig.model) {
+            Action::Confirm(confirm) => rig.model.confirm(confirm),
+            action => action,
+        };
+        assert_eq!(action, Action::Started);
+        rig.finish(Ok(OpOutput::Done));
+        rig.model.profiles.push("Ref".into());
+        rig.model.undo();
+        rig
+    };
+    let renamed = away(|model| model.rename_profile("Reference", "Ref"));
+    assert_eq!(belongs(&renamed), (Some("Ref"), false));
+    let deleted = away(|model| model.delete_profile("Reference"));
+    assert_eq!(belongs(&deleted), (None, false));
+    // Its file holds another sound now.
+    let replaced = away(|model| model.save_profile("Reference"));
+    assert_eq!(belongs(&replaced), (Some("Reference"), true));
+}
+
+#[test]
+fn undo_after_saving_under_another_name_stays_with_that_profile() {
+    let mut rig = Rig::new();
+    rig.model.set_preamp(-3.0);
+    assert_eq!(rig.model.save_profile("Late Night 2"), Action::Started);
+    rig.finish(Ok(OpOutput::Done));
+    rig.model.profiles.push("Late Night 2".into());
+    rig.model.undo();
+    assert_eq!(belongs(&rig), (Some("Late Night 2"), true));
+}
+
+#[test]
+fn a_device_switch_is_a_load_even_if_the_daemon_names_that_profile_already() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+    rig.serve();
+    rig.model.undo();
+    rig.serve();
+    assert_eq!(rig.model.current_profile(), Some("Reference"));
+    rig.daemon.active_output = Some("bluez.hd660s".into());
+    rig.daemon.mapped_profile = Some("Late Night".into());
+    rig.poll();
+    assert_eq!(rig.model.current_profile(), Some("Late Night"));
+    assert!(!rig.model.is_dirty());
+}
+
+#[test]
+fn a_restarted_daemon_says_what_it_loaded() {
+    for event in [DaemonEvent::Reconnecting, DaemonEvent::Disconnected] {
+        let mut rig = Rig::new();
+        assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+        rig.serve();
+        rig.model.undo();
+        rig.serve();
+        rig.daemon(event);
+        rig.daemon.preamp_db = -9.0;
+        rig.poll();
+        assert_eq!(rig.model.current_profile(), Some("Late Night"));
+    }
+    // After a stall it still plays the sound that was brought back.
+    let mut rig = Rig::new();
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+    rig.serve();
+    rig.model.undo();
+    rig.serve();
+    rig.daemon(DaemonEvent::Reconnecting);
+    rig.poll();
+    assert_eq!(rig.model.current_profile(), Some("Reference"));
 }
 
 #[test]
@@ -958,6 +1210,31 @@ fn an_import_loads_under_the_name_the_daemon_chose() {
     assert_eq!(rig.model.current.as_deref(), Some("My Rock"));
     assert_eq!(rig.text(), "Imported 'My Rock'");
     assert!(rig.model.can_undo());
+}
+
+#[test]
+fn a_file_problem_names_the_reason_before_the_file() {
+    let error = |text: &str| CommandError::Daemon(text.into());
+    let mut rig = Rig::new();
+    rig.model.load_convolution("/a/long/way/to/x.wav".into());
+    rig.requests();
+    rig.daemon(DaemonEvent::CommandFailed {
+        command: Command::SetConvolutionIr {
+            path: "/a/long/way/to/x.wav".into(),
+        },
+        error: error("open '/a/long/way/to/x.wav': Ill-formed WAVE file: no RIFF tag found"),
+    });
+    assert_eq!(
+        rig.text(),
+        "Ill-formed WAVE file: no RIFF tag found · could not load x.wav"
+    );
+    let import = rig.model.import_preset("/a/way/Rock.fac".into());
+    assert_eq!(import, Action::Started);
+    rig.finish(Err(error("missing magic header")));
+    assert_eq!(
+        rig.text(),
+        "missing magic header · could not import Rock.fac"
+    );
 }
 
 #[test]
@@ -1277,6 +1554,54 @@ fn exports_ask_before_replacing_a_file() {
     assert_eq!(rig.model.accept_dialog(Accept::Button), Action::Started);
     rig.finish(Ok(OpOutput::Done));
     assert_eq!(rig.text(), format!("Exported 'Late Night' to {path}"));
+}
+
+fn opens_in(rig: &mut Rig, purpose: Purpose) -> PathBuf {
+    rig.model.open_dialog(purpose);
+    rig.model.dialog().unwrap().browser.cwd().to_owned()
+}
+
+#[test]
+fn the_impulse_response_dialog_opens_next_to_the_loaded_file() {
+    let mut rig = Rig::new();
+    assert_eq!(opens_in(&mut rig, Purpose::LoadIr), browser::home_dir());
+    rig.daemon.convolution = Some(impulse("/rooms/hall/a.wav"));
+    rig.poll();
+    let there = PathBuf::from("/rooms/hall");
+    assert_eq!(opens_in(&mut rig, Purpose::LoadIr), there);
+}
+
+#[test]
+fn each_kind_of_dialog_opens_again_where_it_was_left() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    let mut rig = Rig::new();
+    let first = opens_in(&mut rig, Purpose::LoadMeasurement);
+    for (purpose, folder) in [
+        (Purpose::LoadMeasurement, dir.path().to_owned()),
+        (Purpose::LoadIr, dir.path().join("sub")),
+        (Purpose::Export(ExportSource::Live), dir.path().join("sub")),
+    ] {
+        opens_in(&mut rig, purpose);
+        // Not listed: that would create the real library folders.
+        rig.workers.files.try_iter().for_each(drop);
+        let dialog = rig.model.dialog_mut().unwrap();
+        dialog.browser.navigate(folder);
+        settle(&mut rig);
+        rig.model.close_dialog();
+    }
+    assert_eq!(opens_in(&mut rig, Purpose::LoadMeasurement), dir.path());
+    let sub = dir.path().join("sub");
+    assert_eq!(opens_in(&mut rig, Purpose::LoadIr), sub);
+    let saved = Purpose::Export(ExportSource::Saved("Late Night".into()));
+    assert_eq!(opens_in(&mut rig, saved), sub);
+    assert_eq!(opens_in(&mut rig, Purpose::ImportTarget), first);
+
+    // A loaded impulse response is the better guess.
+    rig.daemon.convolution = Some(impulse("/rooms/a.wav"));
+    rig.poll();
+    let rooms = PathBuf::from("/rooms");
+    assert_eq!(opens_in(&mut rig, Purpose::LoadIr), rooms);
 }
 
 #[test]

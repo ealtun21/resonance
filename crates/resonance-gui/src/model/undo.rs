@@ -11,6 +11,16 @@ use std::time::{Duration, Instant};
 const COALESCE: Duration = Duration::from_millis(400);
 const DEPTH: usize = 100;
 
+/// Which profile a sound belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Origin {
+    /// Numbers the loads: only a step that leads across one changes the profile.
+    pub(crate) load: u64,
+    /// See [`Model::current`](super::Model).
+    pub(crate) profile: Option<String>,
+    pub(crate) dirty: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Snapshot {
     pub(crate) preamp_db: f64,
@@ -22,6 +32,7 @@ pub(crate) struct Snapshot {
     pub(crate) convolution: Option<IrRef>,
     /// The A/B slot these edits belong to.
     pub(crate) slot: AbSlot,
+    pub(crate) origin: Origin,
 }
 
 /// A value that is set by degrees. Bands are counted from 0.
@@ -202,6 +213,12 @@ impl History {
         Some(step)
     }
 
+    /// Where the sounds of all steps came from.
+    pub(crate) fn origins(&mut self) -> impl Iterator<Item = &mut Origin> {
+        let steps = self.undo.iter_mut().chain(&mut self.redo);
+        steps.map(|step| &mut step.target.origin)
+    }
+
     fn break_step(&mut self) {
         self.single_edit = None;
         self.grouping = match self.grouping {
@@ -242,6 +259,7 @@ mod tests {
             phase: Phase::Minimum,
             convolution: None,
             slot: AbSlot::A,
+            origin: Origin::default(),
         }
     }
 
