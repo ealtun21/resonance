@@ -502,6 +502,21 @@ impl Response {
             .sum::<f64>()
             / N as f64
     }
+
+    /// How much louder or quieter this response makes music, roughly: the power average over
+    /// 50 Hz to 10 kHz with equal energy per octave.
+    pub(crate) fn loudness_db(&self) -> f64 {
+        const N: usize = 256;
+        const RANGE: ViewRange = ViewRange {
+            lo: 1.698_970_004,
+            hi: 4.0,
+        };
+        let power = log_grid(RANGE, N)
+            .map(|log_f| 10f64.powf(self.db_at(10f64.powf(log_f)) / 10.0))
+            .sum::<f64>()
+            / N as f64;
+        10.0 * power.log10()
+    }
 }
 
 #[cfg(test)]
@@ -595,6 +610,19 @@ mod tests {
         near(r.db_at(1000.0), 6.0, 1e-6);
         near(Response::of_band(&off, RATE).db_at(1000.0), 9.0, 1e-6);
         near(Response::of(&[], RATE).db_at(1000.0), 0.0, 1e-12);
+    }
+
+    #[test]
+    fn loudness_averages_power_over_the_music_range() {
+        near(Response::default().loudness_db(), 0.0, 1e-9);
+        // A shelf far above the range lifts all of it evenly.
+        let even = band(BandType::LowShelf, 20_000.0, 6.0, 0.7);
+        near(Response::of(&[even], FINE_RATE).loudness_db(), 6.0, 0.2);
+        // Half the octaves at +10 dB: 10 * log10((10 + 1) / 2).
+        let half = sloped(BandType::LowShelf, 707.1, 10.0, 48);
+        near(Response::of(&[half], FINE_RATE).loudness_db(), 7.4, 0.2);
+        let outside = band(BandType::Peaking, 20.0, 12.0, 8.0);
+        near(Response::of(&[outside], RATE).loudness_db(), 0.0, 0.05);
     }
 
     #[test]

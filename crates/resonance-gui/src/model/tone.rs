@@ -406,9 +406,9 @@ struct ChainSnapshot {
 }
 
 impl ChainSnapshot {
-    fn command(&self, bands: Vec<BandState>) -> Command {
+    fn command(&self, bands: Vec<BandState>, attenuation_db: f64) -> Command {
         Command::ApplyState {
-            preamp_db: self.preamp_db,
+            preamp_db: self.preamp_db - attenuation_db,
             enabled: self.enabled,
             bands,
             effects: self.effects.clone(),
@@ -423,6 +423,7 @@ impl ChainSnapshot {
 #[derive(Debug, Clone)]
 pub(crate) struct ListeningTest {
     before: ChainSnapshot,
+    sample_rate: f64,
     start: ToneValues,
     values: ToneValues,
     round: usize,
@@ -447,6 +448,7 @@ impl ListeningTest {
                 bands: state.bands.clone(),
                 effects: state.effects.clone(),
             },
+            state.sample_rate,
             SplitMix64(seed),
         )
     }
@@ -454,13 +456,14 @@ impl ListeningTest {
     /// Start over from the state before this test.
     #[must_use]
     pub(crate) fn redo(self) -> Self {
-        Self::begin(self.before, self.rng)
+        Self::begin(self.before, self.sample_rate, self.rng)
     }
 
-    fn begin(before: ChainSnapshot, mut rng: SplitMix64) -> Self {
+    fn begin(before: ChainSnapshot, sample_rate: f64, mut rng: SplitMix64) -> Self {
         let start = ToneValues::read(&before.bands);
         Self {
             before,
+            sample_rate,
             start,
             values: start,
             round: 0,
@@ -504,8 +507,24 @@ impl ListeningTest {
     }
 
     /// The whole chain with this variant's tone. Once finished, both variants are the result.
+    ///
+    /// For the UI to say: "A and B play equally loud, so you compare the tone and not the volume."
+    /// The louder variant is turned down to the quieter one with the preamp, in 0.1 dB steps; the
+    /// preamp never goes above its value at the start, so the test cannot add clipping.
     pub(crate) fn variant_state(&self, variant: Variant) -> Command {
-        self.with_tone(&self.variant_values(variant))
+        let other = match variant {
+            Variant::A => Variant::B,
+            Variant::B => Variant::A,
+        };
+        let bands = self.bands_with(&self.variant_values(variant));
+        let other = self.bands_with(&self.variant_values(other));
+        let excess = self.loudness(&bands) - self.loudness(&other);
+        self.before
+            .command(bands, (excess.max(0.0) * 10.0).round() / 10.0)
+    }
+
+    fn loudness(&self, bands: &[BandState]) -> f64 {
+        Response::of(bands, self.sample_rate).loudness_db()
     }
 
     /// Answer the current round and move on. Does nothing once finished.
@@ -564,18 +583,18 @@ impl ListeningTest {
         TestSummary { lead, changes }
     }
 
-    /// Keep the result.
+    /// Keep the result, with the preamp from before the test.
     pub(crate) fn apply(&self) -> Command {
-        self.with_tone(&self.result())
+        self.before.command(self.bands_with(&self.result()), 0.0)
     }
 
     /// Put back exactly what was there before the test.
     pub(crate) fn discard(&self) -> Command {
-        self.before.command(self.before.bands.clone())
+        self.before.command(self.before.bands.clone(), 0.0)
     }
 
-    fn with_tone(&self, values: &ToneValues) -> Command {
-        self.before.command(values.write(&self.before.bands))
+    fn bands_with(&self, values: &ToneValues) -> Vec<BandState> {
+        values.write(&self.before.bands)
     }
 }
 
@@ -896,7 +915,7 @@ mod tests {
             .cloned()
             .collect();
         assert_eq!(rest, own);
-        assert!((s.preamp_db + 4.25).abs() < 1e-12);
+        assert!(s.preamp_db <= -4.25);
         values(&s)
     }
 
@@ -971,6 +990,7 @@ mod tests {
         let mut s = before.clone();
         run(&mut s, test.apply());
         assert_values(values(&s), expected);
+        assert!((s.preamp_db - before.preamp_db).abs() < 1e-12);
         assert_eq!(s.effects, before.effects);
 
         run(&mut s, test.discard());
@@ -981,6 +1001,33 @@ mod tests {
         let again = test.redo();
         assert_eq!(again.progress(), TestProgress::Round { round: 1, total: 8 });
         assert_values(again.result().0, values(&before));
+    }
+
+    #[test]
+    fn variants_play_equally_loud_without_raising_the_preamp() {
+        let before = state(vec![own_band(200.0, 6.0), ToneSlot::Bass.band(1.0)]);
+        let mut test = ListeningTest::with_seed(&before, 5);
+        for round in 0..ListeningTest::ROUNDS {
+            let [(preamp_a, level_a), (preamp_b, level_b)] = [Variant::A, Variant::B].map(|v| {
+                let mut s = before.clone();
+                run(&mut s, test.variant_state(v));
+                let level = Response::of(&s.bands, s.sample_rate).loudness_db();
+                (s.preamp_db, level)
+            });
+            if round == 0 {
+                assert!((level_a - level_b).abs() > 1.0, "bass is clearly louder");
+            }
+            assert!((preamp_b - preamp_a - (level_a - level_b)).abs() <= 0.1);
+            // The quieter one plays at the starting preamp, the louder one below it.
+            assert!((preamp_a.max(preamp_b) - before.preamp_db).abs() < 1e-12);
+            test.choose(Choice::PreferA);
+        }
+        for cmd in [test.variant_state(Variant::A), test.apply(), test.discard()] {
+            let mut s = before.clone();
+            s.preamp_db = -20.0;
+            run(&mut s, cmd);
+            assert!((s.preamp_db - before.preamp_db).abs() < 1e-12);
+        }
     }
 
     #[test]
