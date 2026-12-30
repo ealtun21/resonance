@@ -4,9 +4,9 @@ use std::rc::Rc;
 
 use gpui::{
     App, AppContext, CursorStyle, DispatchPhase, ElementId, Entity, FocusHandle, Hitbox,
-    HitboxBehavior, HoverListenerMode, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, Role,
-    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div,
+    HitboxBehavior, HoverListenerMode, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce,
+    Role, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div,
     prelude::FluentBuilder,
 };
 
@@ -102,6 +102,7 @@ pub(crate) struct NumberField {
     unit: Option<SharedString>,
     format: Option<Format>,
     parse: Option<Parse>,
+    color: Option<Hsla>,
     speed: Option<f64>,
     min_width: Option<Pixels>,
     label: Option<SharedString>,
@@ -120,6 +121,7 @@ impl NumberField {
             unit: None,
             format: None,
             parse: None,
+            color: None,
             speed: None,
             min_width: None,
             label: None,
@@ -166,6 +168,13 @@ impl NumberField {
     #[must_use]
     pub(crate) fn parse(mut self, parse: impl Fn(&str) -> Option<f64> + 'static) -> Self {
         self.parse = Some(Rc::new(parse));
+        self
+    }
+
+    /// Colour of the value, in place of the one its sign gives it.
+    #[must_use]
+    pub(crate) const fn color(mut self, color: Hsla) -> Self {
+        self.color = Some(color);
         self
     }
 
@@ -396,7 +405,7 @@ impl RenderOnce for NumberField {
             .border(t.size.border)
             .border_color(if editing { t.accent } else { t.border })
             .text_spec(t.role(TextRole::MonoValue))
-            .text_color(color)
+            .text_color(self.color.unwrap_or(color))
             .whitespace_nowrap()
             .role(Role::SpinButton)
             .when_some(self.label, StatefulInteractiveElement::aria_label)

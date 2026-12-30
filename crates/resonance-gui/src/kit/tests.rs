@@ -1915,6 +1915,24 @@ fn a_typed_number_goes_to_its_row_before_the_press_selects_another(cx: &mut Test
 }
 
 #[gpui::test]
+fn a_number_field_takes_the_callers_color(cx: &mut TestAppContext) {
+    let tint = theme::freq_color(1000.0);
+    let (_host, cx) = host(
+        cx,
+        |_, _| (),
+        move |(), _, _| {
+            // The test platform draws no glyphs, but an underline has the colour of its text.
+            div()
+                .underline()
+                .child(NumberField::new("number", 1.0, ValueRange::new(0.0, 2.0, 1.0)).color(tint))
+                .into_any_element()
+        },
+    );
+    let drawn = cx.update(|window, _| window.painted_underlines());
+    assert!(!drawn.is_empty() && drawn.iter().all(|line| line.color == tint));
+}
+
+#[gpui::test]
 fn the_caret_blinks_only_while_its_field_has_focus(cx: &mut TestAppContext) {
     let draws = Rc::new(Cell::new(0_usize));
     let (_host, cx) = host(
