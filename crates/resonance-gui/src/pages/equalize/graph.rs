@@ -263,7 +263,7 @@ fn curves(session: &Session, view: ViewRange) -> Curves {
         Channels::Combined
     };
     let reference = session.reference();
-    let combined = Response::of(bands, sample_rate).sample(view, POINTS);
+    let combined = Response::of(bands, sample_rate).trace(view, POINTS);
     let overlay = reference.overlay(
         &EqInput {
             bands,
@@ -306,7 +306,7 @@ fn curves(session: &Session, view: ViewRange) -> Curves {
         (None, Channels::Combined) => out.lines.push((Line::Eq, combined)),
         (None, Channels::PerChannel { count, .. }) => {
             for channel in 0..count {
-                let points = Response::of_channel(bands, channel, sample_rate).sample(view, POINTS);
+                let points = Response::of_channel(bands, channel, sample_rate).trace(view, POINTS);
                 out.peak = out.peak.max(peak_deviation(&points, &[], 0.0));
                 out.lines
                     .push((Line::Series(SeriesKey::Channel(channel)), points));
