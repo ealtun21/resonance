@@ -183,6 +183,22 @@ pub(crate) fn current(cx: &App) -> Theme {
         .map_or_else(Theme::default, |state| state.theme)
 }
 
+/// Why the picked theme does not have its own colours, for the user.
+pub(crate) fn problem(cx: &App) -> Option<String> {
+    match current(cx) {
+        Theme::MatugenAuto => matugen::problem(),
+        Theme::Nocturne
+        | Theme::NativeAuto
+        | Theme::NativeDark
+        | Theme::NativeLight
+        | Theme::BreezeDark
+        | Theme::Gruvbox
+        | Theme::Nord
+        | Theme::Matrix
+        | Theme::Light => None,
+    }
+}
+
 /// Switches the theme, at the same zoom, and redraws every window.
 pub(crate) fn set_theme(theme: Theme, cx: &mut App) {
     let state = State {

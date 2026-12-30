@@ -100,6 +100,10 @@ impl Equalize {
         }
     }
 
+    pub(crate) fn take_tour(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tour.update(cx, |tour, cx| tour.open(window, cx));
+    }
+
     /// Undo brings the bands back, but not which one was selected with them.
     fn keep_selection(&mut self, cx: &mut Context<Self>) {
         let model = self.app.model(cx);

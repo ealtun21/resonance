@@ -22,7 +22,7 @@ use crate::model::library::QuitDecision;
 use crate::model::prefs::{Page, UiMode, WindowSize, ZoomStep};
 use crate::model::{Connection, Model, StatusKind};
 use crate::pages::effects::Effects;
-use crate::pages::equalize::Equalize;
+use crate::pages::equalize::{Equalize, tour};
 use crate::pages::mixer::Mixer;
 use crate::pages::presets::Presets;
 use crate::pages::setup::Setup;
@@ -385,8 +385,35 @@ impl Shell {
     }
 
     fn show_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        dialogs::help::open(&self.app, window, cx);
+        let take_tour = cx.listener(|this, (), window, cx| this.take_tour(window, cx));
+        let take_tour = move |window: &mut Window, cx: &mut App| take_tour(&(), window, cx);
+        dialogs::help::open(&self.app, take_tour, window, cx);
         self.opened(Own::Help, cx);
+    }
+
+    /// Start the tour of the graph from wherever the user is, or say what keeps it from starting.
+    fn take_tour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let obstacle = if self.dialogs.read(cx).open_dialogs() > 0 {
+            Some("Close this dialog first, then take the tour from Help")
+        } else if !matches!(
+            self.app.model(cx).connection(),
+            Connection::Connected(_) | Connection::Reconnecting(_)
+        ) {
+            Some("Start the daemon first, then take the tour from Help")
+        } else if !tour::has_room(window, cx) {
+            Some("The window is too low for the tour: make it taller or the interface smaller")
+        } else {
+            None
+        };
+        if let Some(obstacle) = obstacle {
+            dialog::toast(obstacle, ToastTone::Info, cx);
+            return;
+        }
+        self.app
+            .update(cx, |session| session.set_mode(UiMode::Advanced));
+        self.show_page(Page::Equalize, window, cx);
+        self.equalize
+            .update(cx, |page, cx| page.take_tour(window, cx));
     }
 
     fn toggle_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {

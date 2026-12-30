@@ -1,7 +1,7 @@
 //! Matugen / pywal colour file: where it lives, how it is read and how its slots map.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use super::color::Srgb;
@@ -18,6 +18,37 @@ fn files() -> Vec<PathBuf> {
 
 fn source() -> Option<PathBuf> {
     files().into_iter().find(|path| path.is_file())
+}
+
+/// Why there are no colours to take, for the user; `None` when there are.
+pub(crate) fn problem() -> Option<String> {
+    load()
+        .is_none()
+        .then(|| problem_with(&files(), std::env::var_os("HOME").as_ref().map(Path::new)))
+}
+
+fn problem_with(files: &[PathBuf], home: Option<&Path>) -> String {
+    let name = |path: &PathBuf| match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    };
+    files.iter().find(|path| path.is_file()).map_or_else(
+        || {
+            let names: Vec<_> = files.iter().map(name).collect();
+            format!(
+                "No colors file yet: Matugen (auto) looks for {}. Until there is one, it looks \
+                 like Native (auto).",
+                names.join(" or ")
+            )
+        },
+        |path| {
+            format!(
+                "No colors found in {}. Until there are some, Matugen (auto) looks like \
+                 Native (auto).",
+                name(path)
+            )
+        },
+    )
 }
 
 /// Modification time of the active colour file; a change means "reload".
@@ -140,6 +171,18 @@ mod tests {
             "color8": "#414868", "color15": "#c0caf5"
         }
     }"##;
+
+    #[test]
+    fn the_user_is_told_which_file_is_missing_or_empty() {
+        let home = tempfile::tempdir().unwrap();
+        let files = [".config/colors.json", ".cache/colors.json"].map(|f| home.path().join(f));
+        let missing = problem_with(&files, Some(home.path()));
+        assert!(missing.contains("looks for ~/.config/colors.json or ~/.cache/colors.json."));
+        std::fs::create_dir(home.path().join(".cache")).unwrap();
+        std::fs::write(&files[1], "{}").unwrap();
+        let empty = problem_with(&files, Some(home.path()));
+        assert!(empty.starts_with("No colors found in ~/.cache/colors.json."));
+    }
 
     #[test]
     fn preceding_key_finds_the_nearest_quoted_name() {
