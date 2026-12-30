@@ -211,7 +211,7 @@ fn one_curve_for_the_eq_or_one_per_channel() {
     session.set_mode(UiMode::Advanced);
     let split = curves(&session, ViewRange::FULL);
     let channel = |c| Line::Series(SeriesKey::Channel(c));
-    assert_eq!(lines(&split), [channel(0), channel(1)]);
+    assert_eq!(lines(&split), [channel(1), channel(0)]);
     assert_eq!(split.legend.len(), 2);
     // The fourth band is on the left channel only: the two curves differ.
     assert_ne!(split.lines[0].1, split.lines[1].1);
@@ -244,6 +244,49 @@ fn the_reference_adds_its_curves_under_the_eq() {
     let split = curves(&session, ViewRange::FULL);
     assert!(!lines(&split).contains(&Line::Eq));
     assert!(lines(&split).contains(&series(SeriesKey::ChannelResult(1))));
+}
+
+#[test]
+fn the_lock_guide_keeps_off_the_labels() {
+    let t = Tokens::default();
+    let bounds = Bounds::new(point(px(80.0), px(110.0)), size(px(800.0), px(400.0)));
+    let area = plot_area(bounds, &t);
+    let node = area.center();
+    let (top, bottom) = lock_guide(Axis::Frequency, node, area, &t);
+    assert!(top.y >= area.top() && bottom.y + t.size.curve <= area.bottom());
+    assert_eq!((top.x, bottom.x), (node.x, node.x));
+    let (left, right) = lock_guide(Axis::Gain, node, area, &t);
+    assert!(left.x >= gutter(bounds, &t) && right.x < area.right());
+    assert_eq!((left.y, right.y), (node.y, node.y));
+}
+
+#[test]
+fn the_axis_ignores_the_depth_of_a_stop_band() {
+    let mut session = Session::sample();
+    for reference in [false, true] {
+        if reference {
+            session.reference_mut().apply_demo();
+        }
+        let before = curves(&session, ViewRange::FULL).peak;
+        session.model.add_band(BandType::HighPass, 254.0, 0.0, 0.7);
+        let index = session.model.selected_band().expect("the new band").0;
+        session.model.set_band_slope(index, 24);
+        let filtered = curves(&session, ViewRange::FULL);
+        // The slope is there, but the axis stays where the other bands need it.
+        let deepest = filtered.lines.iter().flat_map(|(_, points)| points);
+        assert!(deepest.map(|p| p.1).fold(0.0, f64::min) < -50.0);
+        assert!(
+            close(filtered.peak, before, 0.5),
+            "{} {before}",
+            filtered.peak
+        );
+
+        // A filter that rises at its corner does count.
+        session.model.set_band_slope(index, 12);
+        session.model.set_band_q(index, 20.0);
+        assert!(curves(&session, ViewRange::FULL).peak > before + 5.0);
+        session.model.remove_band(index);
+    }
 }
 
 // ── In a window ────────────────────────────────────────────────────────────
@@ -342,8 +385,7 @@ impl Bench<'_> {
 }
 
 /// The graph on its page, where the keys and the other band controls are.
-fn page(cx: &mut TestAppContext) -> Bench<'_> {
-    let mut session = Session::sample();
+fn page(cx: &mut TestAppContext, mut session: Session) -> Bench<'_> {
     session.set_mode(UiMode::Advanced);
     let (app, page, cx) = testing::open(cx, session, Equalize::new);
     let plot = page.read_with(cx, |page, cx| page.graph.read(cx).plot.clone());
@@ -685,6 +727,34 @@ fn each_channel_has_a_legend_row(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_shared_curve_is_drawn_once_in_the_accent(cx: &mut TestAppContext) {
+    let mut session = Session::sample();
+    session.set_mode(UiMode::Advanced);
+    let mut state = demo::state();
+    for band in &mut state.bands {
+        band.channels = resonance_ipc::ChannelMask::ALL;
+    }
+    session.connect(state);
+    let bench = bench(cx, session);
+    let drawn = |bench: &Bench| {
+        bench.plot.read_with(bench.cx, |plot, cx| {
+            let lines = plot.curves.lines.iter().map(|(line, _)| *line);
+            lines
+                .filter(|line| !plot.is_hidden(*line, cx) && !plot.is_covered(*line, cx))
+                .collect::<Vec<_>>()
+        })
+    };
+    let channel = |c| Line::Series(SeriesKey::Channel(c));
+    assert_eq!(drawn(&bench), [channel(0)]);
+    bench.cx.update(|_, cx| {
+        assert_eq!(line_color(channel(0), cx.theme()), cx.theme().accent);
+    });
+    // With the first one hidden the other shows.
+    click(bench.cx, "legend-0");
+    assert_eq!(drawn(&bench), [channel(1)]);
+}
+
+#[gpui::test]
 fn a_meter_frame_repaints_only_the_spectrum(cx: &mut TestAppContext) {
     let bench = bench(cx, Session::sample());
     let counts = |bench: &Bench| {
@@ -770,7 +840,7 @@ fn the_axis_waits_for_the_release_of_a_dragged_node(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_band_is_not_removed_while_the_pointer_holds_a_node(cx: &mut TestAppContext) {
-    let mut bench = page(cx);
+    let mut bench = page(cx, Session::sample());
     let before = bench.bands();
     let node = bench.node(1);
     for (button, release) in [
@@ -847,53 +917,80 @@ fn a_double_click_that_starts_on_a_control_adds_no_band(cx: &mut TestAppContext)
     assert_eq!(bench.bands().len(), before.len() + 1);
 }
 
+/// Eight channels with a reference: a legend of eleven rows.
+fn surround() -> Session {
+    let mut session = Session::sample();
+    session.connect(DaemonState {
+        channels: 8,
+        channel_layout: resonance_ipc::default_channel_layout(8),
+        ..demo::state()
+    });
+    session.set_mode(UiMode::Advanced);
+    session.reference_mut().apply_demo();
+    session
+}
+
+fn resize(bench: &mut Bench, width: f32, height: f32) {
+    bench.cx.simulate_resize(size(px(width), px(height)));
+    bench.cx.run_until_parked();
+}
+
+fn hides_measured(bench: &Bench) -> bool {
+    let measured = SeriesKey::Measured;
+    bench
+        .cx
+        .read(|cx| bench.app.read(cx).reference().is_series_hidden(measured))
+}
+
 #[gpui::test]
-fn the_legend_stays_inside_a_low_plot(cx: &mut TestAppContext) {
-    for (width, height) in [(700.0, 230.0), (1400.0, 230.0)] {
-        let mut session = Session::sample();
-        session.connect(resonance_ipc::DaemonState {
-            channels: 8,
-            channel_layout: resonance_ipc::default_channel_layout(8),
-            ..demo::state()
-        });
-        session.set_mode(UiMode::Advanced);
-        session.reference_mut().apply_demo();
-        let mut bench = bench(cx, session);
-        bench.cx.simulate_resize(size(px(width), px(height)));
-        bench.cx.run_until_parked();
+fn a_long_legend_scrolls_inside_the_plot(cx: &mut TestAppContext) {
+    let mut bench = page(cx, surround());
+    resize(&mut bench, 1400.0, 560.0);
+    let plot = bounds(bench.cx, "graph-plot");
+    let legend = bounds(bench.cx, "graph-legend");
+    assert!(
+        legend.top() >= plot.top() && legend.bottom() <= plot.bottom(),
+        "{legend:?} {plot:?}"
+    );
 
-        let plot = bounds(bench.cx, "graph-plot");
-        let legend = bounds(bench.cx, "graph-legend");
-        assert!(
-            legend.top() >= plot.top() && legend.bottom() <= plot.bottom(),
-            "{legend:?} {plot:?}"
-        );
-        assert!(legend.left() >= plot.left());
-
-        // The last row comes into view with the wheel, and its eye works.
-        let rows = bench
-            .plot
-            .read_with(bench.cx, |plot, _| plot.curves.legend.len());
-        assert_eq!(rows, 11);
-        for _ in 0..10 {
-            bench.wheel(legend.center(), -3.0);
-        }
-        bench.cx.run_until_parked();
-        assert_eq!(bench.view(), ViewRange::FULL);
-        let last = bounds(bench.cx, "legend-10");
-        assert!(
-            last.top() >= legend.top() && last.bottom() <= legend.bottom(),
-            "{last:?} {legend:?}"
-        );
-        click(bench.cx, "legend-10");
-        assert!(bench.cx.read(|cx| {
-            bench
-                .app
-                .read(cx)
-                .reference()
-                .is_series_hidden(SeriesKey::Measured)
-        }));
+    // The last row comes into view with the wheel, and its eye works.
+    for _ in 0..10 {
+        bench.wheel(legend.center(), -3.0);
     }
+    bench.cx.run_until_parked();
+    assert_eq!(bench.view(), ViewRange::FULL);
+    let last = bounds(bench.cx, "legend-10");
+    assert!(
+        last.top() >= legend.top() && last.bottom() <= legend.bottom(),
+        "{last:?} {legend:?}"
+    );
+    click(bench.cx, "legend-10");
+    assert!(hides_measured(&bench));
+}
+
+#[gpui::test]
+fn a_small_plot_has_its_legend_behind_a_button(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, surround());
+    // Low, then high enough but too narrow for a strip of this many rows.
+    for (width, height) in [(1400.0, 500.0), (900.0, 700.0)] {
+        resize(&mut bench, width, height);
+        assert!(!shown(bench.cx, "graph-legend"));
+        let button = bounds(bench.cx, "graph-legend-open");
+        assert!(button.size.width < px(40.0) && button.size.height < px(40.0));
+
+        // It stays open for more than one eye, and Escape closes it.
+        click(bench.cx, "graph-legend-open");
+        bench.cx.run_until_parked();
+        click(bench.cx, "legend-10");
+        assert!(hides_measured(&bench));
+        click(bench.cx, "legend-10");
+        assert!(!hides_measured(&bench));
+        press(bench.cx, "escape");
+        bench.cx.run_until_parked();
+        assert!(!shown(bench.cx, "graph-legend"));
+    }
+    resize(&mut bench, 1400.0, 900.0);
+    assert!(shown(bench.cx, "graph-legend") && !shown(bench.cx, "graph-legend-open"));
 }
 
 #[gpui::test]

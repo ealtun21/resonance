@@ -410,7 +410,10 @@ impl SpectrumEnvelope {
 /// dynamics are not reflected.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Response {
-    sections: Vec<BiquadCoeffs>,
+    /// Of the bands with a gain.
+    shaping: Vec<BiquadCoeffs>,
+    /// Of the pass, notch and all-pass filters.
+    filters: Vec<BiquadCoeffs>,
     sample_rate: f64,
 }
 
@@ -431,33 +434,40 @@ impl Response {
     }
 
     fn cascade<'a>(bands: impl Iterator<Item = &'a BandState>, sample_rate: f64) -> Self {
-        let sections = bands
-            // A band at or above Nyquist does not build; the daemon holds it inert as well.
-            .filter_map(|b| {
-                ApoFilter::builder()
-                    .filter_type(b.band_type.into())
-                    .freq(b.freq)
-                    .gain_db(b.gain_db)
-                    .q(b.q)
-                    .slope_db_oct(b.slope_db_oct)
-                    .channels(1)
-                    .sample_rate(sample_rate)
-                    .build()
-                    .ok()
-            })
-            .flat_map(|f| f.sections().copied().collect::<Vec<_>>())
-            .collect();
-        Self {
-            sections,
+        let mut out = Self {
             sample_rate,
+            ..Self::default()
+        };
+        for b in bands {
+            // A band at or above Nyquist does not build; the daemon holds it inert as well.
+            let Ok(filter) = ApoFilter::builder()
+                .filter_type(b.band_type.into())
+                .freq(b.freq)
+                .gain_db(b.gain_db)
+                .q(b.q)
+                .slope_db_oct(b.slope_db_oct)
+                .channels(1)
+                .sample_rate(sample_rate)
+                .build()
+            else {
+                continue;
+            };
+            let sections = if uses_gain(b.band_type) {
+                &mut out.shaping
+            } else {
+                &mut out.filters
+            };
+            sections.extend(filter.sections().copied());
         }
+        out
     }
 
     /// Gain in dB at `hz`.
     pub(crate) fn db_at(&self, hz: f64) -> f64 {
-        if self.sections.is_empty() {
-            return 0.0;
-        }
+        self.sum_db(self.shaping.iter().chain(&self.filters), hz)
+    }
+
+    fn sum_db<'a>(&self, sections: impl Iterator<Item = &'a BiquadCoeffs>, hz: f64) -> f64 {
         // Hold the value at Nyquist above it: the formula would mirror the curve back.
         let w = (std::f64::consts::TAU * hz / self.sample_rate).min(std::f64::consts::PI);
         let (s1, c1) = w.sin_cos();
@@ -467,8 +477,7 @@ impl Response {
             let im = b1 * s1 + b2 * s2;
             (re * re + im * im).max(MIN_POWER)
         };
-        self.sections
-            .iter()
+        sections
             .map(|c| 10.0 * (power(c.b0, c.b1, c.b2) / power(1.0, c.a1, c.a2)).log10())
             .sum()
     }
@@ -495,11 +504,12 @@ impl Response {
             .collect()
     }
 
-    /// Mean level over the audible band, for comparing shapes.
+    /// Mean level over the audible band, for comparing shapes. Pass filters do not count: the
+    /// depth of a stop band says nothing about the level of what passes.
     pub(crate) fn mean_db(&self) -> f64 {
         const N: usize = 96;
         log_grid(ViewRange::FULL, N)
-            .map(|log_f| self.db_at(10f64.powf(log_f)))
+            .map(|log_f| self.sum_db(self.shaping.iter(), 10f64.powf(log_f)))
             .sum::<f64>()
             / N as f64
     }
@@ -623,6 +633,17 @@ mod tests {
         near(Response::of(&[half], FINE_RATE).loudness_db(), 7.4, 0.2);
         let outside = band(BandType::Peaking, 20.0, 12.0, 8.0);
         near(Response::of(&[outside], RATE).loudness_db(), 0.0, 0.05);
+    }
+
+    #[test]
+    fn a_pass_filter_does_not_change_the_mean_level() {
+        let shape = band(BandType::LowShelf, 200.0, 6.0, 0.7);
+        let cut = sloped(BandType::HighPass, 254.0, 0.0, 24);
+        let plain = Response::of(std::slice::from_ref(&shape), RATE);
+        let filtered = Response::of(&[cut, shape], RATE);
+        assert!(plain.mean_db() > 1.0);
+        near(filtered.mean_db(), plain.mean_db(), 1e-9);
+        assert!(filtered.db_at(50.0) < -40.0);
     }
 
     #[test]

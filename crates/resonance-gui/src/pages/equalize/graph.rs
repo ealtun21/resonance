@@ -8,13 +8,14 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, BorderStyle, Bounds, Context, Corners, CursorStyle, DispatchPhase, Div, ElementId, Entity,
-    FocusHandle, Font, Global, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Path, PathBuilder, Pixels, Point,
-    Render, Role, ScrollEvent, ShapedLine, SharedString, StyleRefinement, Task, TextAlign, TextRun,
-    Toggled, WeakEntity, Window, canvas, div, fill, font, point, prelude::*, quad, size,
+    App, BorderStyle, Bounds, ContentMask, Context, Corners, CursorStyle, DispatchPhase, Div,
+    ElementId, Entity, FocusHandle, Font, Global, Hitbox, HitboxBehavior, Hsla, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Path, PathBuilder,
+    Pixels, Point, Render, Role, ScrollEvent, ShapedLine, SharedString, Stateful, StyleRefinement,
+    Task, TextAlign, TextRun, Toggled, WeakEntity, Window, canvas, div, fill, font, point,
+    prelude::*, quad, size,
 };
-use resonance_ipc::{BandState, BandType};
+use resonance_ipc::{BandState, BandType, DaemonState};
 
 use crate::app::AppHandle;
 use crate::curve::{
@@ -23,8 +24,8 @@ use crate::curve::{
     node_position, peak_deviation, uses_gain,
 };
 use crate::icons::{Icon, icon};
-use crate::kit::{self, IconButton, Pill, ScrollArea};
-use crate::model::actions::{Axis, GAIN_DB, Q};
+use crate::kit::{self, Align, IconButton, Pill, Popover, ScrollArea};
+use crate::model::actions::{Axis, GAIN_DB, Q, Switch};
 use crate::model::event::Changes;
 use crate::model::format;
 use crate::model::labels::{self, AdvancedFeature};
@@ -49,6 +50,8 @@ const NEW_BAND_Q: f64 = 1.4;
 const TIE_SLACK_PX: f64 = 2.0;
 /// Progress of the normalised view from which the "target" tag shows.
 const TARGET_TAG_FROM: f64 = 0.02;
+/// Most legend rows that fit side by side over a narrow plot.
+const STRIP_ROWS: usize = 5;
 /// Meter frames stop in silence: the bars then fall on their own at this pace.
 const FALL_STEP: Duration = Duration::from_millis(40);
 /// A bar this close to its level has arrived.
@@ -72,6 +75,32 @@ fn plot_area(bounds: Bounds<Pixels>, t: &Tokens) -> Bounds<Pixels> {
         point(bounds.left(), bounds.top() + t.space.s18),
         point(bounds.right(), bounds.bottom() - foot(t)),
     )
+}
+
+/// Where the plot is free of the dB labels, which have the left edge to themselves.
+fn gutter(bounds: Bounds<Pixels>, t: &Tokens) -> Pixels {
+    bounds.left() + t.space.s16 * 2.0
+}
+
+/// The ends of the guide through a locked node. It stays inside the labels: the region words
+/// above the plot, the frequencies below it, the dB at the left.
+fn lock_guide(
+    held: Axis,
+    node: Point<Pixels>,
+    area: Bounds<Pixels>,
+    t: &Tokens,
+) -> (Point<Pixels>, Point<Pixels>) {
+    let inset = t.space.s2;
+    match held {
+        Axis::Frequency => (
+            point(node.x, area.top() + inset),
+            point(node.x, area.bottom() - inset),
+        ),
+        Axis::Gain => (
+            point(gutter(area, t), node.y),
+            point(area.right() - inset, node.y),
+        ),
+    }
 }
 
 fn float(pixels: Pixels) -> f64 {
@@ -269,11 +298,34 @@ struct Curves {
 }
 
 fn curves(session: &Session, view: ViewRange) -> Curves {
-    let model = &session.model;
-    let Some(state) = model.state() else {
+    let Some(state) = session.model.state() else {
         return Curves::default();
     };
-    let (bands, sample_rate) = (state.bands.as_slice(), state.sample_rate);
+    let mut out = curves_of(session, state, &state.bands, view);
+    // A stop band has no floor to show: the axis fits what the bands with a gain do, and
+    // whatever rises above that. The slope of a filter runs off the bottom.
+    let (shaping, filters): (Vec<_>, Vec<_>) = state
+        .bands
+        .iter()
+        .cloned()
+        .partition(|band| uses_gain(band.band_type));
+    if filters.iter().any(|band| band.enabled) {
+        let points = out.lines.iter().flat_map(|(_, points)| points);
+        let top = points.map(|&(_, db)| db).fold(0.0, f64::max);
+        out.peak = curves_of(session, state, &shaping, view).peak.max(top);
+    }
+    out
+}
+
+/// The curves with `bands` in place of those of `state`.
+fn curves_of(
+    session: &Session,
+    state: &DaemonState,
+    bands: &[BandState],
+    view: ViewRange,
+) -> Curves {
+    let model = &session.model;
+    let sample_rate = state.sample_rate;
     let channels = if model.shows(AdvancedFeature::Channels) {
         Channels::PerChannel {
             count: state.channels,
@@ -315,8 +367,13 @@ fn curves(session: &Session, view: ViewRange) -> Curves {
                 .extend(overlay.target.map(|p| series(SeriesKey::Target, p)));
             out.lines
                 .extend(overlay.measured.map(|p| series(SeriesKey::Measured, p)));
-            out.lines
-                .extend(overlay.results.into_iter().map(|(key, p)| series(key, p)));
+            out.lines.extend(
+                overlay
+                    .results
+                    .into_iter()
+                    .rev()
+                    .map(|(key, p)| series(key, p)),
+            );
             // With one result the EQ itself stays in view, as its nodes do.
             if channels == Channels::Combined {
                 out.lines.push((Line::Eq, combined));
@@ -325,7 +382,8 @@ fn curves(session: &Session, view: ViewRange) -> Curves {
         }
         (None, Channels::Combined) => out.lines.push((Line::Eq, combined)),
         (None, Channels::PerChannel { count, .. }) => {
-            for channel in 0..count {
+            // The first channel, in the accent, goes on top: a curve they share is drawn in it.
+            for channel in (0..count).rev() {
                 let points =
                     Response::of_channel(bands, channel, sample_rate).trace(view, EQ_POINTS);
                 out.peak = out.peak.max(peak_deviation(&points, &[], 0.0));
@@ -499,8 +557,7 @@ fn paint_regions(
     cx: &mut App,
 ) {
     let spec = t.role(TextRole::MonoAxis);
-    // The dB labels have the left edge to themselves.
-    let gutter = bounds.left() + t.space.s16 * 2.0;
+    let gutter = gutter(bounds, t);
     let mut names = Vec::new();
     let mut regions = Vec::new();
     for (index, region) in TONAL_REGIONS.iter().enumerate() {
@@ -1250,7 +1307,12 @@ impl Plot {
         self.drawn.update(self.revision, &frame, &self.curves, t);
         paint_regions(bounds, &frame, t, window, cx);
         paint_grid(bounds, &frame, &self.axis, t, window, cx);
-        self.paint_curves(t, window, cx);
+        // The slope of a pass filter leaves the plot; the frequency labels are under it.
+        let curves =
+            Bounds::from_corners(bounds.origin, point(bounds.right(), frame.area.bottom()));
+        window.with_content_mask(Some(ContentMask { bounds: curves }), |window| {
+            self.paint_curves(t, window, cx);
+        });
         if let Gesture::Range { from, to } = self.gesture {
             let picked = Bounds::from_corners(
                 point(frame.x(from.min(to)), bounds.top()),
@@ -1279,6 +1341,15 @@ impl Plot {
         }
     }
 
+    /// Whether a curve that is drawn later runs exactly over this one, as those of channels
+    /// with the same bands do. Drawn as well, its soft edge would tint the one on top.
+    fn is_covered(&self, line: Line, cx: &App) -> bool {
+        let mut from = self.curves.lines.iter().skip_while(|(l, _)| *l != line);
+        from.next().is_some_and(|(_, points)| {
+            from.any(|(above, other)| other == points && !self.is_hidden(*above, cx))
+        })
+    }
+
     fn paint_curves(&self, t: &Tokens, window: &mut Window, cx: &App) {
         if let Some(ribbon) = &self.drawn.ribbon
             && self.shows_bounds(cx)
@@ -1286,7 +1357,7 @@ impl Plot {
             window.paint_path(ribbon.clone(), t.accent_tint(Tint::Bounds));
         }
         for (line, path) in &self.drawn.lines {
-            if self.is_hidden(*line, cx) {
+            if self.is_hidden(*line, cx) || self.is_covered(*line, cx) {
                 continue;
             }
             let color = line_color(*line, t);
@@ -1320,18 +1391,11 @@ impl Plot {
         else {
             return;
         };
-        let (inset, cap, thick) = (t.space.s2, t.space.s10, t.size.curve);
-        let (from, to, cap) = match lock.held {
-            Axis::Frequency => (
-                point(at.x, bounds.top() + inset),
-                point(at.x, bounds.bottom() - inset),
-                size(cap, thick),
-            ),
-            Axis::Gain => (
-                point(bounds.left() + inset, at.y),
-                point(bounds.right() - inset, at.y),
-                size(thick, cap),
-            ),
+        let (cap, thick) = (t.space.s10, t.size.curve);
+        let (from, to) = lock_guide(lock.held, at, frame.area, t);
+        let cap = match lock.held {
+            Axis::Frequency => size(cap, thick),
+            Axis::Gain => size(thick, cap),
         };
         let color = Tint::Outline.of(t.text);
         let mut guide = PathBuilder::stroke(thick).dash_array(&t.size.curve_dash);
@@ -1424,75 +1488,62 @@ impl Plot {
         .size_full()
     }
 
+    /// The curves by name, each with an eye. Where they would take too much of the plot, one
+    /// button opens them.
     fn legend(
         &self,
         t: &Tokens,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        // In a narrow window a column would cover the curves: one strip along the top does not.
-        let plot = window.viewport_size().width - t.height.rail;
-        let narrow = plot < t.size.card_min_w * 3.0;
-        if self.curves.legend.is_empty() {
-            return None;
-        }
         let rows: Vec<_> = self
             .curves
             .legend
             .iter()
-            .enumerate()
-            .map(|(row, (line, label))| {
-                let line = *line;
-                let hidden = self.is_hidden(line, cx);
-                let id = ElementId::from(("legend", row));
-                let focus = kit::focus_handle(&id, window, cx);
-                let (eye, tone) = if hidden {
-                    (Icon::EyeSlash, t.neutral.s600)
-                } else {
-                    (Icon::Eye, t.neutral.s300)
-                };
-                div()
-                    .id(id)
-                    .track_focus(&focus)
-                    .debug_selector(move || format!("legend-{row}"))
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(t.space.s6)
-                    .h(t.size.slider_box)
-                    .px(t.space.s6)
-                    .rounded(t.radius.small)
-                    .cursor_pointer()
-                    .text_spec(t.role(TextRole::Legend))
-                    .text_color(tone)
-                    .whitespace_nowrap()
-                    .role(Role::Button)
-                    .aria_label(label.clone())
-                    .aria_toggled(if hidden {
-                        Toggled::False
-                    } else {
-                        Toggled::True
-                    })
-                    .hover(|s| s.bg(Tint::Active.of(t.neutral.s400)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(line, cx)))
-                    .child(icon(eye).size(t.size.icon_sm).color(tone))
-                    .child(swatch(line, t).when(hidden, |s| s.opacity(t.disabled_opacity)))
-                    .child(label.clone())
-                    .children(kit::focus_ring(&focus, t.radius.small, window, cx))
+            .map(|(line, label)| LegendRow {
+                line: *line,
+                label: label.clone(),
+                shown: Switch::from(!self.is_hidden(*line, cx)),
             })
             .collect();
+        if rows.is_empty() {
+            return None;
+        }
+        let plot = cx.entity();
+        // In a narrow window a column would cover the curves: one strip along the top does not.
+        let width = window.viewport_size().width - t.height.rail;
+        let narrow = width < t.size.card_min_w * 3.0;
+        let at = div()
+            .absolute()
+            .top(t.space.s18 + t.space.s6)
+            .right(t.space.s10);
+        if is_low(window, t) || narrow && rows.len() > STRIP_ROWS {
+            let button =
+                IconButton::new("legend-open", Icon::Eye, "Show or hide curves").bordered();
+            let list = Popover::new("legend-list", button)
+                .align(Align::End)
+                .content(move |window, cx| {
+                    let rows = legend_rows(rows, &plot, window, cx);
+                    div()
+                        .debug_selector(|| "graph-legend".into())
+                        .flex()
+                        .flex_col()
+                        .p(cx.theme().space.s4)
+                        .children(rows)
+                });
+            return Some(
+                at.occlude()
+                    .debug_selector(|| "graph-legend-open".into())
+                    .bg(t.card)
+                    .rounded(t.radius.field)
+                    .child(list),
+            );
+        }
         let rows = div()
             .flex()
-            .map(|legend| {
-                if narrow {
-                    // Clear of the dB labels; more rows than fit one line wrap.
-                    legend.flex_wrap().justify_end().max_w(plot * 0.8)
-                } else {
-                    legend.flex_col()
-                }
-            })
+            .when(!narrow, Styled::flex_col)
             .p(t.space.s4)
-            .children(rows);
+            .children(legend_rows(rows, &plot, window, cx));
         let legend = div()
             .occlude()
             .debug_selector(|| "graph-legend".into())
@@ -1505,16 +1556,7 @@ impl Plot {
             .rounded(t.radius.control)
             .child(ScrollArea::new("legend-rows").min_h_0().child(rows));
         // As tall as the plot, so that a legend with more rows than fit scrolls.
-        Some(
-            div()
-                .absolute()
-                .top(t.space.s18 + t.space.s6)
-                .bottom(foot(t))
-                .right(t.space.s10)
-                .flex()
-                .flex_col()
-                .child(legend),
-        )
+        Some(at.bottom(foot(t)).flex().flex_col().child(legend))
     }
 
     /// A hover target on the node under the pointer: it carries the node's tooltip.
@@ -1574,8 +1616,7 @@ impl Plot {
 
     /// The way into the tour. Once that was seen, the curve of a low window needs the room more.
     fn tour_pill(&self, t: &Tokens, window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
-        let low = window.viewport_size().height < t.size.dialog_tall_h;
-        if low && self.app.model(cx).prefs().tour_seen {
+        if is_low(window, t) && self.app.model(cx).prefs().tour_seen {
             return None;
         }
         let tour = self.tour.clone();
@@ -1598,6 +1639,62 @@ impl Plot {
                 .child(pill),
         )
     }
+}
+
+/// Whether the window leaves the plot so little height that nothing may lie on it for good.
+fn is_low(window: &Window, t: &Tokens) -> bool {
+    window.viewport_size().height < t.size.dialog_tall_h
+}
+
+struct LegendRow {
+    line: Line,
+    label: SharedString,
+    shown: Switch,
+}
+
+fn legend_rows(
+    rows: Vec<LegendRow>,
+    plot: &Entity<Plot>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<Stateful<Div>> {
+    let t = cx.theme().clone();
+    rows.into_iter()
+        .enumerate()
+        .map(|(row, LegendRow { line, label, shown })| {
+            let id = ElementId::from(("legend", row));
+            let focus = kit::focus_handle(&id, window, cx);
+            let (eye, tone, toggled) = match shown {
+                Switch::On => (Icon::Eye, t.neutral.s300, Toggled::True),
+                Switch::Off => (Icon::EyeSlash, t.neutral.s600, Toggled::False),
+            };
+            let plot = plot.clone();
+            div()
+                .id(id)
+                .track_focus(&focus)
+                .debug_selector(move || format!("legend-{row}"))
+                .relative()
+                .flex()
+                .items_center()
+                .gap(t.space.s6)
+                .h(t.size.slider_box)
+                .px(t.space.s6)
+                .rounded(t.radius.small)
+                .cursor_pointer()
+                .text_spec(t.role(TextRole::Legend))
+                .text_color(tone)
+                .whitespace_nowrap()
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .aria_toggled(toggled)
+                .hover(|s| s.bg(Tint::Active.of(t.neutral.s400)))
+                .on_click(move |_, _, cx| plot.update(cx, |plot, cx| plot.toggle(line, cx)))
+                .child(icon(eye).size(t.size.icon_sm).color(tone))
+                .child(swatch(line, &t).when(!shown.is_on(), |s| s.opacity(t.disabled_opacity)))
+                .child(label)
+                .children(kit::focus_ring(&focus, t.radius.small, window, cx))
+        })
+        .collect()
 }
 
 /// The legend's sample of a line.

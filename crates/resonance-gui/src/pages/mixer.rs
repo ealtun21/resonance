@@ -628,6 +628,13 @@ impl Mixer {
             .iter()
             .enumerate()
             .filter(|(channel, _)| !self.hidden.contains(channel))
+            // One that runs exactly under another would only tint its soft edge.
+            .filter(|(channel, curve)| {
+                let mut before = curves.channels.iter().enumerate().take(*channel);
+                !before.any(|(c, over)| over.points == curve.points && !self.hidden.contains(&c))
+            })
+            // The first channel, in the accent, goes on top.
+            .rev()
             .fold(
                 MiniPlot::new("channel-response")
                     .h(t.size.channel_plot)
@@ -638,13 +645,7 @@ impl Mixer {
                     .mark(0.9, "10k")
                     .label("EQ response of each channel"),
                 |plot, (channel, curve)| {
-                    let series = Series::new(curve.points.clone()).color(color(channel));
-                    // Dashes keep the channel under it visible where two are the same.
-                    plot.series(if channel % 2 == 1 {
-                        series.dashed()
-                    } else {
-                        series
-                    })
+                    plot.series(Series::new(curve.points.clone()).color(color(channel)))
                 },
             );
         let legend: Vec<(usize, SharedString, Hsla)> = curves

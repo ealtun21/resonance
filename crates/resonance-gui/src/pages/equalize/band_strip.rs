@@ -9,7 +9,8 @@ use resonance_ipc::BandState;
 use super::band_editor::{audition_icon, edit_frequency, uses_gain};
 use super::graph::in_gesture;
 use crate::app::AppHandle;
-use crate::kit::{Chip, ScrollArea};
+use crate::icons::Icon;
+use crate::kit::{Chip, IconButton, ScrollArea};
 use crate::model::Model;
 use crate::model::event::Changes;
 use crate::model::format;
@@ -28,6 +29,14 @@ actions!(
 );
 
 const CONTEXT: &str = "BandStrip";
+
+/// A flat EQ, as one undo step.
+fn remove_all_bands(model: &mut Model) {
+    if let Some(mut chain) = model.chain_snapshot() {
+        chain.bands.clear();
+        model.restore("removed all bands".into(), chain);
+    }
+}
 
 /// `PK 285Hz`
 fn chip_label(band: &BandState) -> String {
@@ -166,6 +175,24 @@ impl Render for BandStrip {
         // The scroll area clips: it reaches into the margins around it so that focus rings
         // and the scrollbar have room, and the chips still line up with the card.
         let (room, below) = (t.space.s5, t.space.s10);
+        let clear = (!bands.is_empty()).then(|| {
+            let app = self.app.clone();
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .debug_selector(|| "bands-remove-all".into())
+                .child(
+                    IconButton::new("bands-remove-all", Icon::Trash, "Remove all bands")
+                        .bordered()
+                        .danger()
+                        .on_click(move |_, _, cx| {
+                            if !in_gesture(cx) {
+                                app.update(cx, |session| remove_all_bands(&mut session.model));
+                            }
+                        }),
+                )
+        });
         div()
             .debug_selector(|| "equalize-band-strip".into())
             .key_context(CONTEXT)
@@ -200,9 +227,13 @@ impl Render for BandStrip {
             .on_action(|_: &EditFrequency, window, cx| edit_frequency(window, cx))
             .on_scroll(cx.listener(Self::wheel))
             .h(t.height.input)
+            .flex()
+            .gap(t.space.s8)
             .child(
                 ScrollArea::new("band-chips")
                     .horizontal()
+                    .flex_1()
+                    .min_w_0()
                     .track(&self.scroll)
                     .mt(-room)
                     .ml(-room)
@@ -216,6 +247,7 @@ impl Render for BandStrip {
                             .children(chips),
                     ),
             )
+            .children(clear)
     }
 }
 
@@ -228,7 +260,7 @@ mod tests {
     use super::*;
     use crate::model::demo;
     use crate::model::session::Session;
-    use crate::testing::{self, bounds, click, press};
+    use crate::testing::{self, bounds, click, press, shown};
 
     fn selected(app: &AppHandle, cx: &mut VisualTestContext) -> Option<usize> {
         cx.read(|cx| app.model(cx).selected_band().map(|(index, _)| index))
@@ -280,6 +312,31 @@ mod tests {
             assert_eq!(count(&app, cx), left);
         }
         assert_eq!(selected(&app, cx), None);
+    }
+
+    #[gpui::test]
+    fn all_bands_go_in_one_step_with_a_name_of_its_own(cx: &mut TestAppContext) {
+        let (app, _strip, cx) = testing::open(cx, Session::sample(), BandStrip::new);
+        let chain = |cx: &mut VisualTestContext| {
+            cx.read(|cx| {
+                let state = app.model(cx).state().expect("connected");
+                (state.bands.clone(), state.preamp_db, state.effects.clone())
+            })
+        };
+        let before = chain(cx);
+        click(cx, "bands-remove-all");
+        cx.run_until_parked();
+        let after = chain(cx);
+        assert!(after.0.is_empty());
+        assert_eq!((after.1, &after.2), (before.1, &before.2));
+        assert!(!shown(cx, "bands-remove-all"));
+
+        cx.update(|_, cx| app.update(cx, |session| session.model.undo()));
+        cx.run_until_parked();
+        assert_eq!(chain(cx), before);
+        let said = cx.read(|cx| app.model(cx).status().map(|s| s.text.clone()));
+        assert_eq!(said.as_deref(), Some("Undone: removed all bands"));
+        assert!(!cx.read(|cx| app.model(cx).can_undo()));
     }
 
     #[gpui::test]
