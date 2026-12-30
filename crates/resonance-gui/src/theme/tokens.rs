@@ -184,6 +184,9 @@ pub(crate) struct Sizes {
     pub(crate) curve: Pixels,
     pub(crate) curve_thin: Pixels,
     pub(crate) curve_dash: [Pixels; 2],
+    /// Narrowest a Setup card gets before the grid drops a column, and the help dialog.
+    pub(crate) card_min_w: Pixels,
+    pub(crate) help_w: Pixels,
 }
 
 /// Durations and the easing curve.
@@ -493,6 +496,8 @@ const SIZES: Sizes = Sizes {
     curve: px(2.0),
     curve_thin: px(1.6),
     curve_dash: [px(5.0), px(4.0)],
+    card_min_w: px(360.0),
+    help_w: px(780.0),
 };
 
 const MOTION: Motion = Motion {
