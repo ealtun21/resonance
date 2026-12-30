@@ -820,10 +820,11 @@ impl Render for Setup {
             .p(page)
             .child(self.appearance(cx))
             .child(self.phase(cx))
-            .when(advanced, |grid| grid.child(self.features(cx)))
             .child(self.daemon(cx))
             .child(self.tray(cx))
-            .child(self.engine(cx));
+            .child(self.engine(cx))
+            // Last, so that the others keep their places in Simple mode.
+            .when(advanced, |grid| grid.child(self.features(cx)));
         div()
             .track_focus(&self.focus)
             .key_context("Setup")
@@ -847,7 +848,7 @@ mod tests {
     use crate::model::service::{ServiceEvent, ServiceRequest};
     use crate::model::session::Session;
     use crate::testing::{self, click, shown};
-    use gpui::{Modifiers, TestAppContext, px};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, px, size};
     use resonance_ipc::service::Status;
     use resonance_ipc::tray::control::TrayStatus;
 
@@ -892,6 +893,21 @@ mod tests {
             cx.run_until_parked();
             assert!(!shown(cx, "zoom-held"));
         }
+    }
+
+    #[gpui::test]
+    fn the_cards_keep_their_places_in_both_modes(cx: &mut TestAppContext) {
+        let (app, _page, cx) = testing::open(cx, Session::sample(), Setup::new);
+        cx.simulate_resize(size(px(1400.0), px(900.0)));
+        let places = |cx: &mut VisualTestContext| {
+            ["linear-phase", "tray-quit"].map(|mark| testing::bounds(cx, mark).origin)
+        };
+        let simple = places(cx);
+        assert!(!shown(cx, "feature-slope"));
+        cx.update(|_, cx| app.update(cx, |s| s.set_mode(UiMode::Advanced)));
+        cx.run_until_parked();
+        assert!(shown(cx, "feature-slope"));
+        assert_eq!(places(cx), simple);
     }
 
     #[gpui::test]
