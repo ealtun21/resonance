@@ -53,11 +53,13 @@ mod tests;
 mod text_input;
 mod toggle;
 
+use std::cell::OnceCell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyView, App, AppContext, ClickEvent, Context, Div, ElementId, FocusHandle, Global,
-    InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, Render, SharedString,
+    App, AppContext, ClickEvent, Context, DispatchPhase, Div, ElementId, Empty, Entity,
+    FocusHandle, Global, Hitbox, HitboxBehavior, InteractiveElement, IntoElement, KeyBinding,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Render, RenderOnce, SharedString,
     Stateful, StatefulInteractiveElement, Styled, WeakFocusHandle, Window, actions, canvas, div,
 };
 
@@ -236,16 +238,97 @@ impl Render for TooltipView {
     }
 }
 
-/// Adds the kit tooltip to a control when it has one.
+/// What keeps the tooltip of one control back.
+#[derive(Default)]
+struct TooltipState {
+    /// Where the control is, if nothing covers it.
+    hitbox: Option<Hitbox>,
+    /// Pressed, and the pointer has not left since.
+    pressed: bool,
+}
+
+impl TooltipState {
+    fn may_show(&self, window: &Window, cx: &App) -> bool {
+        !self.pressed
+            && self.hitbox.as_ref().is_some_and(|hitbox| {
+                hitbox.is_hovered(window) && !popover::is_open_at(hitbox.bounds, cx)
+            })
+    }
+}
+
+/// Follows the pointer over the control it is a child of. The state is made when it
+/// renders, and lives as long as the control.
+#[derive(IntoElement)]
+struct TooltipGuard(Rc<OnceCell<Entity<TooltipState>>>);
+
+impl RenderOnce for TooltipGuard {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state("tooltip", cx, |_, _| TooltipState::default());
+        let state = self.0.get_or_init(|| state).clone();
+        canvas(
+            {
+                let state = state.clone();
+                move |bounds, window, cx| {
+                    let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                    state.update(cx, |state, _| state.hitbox = Some(hitbox.clone()));
+                    hitbox
+                }
+            },
+            move |bounds, hitbox, window, _| {
+                window.on_mouse_event({
+                    let state = state.clone();
+                    move |_: &MouseDownEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture && hitbox.is_hovered(window) {
+                            state.update(cx, |state, _| state.pressed = true);
+                        }
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && !bounds.contains(&event.position) {
+                        state.update(cx, |state, _| state.pressed = false);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+}
+
+/// Adds the kit tooltip to a control when it has one. A press takes it away until the
+/// pointer comes back, and it stays away while what the control opened is open.
 pub(crate) fn with_tooltip(
     control: Stateful<Div>,
     text: Option<SharedString>,
     cx: &App,
 ) -> Stateful<Div> {
-    let Some(text) = text else {
-        return control;
-    };
+    match text {
+        Some(text) => tooltip_when(control, text, |_| true, cx),
+        None => control,
+    }
+}
+
+/// [`with_tooltip`] for a text that `wanted` may find not worth showing.
+fn tooltip_when(
+    control: Stateful<Div>,
+    text: SharedString,
+    wanted: impl Fn(&SharedString) -> bool + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    let state = Rc::new(OnceCell::<Entity<TooltipState>>::new());
     control
+        .child(TooltipGuard(Rc::clone(&state)))
         .tooltip_show_delay(cx.theme().motion.tooltip_delay)
-        .tooltip(move |_, cx| AnyView::from(cx.new(|_| TooltipView(text.clone()))))
+        .tooltip(move |window, cx| {
+            let free = state
+                .get()
+                .is_some_and(|state| state.read(cx).may_show(window, cx));
+            if free && wanted(&text) {
+                cx.new(|_| TooltipView(text.clone())).into()
+            } else {
+                cx.new(|_| Empty).into()
+            }
+        })
 }

@@ -3,14 +3,13 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Div, ElementId, Empty, InteractiveElement,
-    IntoElement, ParentElement, RenderOnce, Role, SharedString, Stateful,
-    StatefulInteractiveElement, StyleRefinement, Styled, StyledText, UniformListScrollHandle,
-    Window, div, prelude::FluentBuilder, uniform_list,
+    AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled,
+    StyledText, UniformListScrollHandle, Window, div, prelude::FluentBuilder, uniform_list,
 };
 
 use super::scroll::{Bar, ScrollbarState, keep_wheel, scrollbar};
-use super::{Handler, IconButton, OnClick, TooltipView, focus_handle, focus_visible, reveal};
+use super::{Handler, IconButton, OnClick, focus_handle, focus_visible, reveal, tooltip_when};
 use crate::icons::{Icon, icon};
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint};
 
@@ -19,18 +18,12 @@ use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint};
 fn cut_off(id: &'static str, text: SharedString, cx: &App) -> Stateful<Div> {
     let line = StyledText::new(text.clone());
     let layout = line.layout().clone();
-    div()
-        .id(id)
-        .truncate()
-        .child(line)
-        .tooltip_show_delay(cx.theme().motion.tooltip_delay)
-        .tooltip(move |_, cx| {
-            if layout.text() == text.as_ref() {
-                cx.new(|_| Empty).into()
-            } else {
-                cx.new(|_| TooltipView(text.clone())).into()
-            }
-        })
+    tooltip_when(
+        div().id(id).truncate().child(line),
+        text,
+        move |text| layout.text() != text.as_ref(),
+        cx,
+    )
 }
 
 /// A row of a list in a card: icon, title and meta line, a trailing slot, and actions

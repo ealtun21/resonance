@@ -3,11 +3,12 @@
 
 use gpui::{Modifiers, ScrollDelta, TestAppContext, VisualTestContext, px};
 
+use super::super::Equalize;
 use super::*;
 use crate::model::actions::AxisLock;
 use crate::model::demo;
 use crate::model::prefs::UiMode;
-use crate::testing::{self, bounds, click, shown};
+use crate::testing::{self, bounds, click, press, shown};
 
 // ── Pure parts ─────────────────────────────────────────────────────────────
 
@@ -340,6 +341,15 @@ impl Bench<'_> {
     }
 }
 
+/// The graph on its page, where the keys and the other band controls are.
+fn page(cx: &mut TestAppContext) -> Bench<'_> {
+    let mut session = Session::sample();
+    session.set_mode(UiMode::Advanced);
+    let (app, page, cx) = testing::open(cx, session, Equalize::new);
+    let plot = page.read_with(cx, |page, cx| page.graph.read(cx).plot.clone());
+    Bench { app, plot, cx }
+}
+
 fn offset(x: f32, y: f32) -> Point<Pixels> {
     point(px(x), px(y))
 }
@@ -425,6 +435,26 @@ fn a_release_nobody_saw_ends_the_drag(cx: &mut TestAppContext) {
     assert_eq!(bench.gesture(), Gesture::Idle);
     assert_eq!(bench.band(1), moved);
     assert!(bench.can_undo());
+}
+
+#[gpui::test]
+fn a_drag_does_not_outlive_its_page(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, Session::sample());
+    let node = bench.node(1);
+    bench.down(node, MouseButton::Left, 1, Modifiers::none());
+    bench.drag(node + offset(40.0, 0.0), MouseButton::Left);
+    let moved = bench.band(1);
+
+    // Ctrl+2 and back, with the button still down.
+    for page in [Page::Effects, Page::Equalize] {
+        bench
+            .cx
+            .update(|_, cx| bench.app.update(cx, |session| session.go_to(page)));
+        bench.cx.run_until_parked();
+    }
+    assert_eq!(bench.gesture(), Gesture::Idle);
+    bench.drag(node + offset(90.0, 30.0), MouseButton::Left);
+    assert_eq!(bench.band(1), moved);
 }
 
 #[gpui::test]
@@ -736,4 +766,156 @@ fn the_axis_waits_for_the_release_of_a_dragged_node(cx: &mut TestAppContext) {
     assert!(close(bench.band(3).gain_db, raised, 1e-12));
     bench.undo();
     assert!(!bench.can_undo());
+}
+
+#[gpui::test]
+fn a_band_is_not_removed_while_the_pointer_holds_a_node(cx: &mut TestAppContext) {
+    let mut bench = page(cx);
+    let before = bench.bands();
+    let node = bench.node(1);
+    for (button, release) in [
+        (MouseButton::Left, MouseButton::Left),
+        (MouseButton::Right, MouseButton::Right),
+    ] {
+        bench.down(node, button, 1, Modifiers::none());
+        // Already before the pointer has moved, and on every way to remove a band.
+        press(bench.cx, "delete");
+        bench.drag(node + offset(0.0, -30.0), button);
+        press(bench.cx, "delete");
+        press(bench.cx, "backspace");
+        click(bench.cx, "band-remove");
+        assert_eq!(bench.bands().len(), before.len());
+        bench.drag(node, button);
+        bench.up(node, release);
+        assert_eq!(bench.gesture(), Gesture::Idle);
+    }
+    let after = bench.bands();
+    assert_eq!((&after[0], &after[2..]), (&before[0], &before[2..]));
+
+    press(bench.cx, "delete");
+    assert_eq!(bench.bands().len(), before.len() - 1);
+}
+
+#[gpui::test]
+fn a_drag_stays_on_its_band_and_ends_with_it(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, Session::sample());
+    let remove = |bench: &mut Bench, index| {
+        bench.cx.update(|_, cx| {
+            bench
+                .app
+                .update(cx, |session| session.model.remove_band(index));
+        });
+        bench.cx.run_until_parked();
+    };
+    let before = bench.bands();
+    let node = bench.node(2);
+    bench.down(node, MouseButton::Left, 1, Modifiers::none());
+    bench.drag(node + offset(30.0, -20.0), MouseButton::Left);
+
+    // Another program removes a band before it: the drag goes along to its new place.
+    remove(&mut bench, 0);
+    bench.drag(node + offset(40.0, -30.0), MouseButton::Left);
+    let bands = bench.bands();
+    assert_eq!(bands[0], before[1]);
+    assert!(bands[1].freq > before[2].freq);
+    assert_eq!(bands[2..], before[3..]);
+
+    // And then its own band.
+    remove(&mut bench, 1);
+    assert_eq!(bench.gesture(), Gesture::Idle);
+    bench.drag(node + offset(60.0, -60.0), MouseButton::Left);
+    bench.up(node, MouseButton::Left);
+    let bands = bench.bands();
+    assert_eq!(bands[0], before[1]);
+    assert_eq!(bands[1..], before[3..]);
+}
+
+#[gpui::test]
+fn a_double_click_that_starts_on_a_control_adds_no_band(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, Session::sample());
+    let before = bench.bands();
+    let middle = bench.frame().at((log_freq(1000.0), 0.0));
+    bench.wheel(middle, 3.0);
+    let reset = bounds(bench.cx, "graph-zoom-reset").center();
+    bench.double_click(reset, MouseButton::Left, Modifiers::none());
+    assert_eq!(bench.view(), ViewRange::FULL);
+    assert!(!shown(bench.cx, "graph-zoom"));
+    assert_eq!(bench.bands(), before);
+
+    // On the bare plot the same spot takes one.
+    bench.double_click(reset, MouseButton::Left, Modifiers::none());
+    assert_eq!(bench.bands().len(), before.len() + 1);
+}
+
+#[gpui::test]
+fn the_legend_stays_inside_a_low_plot(cx: &mut TestAppContext) {
+    for (width, height) in [(700.0, 230.0), (1400.0, 230.0)] {
+        let mut session = Session::sample();
+        session.connect(resonance_ipc::DaemonState {
+            channels: 8,
+            channel_layout: resonance_ipc::default_channel_layout(8),
+            ..demo::state()
+        });
+        session.set_mode(UiMode::Advanced);
+        session.reference_mut().apply_demo();
+        let mut bench = bench(cx, session);
+        bench.cx.simulate_resize(size(px(width), px(height)));
+        bench.cx.run_until_parked();
+
+        let plot = bounds(bench.cx, "graph-plot");
+        let legend = bounds(bench.cx, "graph-legend");
+        assert!(
+            legend.top() >= plot.top() && legend.bottom() <= plot.bottom(),
+            "{legend:?} {plot:?}"
+        );
+        assert!(legend.left() >= plot.left());
+
+        // The last row comes into view with the wheel, and its eye works.
+        let rows = bench
+            .plot
+            .read_with(bench.cx, |plot, _| plot.curves.legend.len());
+        assert_eq!(rows, 11);
+        for _ in 0..10 {
+            bench.wheel(legend.center(), -3.0);
+        }
+        bench.cx.run_until_parked();
+        assert_eq!(bench.view(), ViewRange::FULL);
+        let last = bounds(bench.cx, "legend-10");
+        assert!(
+            last.top() >= legend.top() && last.bottom() <= legend.bottom(),
+            "{last:?} {legend:?}"
+        );
+        click(bench.cx, "legend-10");
+        assert!(bench.cx.read(|cx| {
+            bench
+                .app
+                .read(cx)
+                .reference()
+                .is_series_hidden(SeriesKey::Measured)
+        }));
+    }
+}
+
+#[gpui::test]
+fn the_bounds_go_with_the_target(cx: &mut TestAppContext) {
+    let mut session = Session::sample();
+    session.reference_mut().apply_demo();
+    let bench = bench(cx, session);
+    let shown = |bench: &Bench| bench.plot.read_with(bench.cx, Plot::shows_bounds);
+    assert!(shown(&bench));
+    for key in [SeriesKey::Target, SeriesKey::Bounds] {
+        for visible in [false, true] {
+            bench.cx.update(|_, cx| {
+                bench
+                    .app
+                    .update(cx, |session| session.reference_mut().toggle_series(key));
+            });
+            assert_eq!(shown(&bench), visible, "{key:?}");
+        }
+    }
+}
+
+#[test]
+fn the_hint_line_tells_how_to_add_a_band() {
+    assert!(HINT.starts_with("Double-click to add a band"));
 }

@@ -210,19 +210,29 @@ pub(crate) enum Step {
     Down,
 }
 
-/// The next whole dB above or below `value`, within the slider's range.
+/// The next whole dB above or below `value`, within the slider's range. From a value beyond the
+/// range, set in Advanced mode, a step only leads back.
 pub(crate) fn stepped(value: f64, step: Step) -> f64 {
     let next = match step {
         Step::Up => (value + SAME_DB).floor() + 1.0,
         Step::Down => (value - SAME_DB).ceil() - 1.0,
     };
-    next.clamp(-TONE_LIMIT_DB, TONE_LIMIT_DB)
+    within_reach(next, value)
+}
+
+/// `next` within the slider's range, which stretches as far as the value it replaces.
+fn within_reach(next: f64, current: f64) -> f64 {
+    next.clamp(current.min(-TONE_LIMIT_DB), current.max(TONE_LIMIT_DB))
 }
 
 /// `value` on the 0.5 dB grid sliders use, within the slider's range.
 pub(crate) fn snapped(value: f64) -> f64 {
     // `+ 0.0` turns a negative zero into a plain one.
-    ((value * 2.0).round() / 2.0).clamp(-TONE_LIMIT_DB, TONE_LIMIT_DB) + 0.0
+    to_half_db(value).clamp(-TONE_LIMIT_DB, TONE_LIMIT_DB) + 0.0
+}
+
+fn to_half_db(value: f64) -> f64 {
+    (value * 2.0).round() / 2.0
 }
 
 /// Where a slider edit stands. A drag sends `Live` edits and one final `Commit`; a button press
@@ -235,8 +245,8 @@ pub(crate) enum EditPhase {
     Commit,
 }
 
-/// The command that sets one slider (`value_db` is snapped to 0.5 dB and clamped), or `None` when
-/// nothing changes. Adding and removing a band go through `ApplyState`, so an edit computed from
+/// The command that sets one slider (`value_db` is snapped to 0.5 dB and kept within reach), or
+/// `None` when nothing changes. Adding and removing a band go through `ApplyState`, so an edit computed from
 /// a slightly stale state cannot add the band twice or remove a neighbour.
 pub(crate) fn set_slot(
     state: &DaemonState,
@@ -247,7 +257,8 @@ pub(crate) fn set_slot(
     if !value_db.is_finite() {
         return None;
     }
-    let value = snapped(value_db);
+    let current = ToneValues::read(&state.bands).get(slot);
+    let value = within_reach(to_half_db(value_db), current) + 0.0;
     let is_zero = value.abs() < SAME_DB;
     let mut owned = state
         .bands
@@ -406,6 +417,15 @@ struct ChainSnapshot {
 }
 
 impl ChainSnapshot {
+    fn of(state: &DaemonState) -> Self {
+        Self {
+            preamp_db: state.preamp_db,
+            enabled: state.enabled,
+            bands: state.bands.clone(),
+            effects: state.effects.clone(),
+        }
+    }
+
     fn command(&self, bands: Vec<BandState>, attenuation_db: f64) -> Command {
         Command::ApplyState {
             preamp_db: self.preamp_db - attenuation_db,
@@ -442,12 +462,7 @@ impl ListeningTest {
 
     pub(crate) fn with_seed(state: &DaemonState, seed: u64) -> Self {
         Self::begin(
-            ChainSnapshot {
-                preamp_db: state.preamp_db,
-                enabled: state.enabled,
-                bands: state.bands.clone(),
-                effects: state.effects.clone(),
-            },
+            ChainSnapshot::of(state),
             state.sample_rate,
             SplitMix64(seed),
         )
@@ -457,6 +472,20 @@ impl ListeningTest {
     #[must_use]
     pub(crate) fn redo(self) -> Self {
         Self::begin(self.before, self.sample_rate, self.rng)
+    }
+
+    /// Carry the answers over to a chain that was edited meanwhile: the sliders they moved keep
+    /// what was found, the others follow the chain.
+    pub(crate) fn rebase(&mut self, state: &DaemonState) {
+        self.before = ChainSnapshot::of(state);
+        self.sample_rate = state.sample_rate;
+        let now = ToneValues::read(&state.bands);
+        for slot in ToneSlot::ALL {
+            if (self.values.get(slot) - self.start.get(slot)).abs() < SAME_DB {
+                self.values.set(slot, now.get(slot));
+                self.start.set(slot, now.get(slot));
+            }
+        }
     }
 
     fn begin(before: ChainSnapshot, sample_rate: f64, mut rng: SplitMix64) -> Self {
@@ -855,6 +884,24 @@ mod tests {
         assert!(set_slot(&s, ToneSlot::Bass, 0.0, EditPhase::Commit).is_none());
         set(&mut s, ToneSlot::Bass, 1.0, EditPhase::Commit);
         assert_eq!(s.bands, [ToneSlot::Bass.band(1.0)]);
+    }
+
+    #[test]
+    fn a_band_set_beyond_the_slider_steps_from_where_it_is() {
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} is not {b}");
+        near(stepped(12.5, Step::Down), 12.0);
+        near(stepped(12.5, Step::Up), 12.5);
+        near(stepped(-12.5, Step::Up), -12.0);
+        near(stepped(-12.5, Step::Down), -12.5);
+
+        let mut s = state(vec![ToneSlot::Rumble.band(12.5)]);
+        set(&mut s, ToneSlot::Rumble, 12.0, EditPhase::Commit);
+        near(values(&s)[0], 12.0);
+        // It only comes back: never further out than it was.
+        set(&mut s, ToneSlot::Rumble, 14.0, EditPhase::Commit);
+        near(values(&s)[0], 12.0);
+        set(&mut s, ToneSlot::Rumble, -9.0, EditPhase::Commit);
+        near(values(&s)[0], -8.0);
     }
 
     #[test]

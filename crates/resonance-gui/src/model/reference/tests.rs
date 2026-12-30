@@ -513,10 +513,10 @@ fn library_removes_and_resets() {
         let name = m.import_target(&file).unwrap();
         m.load_measurement(&file).unwrap();
         std::fs::write(&file, "nothing here").unwrap();
-        assert!(matches!(
-            m.import_target(&file),
-            Err(RefError::NotACurve { .. })
-        ));
+        let refused = m.import_target(&file).unwrap_err();
+        assert!(matches!(refused, RefError::NotACurve { .. }));
+        let short = file.file_name().unwrap().to_str().unwrap();
+        assert_eq!(refused.to_string(), format!("{short} is not a curve file"));
         std::fs::remove_file(&file).unwrap();
         assert!(matches!(
             m.load_measurement(&file),
@@ -928,6 +928,30 @@ fn tune_failures_are_told_apart() {
             r.model.tune_stage(),
             TuneStage::Failed(TuneError::Reference(RefError::DownloaderStopped))
         ));
+    });
+}
+
+#[test]
+fn trying_again_fetches_the_entry_that_was_picked() {
+    isolated("trying_again_fetches_the_entry_that_was_picked", || {
+        let mut r = rig();
+        r.model.catalogue = Some(catalogue(&["Acme HD600", "Acme HD 600"]));
+        let asked = |r: &Rig| match r.commands.try_recv() {
+            Ok(DlCmd::Fetch(m)) => m.display,
+            _ => panic!("no download"),
+        };
+        r.model.tune_with(&entry("Acme HD 600"));
+        assert_eq!(asked(&r), "Acme HD 600");
+        r.job(DlEvent::Status("fetch failed: gone".to_owned()));
+        r.model.retry_tune("hd 600");
+        assert_eq!(asked(&r), "Acme HD 600");
+        r.model.cancel_tune();
+
+        // Nothing was found the last time: the typed name is looked up again.
+        r.model.tune_by_name("other");
+        r.model.catalogue = Some(catalogue(&["Other"]));
+        r.model.retry_tune("other");
+        assert_eq!(asked(&r), "Other");
     });
 }
 

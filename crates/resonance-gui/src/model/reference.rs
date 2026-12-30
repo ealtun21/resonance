@@ -11,7 +11,8 @@ use resonance_reference::download::{
     self, Catalog, DlCmd, DlEvent, Fetched, ModelEntry, TargetEntry,
 };
 use resonance_reference::reference::{
-    Channel, LibEntry, PersistedReference, ReferenceState, TargetSel, preference_bounds,
+    Channel, LibEntry, MeasurementBundle, PersistedReference, ReferenceState, TargetSel,
+    preference_bounds,
 };
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
@@ -55,13 +56,18 @@ pub(crate) enum StoreError {
     Protected { path: PathBuf },
 }
 
+/// The whole path is too long for a message.
+fn file_name(path: &Path) -> std::path::Display<'_> {
+    Path::new(path.file_name().unwrap_or(path.as_os_str())).display()
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RefError {
-    #[error("reading {}", path.display())]
+    #[error("could not read {}", file_name(path))]
     ReadCurve { path: PathBuf, source: io::Error },
-    #[error("{} is not a curve file", path.display())]
+    #[error("{} is not a curve file", file_name(path))]
     NotACurve { path: PathBuf },
-    #[error("{} is too large for a curve file", path.display())]
+    #[error("{} is too large for a curve file", file_name(path))]
     CurveTooLarge { path: PathBuf },
     #[error("the demo saves nothing")]
     Demo,
@@ -399,6 +405,8 @@ pub(crate) struct ReferenceModel {
     fit: Option<(FitId, FitFor)>,
     fits_started: u64,
     tune: TuneStage,
+    /// The entry of the last tune, to try again with.
+    tune_entry: Option<ModelEntry>,
 }
 
 impl ReferenceModel {
@@ -461,6 +469,7 @@ impl ReferenceModel {
             fit: None,
             fits_started: 0,
             tune: TuneStage::Idle,
+            tune_entry: None,
         }
     }
 
@@ -1328,6 +1337,7 @@ impl ReferenceModel {
     /// Tune for the best match of a typed name, loading the catalogue first when needed.
     pub(crate) fn tune_by_name(&mut self, query: &str) {
         self.cancel_tune();
+        self.tune_entry = None;
         self.tune = TuneStage::Searching {
             query: query.trim().to_owned(),
         };
@@ -1347,12 +1357,21 @@ impl ReferenceModel {
     pub(crate) fn tune_with(&mut self, model: &ModelEntry) {
         self.cancel_tune();
         self.abandon_fetches();
+        self.tune_entry = Some(model.clone());
         self.tune = match self.send(DlCmd::Fetch(model.clone()), Job::TuneMeasurement) {
             Ok(()) => TuneStage::Downloading {
                 model: model.display.clone(),
             },
             Err(e) => TuneStage::Failed(e.into()),
         };
+    }
+
+    /// Run a failed tune again, for the entry it was for. A run that found none looks for `typed`.
+    pub(crate) fn retry_tune(&mut self, typed: &str) {
+        match self.tune_entry.clone() {
+            Some(model) => self.tune_with(&model),
+            None => self.tune_by_name(typed),
+        }
     }
 
     /// Stop, or dismiss a finished or failed run.
@@ -1431,6 +1450,22 @@ impl ReferenceModel {
         self.last_profile = LastProfile::Seen(Some(profile.to_owned()));
         self.abandon_fetches();
         self.state.restore_measurement_for(profile);
+        self.fit_inputs_changed();
+    }
+
+    pub(crate) fn measurement(&self) -> Option<MeasurementBundle> {
+        self.state.measurement_bundle()
+    }
+
+    /// Undo or redo went back to a sound of `profile` that had `measurement` on screen.
+    pub(crate) fn on_profile_returned(
+        &mut self,
+        profile: Option<String>,
+        measurement: Option<MeasurementBundle>,
+    ) {
+        self.last_profile = LastProfile::Seen(profile);
+        self.abandon_fetches();
+        self.state.apply_measurement_bundle(measurement);
         self.fit_inputs_changed();
     }
 

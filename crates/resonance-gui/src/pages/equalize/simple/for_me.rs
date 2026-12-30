@@ -83,8 +83,9 @@ pub(super) fn tune_error_text(error: &TuneError) -> String {
             format!("The headphone list could not be loaded. {CHECK}")
         }
         TuneError::NoMatch { query } => format!(
-            "No headphone called “{query}” was found. Check the spelling, or pick one from \
-             the list as you type."
+            "“{query}” is not in the sources that are switched on. Check the spelling, or switch \
+             on more sources: under Presets > AutoEq / squig.link, or in the squig.link browser \
+             under Advanced > Reference."
         ),
         TuneError::Download { model, .. } => format!(
             "The measurement of {model} could not be fetched. Try again, or pick another \
@@ -416,13 +417,18 @@ impl Simple {
                             .child(format!("{step} / {TUNE_STEPS}")),
                     )
                     .child(
-                        Button::new("tune-cancel", "Cancel")
-                            .ghost()
-                            .size(ControlSize::H26)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.app
-                                    .update(cx, |session| session.reference_mut().cancel_tune());
-                            })),
+                        div().debug_selector(|| "tune-cancel".into()).child(
+                            Button::new("tune-cancel", "Cancel")
+                                .ghost()
+                                .size(ControlSize::H26)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    // Empty, it goes back to the headphone the EQ is tuned for.
+                                    this.search.update(cx, |search, cx| search.set_text("", cx));
+                                    this.app.update(cx, |session| {
+                                        session.reference_mut().cancel_tune();
+                                    });
+                                })),
+                        ),
                     ),
             )
             .child(ProgressBar::new(
@@ -450,26 +456,30 @@ impl Simple {
             .child(
                 Button::new("tune-retry", "Try again")
                     .size(ControlSize::H26)
-                    .on_click(cx.listener(|this, _, window, cx| {
+                    .on_click(cx.listener(|this, _, _, cx| {
                         let text = this.search.read(cx).text();
-                        this.search_submitted(&text, window, cx);
+                        this.app
+                            .update(cx, |session| session.reference_mut().retry_tune(&text));
                     })),
             )
             .into_any_element()
     }
 
-    /// The catalogue's best matches for what is typed.
-    fn suggestions(&self, query: &str, cx: &Context<Self>) -> Vec<ModelEntry> {
+    /// The catalogue's best matches for what is typed, and how many there are in all.
+    fn suggestions(&self, query: &str, cx: &Context<Self>) -> (Vec<ModelEntry>, usize) {
         if query.chars().count() < SUGGESTIONS_MIN_CHARS {
-            return Vec::new();
+            return (Vec::new(), 0);
         }
-        self.app
+        let found = self
+            .app
             .read(cx)
             .reference()
-            .search_models(query, SUGGESTIONS)
-            .into_iter()
-            .cloned()
-            .collect()
+            .search_models(query, usize::MAX);
+        let total = found.len();
+        (
+            found.into_iter().take(SUGGESTIONS).cloned().collect(),
+            total,
+        )
     }
 
     /// The floating list under the search field, with `row` highlighted.
@@ -478,7 +488,15 @@ impl Simple {
             return None;
         }
         let t = cx.theme();
-        let found = self.suggestions(query, cx);
+        let (found, total) = self.suggestions(query, cx);
+        let more = (total > found.len()).then(|| {
+            div()
+                .debug_selector(|| "more-suggestions".into())
+                .px(t.space.s10)
+                .py(t.space.s4)
+                .text_spec(t.role(TextRole::Caption))
+                .child(format!("{} of {total}, keep typing", found.len()))
+        });
         let row = row.min(found.len().saturating_sub(1));
         let reference = self.app.read(cx).reference();
         let rows: Vec<AnyElement> = if found.is_empty() {
@@ -496,7 +514,7 @@ impl Simple {
                     .child("Loading the headphone list…")
                     .into_any_element()
             } else {
-                line.child("No headphone with that name. Check the spelling.")
+                line.child("Not in this list. Press Enter to see where else to look.")
                     .into_any_element()
             }]
         } else {
@@ -562,7 +580,8 @@ impl Simple {
             .border(t.size.border)
             .border_color(t.border_strong)
             .shadow(t.shadow_popover())
-            .children(rows);
+            .children(rows)
+            .children(more);
         Some(deferred(list).with_priority(1).into_any_element())
     }
 
@@ -592,6 +611,7 @@ impl Simple {
         };
         let shown = self
             .suggestions(self.search.read(cx).text().trim(), cx)
+            .0
             .len();
         self.suggesting = Some(match event.keystroke.key.as_str() {
             "down" => (row + 1).min(shown.saturating_sub(1)),
@@ -609,7 +629,7 @@ impl Simple {
             return;
         }
         let picked = self.suggesting.and_then(|row| {
-            let mut found = self.suggestions(query, cx);
+            let (mut found, _) = self.suggestions(query, cx);
             let row = row.min(found.len().saturating_sub(1));
             (row < found.len()).then(|| found.swap_remove(row))
         });
@@ -780,6 +800,7 @@ impl Simple {
         };
         let playing = self.app.read(cx).playing() == Some(variant);
         let focus = self.answer_focus(variant);
+        let takes_enter = playing && focus.is_focused(window);
         let (border, fill, hover_fill, letter_color) = if playing {
             (
                 t.accent_ramp.s700,
@@ -822,11 +843,10 @@ impl Simple {
             .track_focus(focus)
             .role(Role::Button)
             .aria_label(format!("Tuning {letter}"))
-            .on_hover(cx.listener(move |this, pointed: &bool, _, cx| {
-                if *pointed {
-                    this.point_at(variant, cx);
-                } else if this.pointed == Some(variant) {
-                    this.pointed = None;
+            .on_hover(cx.listener(move |this, pointed: &bool, window, cx| {
+                // The focus goes along, so Enter chooses what is heard.
+                if *pointed && this.asking(cx) {
+                    this.hear(variant, window, cx);
                 }
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -841,7 +861,12 @@ impl Simple {
             .child(
                 div()
                     .text_spec(t.role(TextRole::Caption))
-                    .child(if playing {
+                    .when(takes_enter, |line| {
+                        line.debug_selector(|| "enter-takes".into())
+                    })
+                    .child(if takes_enter {
+                        "playing now · Enter chooses it"
+                    } else if playing {
                         "playing now"
                     } else {
                         "point here to hear"
@@ -869,7 +894,8 @@ impl Simple {
         cx: &Context<Self>,
     ) -> Card {
         let t = cx.theme();
-        let away = sound == Sound::Offline;
+        // A result that waits does not play until the sound is there again.
+        let away = sound == Sound::Offline || self.app.read(cx).playing().is_none();
         let changed = !summary.changes.is_empty();
         let stress: Vec<&str> = summary.changes.iter().map(String::as_str).collect();
         let stop = || {
@@ -924,7 +950,7 @@ impl Simple {
                             t.accent_ramp.s200,
                         )),
                 )
-                .when(changed, |text| {
+                .when(changed && !away, |text| {
                     text.child(
                         div()
                             .text_spec(t.role(TextRole::Help))

@@ -1,6 +1,8 @@
 //! The Simple page in a headless test window, on the sample session (no threads).
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point};
+use resonance_ipc::Command;
+use resonance_reference::download::{Catalog, DlEvent, ModelEntry};
 
 use super::by_ear::{over_columns, tone_label};
 use super::for_me::{HeroNote, tune_error_text};
@@ -9,7 +11,7 @@ use crate::app::AppHandle;
 use crate::model::actions::Switch;
 use crate::model::event::AppEvent;
 use crate::model::prefs::{Page, TuneTab, UiMode};
-use crate::model::reference::{RefError, TuneError};
+use crate::model::reference::{RefError, RefEvent, TuneError};
 use crate::model::session::Session;
 use crate::model::tone::{
     self, EditPhase, ListeningTest, StartingPoint, Step, TestProgress, ToneSlot, Variant,
@@ -90,7 +92,8 @@ fn a_failed_tune_is_told_in_plain_words() {
     let no_match = TuneError::NoMatch {
         query: "hd 9000".into(),
     };
-    assert!(tune_error_text(&no_match).contains("“hd 9000”"));
+    let text = tune_error_text(&no_match);
+    assert!(text.contains("“hd 9000”") && text.contains("AutoEq / squig.link"));
     let download = TuneError::Download {
         model: "Sennheiser HD600".into(),
         detail: "fetch failed: 404".into(),
@@ -137,6 +140,61 @@ fn the_tabs_switch_and_are_remembered(cx: &mut TestAppContext) {
     cx.simulate_click(segment(0.25), Modifiers::none());
     assert_eq!(cx.read(|cx| app.model(cx).prefs().tune_tab), TuneTab::ForMe);
     assert!(shown(cx, "hero-note"));
+}
+
+/// The catalogue arrives with `names` in it.
+fn hear_catalogue(app: &AppHandle, names: &[&str], cx: &mut VisualTestContext) {
+    let model = |name: &&str| ModelEntry {
+        source: "Lab".to_owned(),
+        display: (*name).to_owned(),
+        file: (*name).to_owned(),
+        base_url: "https://example.invalid/".to_owned(),
+        kind: "Headphones".to_owned(),
+    };
+    let catalogue = Catalog {
+        models: names.iter().map(model).collect(),
+        ..Catalog::default()
+    };
+    cx.update(|_, cx| {
+        app.update(cx, |session| {
+            let event = RefEvent::Download(DlEvent::Catalog(catalogue));
+            session.apply_event(AppEvent::Reference(event));
+        });
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_cancelled_tune_leaves_no_name_in_the_search_field(cx: &mut TestAppContext) {
+    let mut session = sample(TuneTab::ForMe);
+    let _requests = session.reference_mut().fake_downloader();
+    let (app, view, cx) = testing::open(cx, session, Simple::new);
+    hear_catalogue(&app, &["Acme One"], cx);
+    let text = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| view.search.read(cx).text().to_string())
+    };
+    click(cx, "headphone-search");
+    cx.simulate_input("acme");
+    press(cx, "enter");
+    assert_eq!(text(cx), "Acme One");
+    assert!(shown(cx, "tune-progress"));
+    click(cx, "tune-cancel");
+    assert!(!shown(cx, "tune-progress"));
+    assert_eq!(text(cx), "");
+}
+
+#[gpui::test]
+fn a_short_list_says_how_many_more_there_are(cx: &mut TestAppContext) {
+    let (app, _, cx) = open(cx, TuneTab::ForMe);
+    let names: Vec<String> = (1..=9).map(|number| format!("Acme {number}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    hear_catalogue(&app, &names, cx);
+    click(cx, "headphone-search");
+    cx.simulate_input("acme");
+    assert!(shown(cx, "suggestion-5") && !shown(cx, "suggestion-6"));
+    assert!(shown(cx, "more-suggestions"));
+    cx.simulate_input(" 3");
+    assert!(shown(cx, "suggestion-0") && !shown(cx, "more-suggestions"));
 }
 
 #[gpui::test]
@@ -313,6 +371,95 @@ fn the_test_has_keys_and_ends_when_the_page_is_left(cx: &mut TestAppContext) {
     cx.update(|_, cx| app.update(cx, |session| session.go_to(Page::Effects)));
     cx.run_until_parked();
     assert_eq!(round(&app, cx), None, "leaving the page stops the test");
+}
+
+#[gpui::test]
+fn the_result_is_still_there_after_a_look_elsewhere(cx: &mut TestAppContext) {
+    let (app, _, cx) = testing::open(cx, sample(TuneTab::ForMe), Equalize::new);
+    let playing = |cx: &mut VisualTestContext| cx.read(|cx| app.read(cx).playing());
+    let change = |cx: &mut VisualTestContext, change: fn(&mut Session)| {
+        cx.update(|_, cx| app.update(cx, change));
+        cx.run_until_parked();
+    };
+    click(cx, "test-start");
+    for _ in 1..=8 {
+        click(cx, "answer-a");
+    }
+    let ways: [[fn(&mut Session); 2]; 3] = [
+        [
+            |session| session.go_to(Page::Effects),
+            |session| session.go_to(Page::Equalize),
+        ],
+        [
+            |session| session.set_mode(UiMode::Advanced),
+            |session| session.set_mode(UiMode::Simple),
+        ],
+        [
+            |session| {
+                session
+                    .model
+                    .update_prefs(|prefs| prefs.tune_tab = TuneTab::ByEar);
+            },
+            |session| {
+                session
+                    .model
+                    .update_prefs(|prefs| prefs.tune_tab = TuneTab::ForMe);
+            },
+        ],
+    ];
+    for [leave, back] in ways {
+        change(cx, leave);
+        assert_eq!(playing(cx), None, "the sound from before is back");
+        change(cx, back);
+        assert_eq!(round(&app, cx), Some(TestProgress::Finished));
+        assert!(playing(cx).is_some() && shown(cx, "test-summary"));
+    }
+    click(cx, "test-use");
+    assert_eq!(round(&app, cx), None);
+    assert!(cx.read(|cx| app.model(cx).can_undo()));
+}
+
+#[gpui::test]
+fn enter_takes_the_card_that_is_heard(cx: &mut TestAppContext) {
+    let (app, _, cx) = testing::open(cx, sample(TuneTab::ForMe), Equalize::new);
+    let playing = |cx: &mut VisualTestContext| cx.read(|cx| app.read(cx).playing());
+    let heard = |cx: &mut VisualTestContext| {
+        cx.read(|cx| {
+            let session = app.read(cx);
+            let test = session.listening_test().unwrap();
+            let Command::ApplyState { bands, .. } = test.variant_state(session.playing().unwrap())
+            else {
+                panic!("not a whole chain");
+            };
+            tone::ToneValues::read(&bands)
+        })
+    };
+    let found =
+        |cx: &mut VisualTestContext| cx.read(|cx| app.read(cx).listening_test().unwrap().result());
+    let marked = |cx: &mut VisualTestContext, card: &'static str| {
+        let mark = bounds(cx, "enter-takes").center();
+        assert!(bounds(cx, card).contains(&mark));
+    };
+
+    // The keys last named A, the pointer is on B.
+    click(cx, "test-start");
+    marked(cx, "answer-a");
+    cx.simulate_keystrokes("b a");
+    hover(cx, "answer-b");
+    assert_eq!(playing(cx), Some(Variant::B));
+    marked(cx, "answer-b");
+    let wanted = heard(cx);
+    press(cx, "enter");
+    assert_eq!(found(cx), wanted);
+
+    // The other way round, and with the focus on a button in between.
+    click(cx, "test-same");
+    hover(cx, "answer-b");
+    cx.simulate_keystrokes("a");
+    marked(cx, "answer-a");
+    let wanted = heard(cx);
+    press(cx, "enter");
+    assert_eq!(found(cx), wanted);
 }
 
 #[gpui::test]

@@ -1,12 +1,15 @@
 //! Profiles, preset files, A/B slots, file dialogs and the quit prompt.
 
 use super::browser::{Choice, ExportSource, FileDialog, FsEvent, Purpose};
-use super::labels::{next_copy_name, plural_s};
-use super::profiles::{Change, ProfileName, SavedProfile, diff};
-use super::undo::Snapshot;
+use super::labels::{MODIFIER, next_copy_name, plural_s};
+use super::profiles::{
+    Change, NameError, ProfileName, ProfileSummary, SavedProfile, diff, with_causes,
+};
+use super::undo::{Origin, Snapshot};
 use super::worker::{AfterSave, CommandError, Op, OpOutput, Request, SlotStep};
-use super::{Changes, Hold, Model, SeenPreset, SlotContent};
-use resonance_ipc::AbSlot;
+use super::{Changes, Connection, Hold, Model, SeenPreset, SlotContent};
+use resonance_ipc::{AbSlot, Command, DaemonState};
+use std::mem::discriminant;
 use std::path::{Path, PathBuf};
 
 /// What happened to a user action.
@@ -117,6 +120,12 @@ pub(crate) enum ProfileEvent {
     /// Now loaded: a profile name, or the path of a preset file.
     Activated {
         name: String,
+        load: u64,
+    },
+    /// Undo or redo went back to the sound of an earlier load.
+    Returned {
+        profile: Option<String>,
+        load: u64,
     },
 }
 
@@ -252,13 +261,17 @@ impl Model {
     /// like it: the daemon would replace a profile of the same name.
     pub(crate) fn import_preset(&mut self, path: PathBuf) -> Action {
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
-        let name = stem.and_then(|s| ProfileName::parse(&s).ok()).map(|name| {
-            if self.name_taken(&name) {
-                self.copy_name(name.as_str())
-            } else {
-                name.to_string()
+        let name = match ProfileName::parse(stem.as_deref().unwrap_or_default()) {
+            Ok(name) if self.name_taken(&name) => {
+                ProfileName::parse(&self.copy_name(name.as_str()))
             }
-        });
+            name => name,
+        };
+        if name == Err(NameError::TooLong) {
+            self.say_error(NameError::TooLong.to_string());
+            return Action::Refused;
+        }
+        let name = name.ok().map(|name| name.to_string());
         let Some(path) = self.utf8_path(path) else {
             return Action::Refused;
         };
@@ -284,11 +297,9 @@ impl Model {
     }
 
     fn parse_name(&mut self, raw: &str) -> Option<ProfileName> {
-        let name = ProfileName::parse(raw).ok();
-        if name.is_none() {
-            self.say_error("Enter a profile name");
-        }
-        name
+        ProfileName::parse(raw)
+            .map_err(|e| self.say_error(e.to_string()))
+            .ok()
     }
 
     /// The first free one of `X copy`, `X copy 2`, ...
@@ -460,12 +471,24 @@ impl Model {
                 self.current_profile().unwrap_or("resonance").to_owned()
             }
             Purpose::LoadPreset
+            | Purpose::LoadProfile
             | Purpose::LoadIr
             | Purpose::LoadMeasurement
             | Purpose::ImportTarget => String::new(),
         };
-        self.dialog = Some(FileDialog::open(self.file_jobs.clone(), purpose, filename));
+        let folder = self.folder_for(&purpose);
+        let jobs = self.file_jobs.clone();
+        self.dialog = Some(FileDialog::open(jobs, purpose, filename, folder));
         self.changes |= Changes::FILES;
+    }
+
+    /// Where a dialog starts, if not in its usual folder.
+    fn folder_for(&self, purpose: &Purpose) -> Option<PathBuf> {
+        let loaded = self.shown().and_then(|chain| chain.convolution);
+        loaded
+            .filter(|_| *purpose == Purpose::LoadIr)
+            .and_then(|ir| Some(Path::new(&ir.path).parent()?.to_owned()))
+            .or_else(|| self.folders.get(&discriminant(purpose)).cloned())
     }
 
     pub(crate) const fn dialog(&self) -> Option<&FileDialog> {
@@ -478,17 +501,23 @@ impl Model {
     }
 
     pub(crate) fn close_dialog(&mut self) {
-        self.dialog = None;
+        if let Some(dialog) = self.dialog.take() {
+            let folder = dialog.browser.cwd().to_owned();
+            self.folders.insert(discriminant(dialog.purpose()), folder);
+        }
         self.changes |= Changes::FILES;
     }
 
     /// Do what the dialog's main button says.
     pub(crate) fn accept_dialog(&mut self, accept: Accept) -> Action {
-        let Some(dialog) = &self.dialog else {
+        let Some(dialog) = &mut self.dialog else {
             return Action::Refused;
         };
         match (dialog.choice(), dialog.purpose().clone()) {
-            (Choice::Load(path), purpose) => self.load_picked(purpose, path),
+            (Choice::Load(_), purpose) => match dialog.pick() {
+                Some(path) => self.load_picked(purpose, path),
+                None => Action::Refused,
+            },
             (Choice::Save(path), Purpose::Export(source)) => self.export_to(source, path),
             (Choice::Overwrite(path), Purpose::Export(source)) if accept == Accept::Button => {
                 self.export_to(source, path)
@@ -536,7 +565,7 @@ impl Model {
     fn load_picked(&mut self, purpose: Purpose, path: PathBuf) -> Action {
         self.close_dialog();
         match purpose {
-            Purpose::LoadPreset => self.import_preset(path),
+            Purpose::LoadPreset | Purpose::LoadProfile => self.import_preset(path),
             Purpose::LoadIr => {
                 self.load_convolution(path);
                 Action::Started
@@ -599,7 +628,7 @@ impl Model {
                 if matches!(self.hold, Hold::Switch) {
                     self.hold = Hold::Free;
                 }
-                self.fail(&failure_text(&op), &error);
+                self.say_error(failure_text(&op, &error));
             }
         }
     }
@@ -609,6 +638,10 @@ impl Model {
             Op::Save { name, then } => {
                 let name = name.to_string();
                 self.mark_saved(revision);
+                for step in self.history.origins() {
+                    // The file no longer holds the sound of that load.
+                    step.dirty |= step.load != self.load && step.profile.as_ref() == Some(&name);
+                }
                 self.say(format!("Saved '{name}'"));
                 self.current = Some(name.clone());
                 self.emit(ProfileEvent::Saved { name });
@@ -617,9 +650,8 @@ impl Model {
                 }
             }
             Op::Load { name, before } => {
-                self.say(format!("Loaded '{name}'"));
-                self.history.record_alone(before);
-                self.activated(name, revision);
+                self.say_loaded(format!("Loaded '{name}'"));
+                self.activated(name, before, revision);
             }
             Op::MapDevice {
                 node,
@@ -630,9 +662,8 @@ impl Model {
                 // the profile from before.
                 let active = self.state().and_then(|s| s.active_output.as_deref());
                 if active == Some(node.as_str()) {
-                    self.say(format!("Loaded '{profile}' for this device"));
-                    self.history.record_alone(before);
-                    self.activated(profile, revision);
+                    self.say_loaded(format!("Loaded '{profile}' for this device"));
+                    self.activated(profile, before, revision);
                 }
             }
             Op::Import { path, before, .. } => {
@@ -640,19 +671,25 @@ impl Model {
                     OpOutput::Imported(name) => name,
                     OpOutput::Done => path,
                 };
-                self.say(format!("Imported '{name}'"));
-                self.history.record_alone(before);
-                self.activated(name, revision);
+                self.say_loaded(format!("Imported '{name}'"));
+                self.activated(name, before, revision);
             }
             Op::LoadFile { path, before } => {
-                self.say(format!("Loaded {}", file_name(&path)));
-                self.history.record_alone(before);
-                self.activated(path, revision);
+                self.say_loaded(format!("Loaded {}", file_name(&path)));
+                self.activated(path, before, revision);
             }
             Op::Rename { from, to } => {
                 let to = to.to_string();
-                if self.current.as_ref() == Some(&from) {
-                    self.current = Some(to.clone());
+                let untouched = self.current.as_ref() == Some(&from)
+                    && matches!(self.hold, Hold::Free)
+                    && !self.dirty
+                    && self
+                        .recent_changes()
+                        .is_some_and(|changes| changes.is_empty());
+                self.replace_name(&from, Some(&to));
+                // The daemon learns the new name only by loading it.
+                if untouched {
+                    self.send(Command::LoadProfile { name: to.clone() });
                 }
                 self.say(format!("Renamed to '{to}'"));
                 self.emit(ProfileEvent::Renamed { from, to });
@@ -663,9 +700,7 @@ impl Model {
                 self.emit(ProfileEvent::Duplicated { from, to });
             }
             Op::Delete { name, .. } => {
-                if self.current.as_ref() == Some(&name) {
-                    self.current = None;
-                }
+                self.replace_name(&name, None);
                 self.say(format!("Deleted '{name}'"));
                 self.emit(ProfileEvent::Deleted { name });
             }
@@ -682,12 +717,57 @@ impl Model {
         }
     }
 
-    /// The chain was replaced by `name`.
-    fn activated(&mut self, name: String, revision: u64) {
+    /// The chain was replaced by `name`; undo leads back to `before`.
+    fn activated(&mut self, name: String, before: Snapshot, revision: u64) {
+        // A save or a rename may have finished since the load was asked for.
+        let origin = self.origin();
+        self.history.record_alone(Snapshot { origin, ..before });
         self.overlay.clear_chain();
         self.mark_saved(revision);
+        self.now_playing(name);
+    }
+
+    /// Say what is about to take over, and that unsaved edits are not lost with it.
+    fn say_loaded(&mut self, text: String) {
+        if self.dirty {
+            self.say(format!(
+                "{text} over unsaved changes: {MODIFIER}+Z brings them back"
+            ));
+        } else {
+            self.say(text);
+        }
+    }
+
+    fn now_playing(&mut self, name: String) {
+        self.loads += 1;
+        self.load = self.loads;
+        self.unsure = false;
         self.current = Some(name.clone());
-        self.emit(ProfileEvent::Activated { name });
+        let load = self.load;
+        self.emit(ProfileEvent::Activated { name, load });
+    }
+
+    /// Undo or redo is about to bring back a sound of `origin`.
+    pub(super) fn return_to(&mut self, origin: &Origin) {
+        // Within one load the profile can only have got another name since.
+        if origin.load == self.load {
+            return;
+        }
+        let profile = origin.profile.clone();
+        (self.load, self.dirty) = (origin.load, origin.dirty);
+        self.current.clone_from(&profile);
+        let load = self.load;
+        self.emit(ProfileEvent::Returned { profile, load });
+    }
+
+    /// The saved profile `from` has another name now, or is gone.
+    fn replace_name(&mut self, from: &str, to: Option<&str>) {
+        let steps = self.history.origins().map(|step| &mut step.profile);
+        for name in steps.chain([&mut self.current]) {
+            if name.as_deref() == Some(from) {
+                *name = to.map(str::to_owned);
+            }
+        }
     }
 
     /// Edits made after the request are still unsaved.
@@ -703,8 +783,63 @@ impl Model {
         self.changes |= Changes::PROFILE_EVENTS | Changes::PROFILES;
     }
 
-    /// Notice loads made by another client or by a device switch.
-    pub(super) fn follow_preset(&mut self, preset: Option<String>) {
+    /// Notice loads made by another client or by a device switch in a new snapshot.
+    pub(super) fn follow_daemon(&mut self, raw: &DaemonState) {
+        if let Some(name) = self.loaded_again(raw) {
+            self.loaded_elsewhere(name);
+        } else {
+            self.follow_preset(raw.current_preset.clone());
+        }
+    }
+
+    /// The profile the daemon has loaded although it named it before too. The names say
+    /// nothing then: undo can lead to another profile without the daemon knowing.
+    fn loaded_again(&self, raw: &DaemonState) -> Option<String> {
+        let name = raw.current_preset.clone()?;
+        if self.seen_preset != SeenPreset::Seen(Some(name.clone())) {
+            return None;
+        }
+        let loaded = match &self.connection {
+            Connection::Connected(live) => {
+                raw.active_output != live.raw.active_output
+                    && raw.mapped_profile.as_ref() == Some(&name)
+            }
+            Connection::Reconnecting(_) | Connection::Disconnected | Connection::Connecting => {
+                self.starts_anew(raw) && self.is_other_profile(&name)
+            }
+        };
+        loaded.then_some(name)
+    }
+
+    /// Whether this first snapshot of a connection is not where the last one ended.
+    pub(super) fn starts_anew(&self, raw: &DaemonState) -> bool {
+        match &self.connection {
+            Connection::Connected(_) => false,
+            // A stall changes nothing, a restart does. The last edit may have been lost.
+            Connection::Reconnecting(live) => [&live.raw, &live.view]
+                .into_iter()
+                .all(|had| ProfileSummary::from(had) != ProfileSummary::from(raw)),
+            Connection::Disconnected | Connection::Connecting => true,
+        }
+    }
+
+    /// What played before the connection is unsaved if it differs from the profile's file.
+    pub(super) fn compare_with_saved(&mut self) {
+        if self.unsure
+            && let Some(changes) = self.recent_changes()
+        {
+            self.unsure = false;
+            self.dirty = !changes.is_empty();
+            self.changes |= Changes::STATE;
+        }
+    }
+
+    /// Not so after a rename: the daemon goes on using the old name.
+    fn is_other_profile(&self, name: &str) -> bool {
+        self.current.as_deref() != Some(name) && self.profiles.iter().any(|p| p == name)
+    }
+
+    fn follow_preset(&mut self, preset: Option<String>) {
         let seen = SeenPreset::Seen(preset.clone());
         if self.seen_preset == seen {
             return;
@@ -714,20 +849,28 @@ impl Model {
         if self.current == preset {
             return;
         }
-        self.current.clone_from(&preset);
         self.changes |= Changes::PROFILES;
-        // The first snapshot only tells what was loaded before the GUI started.
-        if let Some(name) = preset.filter(|_| !first) {
-            if let Some(before) = self.shown() {
-                self.history.record_alone(before);
-            }
-            self.overlay.clear_chain();
-            self.dirty = false;
-            // Whatever a peek or a switch would go back to is no longer what plays.
-            self.hold = Hold::Free;
-            self.changes |= Changes::STATE;
-            self.emit(ProfileEvent::Activated { name });
+        match preset {
+            // The first snapshot only tells what was loaded before the GUI started.
+            Some(name) if !first => self.loaded_elsewhere(name),
+            preset => self.current = preset,
         }
+    }
+
+    fn loaded_elsewhere(&mut self, name: String) {
+        if let Some(before) = self.shown() {
+            self.history.record_alone(before);
+        }
+        // Nobody asked for it here, so it is news only when edits are at stake.
+        if self.dirty {
+            self.say_loaded(format!("Loaded '{name}'"));
+        }
+        self.overlay.clear_chain();
+        self.dirty = false;
+        // Whatever a peek or a switch would go back to is no longer what plays.
+        self.hold = Hold::Free;
+        self.changes |= Changes::STATE;
+        self.now_playing(name);
     }
 }
 
@@ -751,20 +894,30 @@ fn file_name(path: &str) -> String {
         .map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned())
 }
 
-fn failure_text(op: &Op) -> String {
-    match op {
+/// The reason comes first: a long line loses its end. The daemon puts the whole path there.
+pub(super) fn file_failure(path: &str, doing: &str, error: &CommandError) -> String {
+    let text = with_causes(error);
+    let reason = text
+        .split_once(&format!("'{path}': "))
+        .map_or(text.as_str(), |(_, reason)| reason);
+    format!("{reason} · could not {doing} {}", file_name(path))
+}
+
+fn failure_text(op: &Op, error: &CommandError) -> String {
+    let what = match op {
         Op::Save { name, .. } => format!("Could not save '{name}'"),
         Op::Load { name, .. } => format!("Could not load '{name}'"),
         Op::Rename { from, .. } => format!("Could not rename '{from}'"),
         Op::Duplicate { from, .. } => format!("Could not duplicate '{from}'"),
         Op::Delete { name, .. } => format!("Could not delete '{name}'"),
-        Op::Import { path, .. } => format!("Could not import {}", file_name(path)),
-        Op::LoadFile { path, .. } => format!("Could not load {}", file_name(path)),
+        Op::Import { path, .. } => return file_failure(path, "import", error),
+        Op::LoadFile { path, .. } => return file_failure(path, "load", error),
         Op::ExportLive { path } | Op::ExportSaved { path, .. } | Op::ExportApo { path } => {
-            format!("Could not export {}", file_name(path))
+            return file_failure(path, "export", error);
         }
         Op::StoreSlot { slot, .. } => format!("Could not store {}", slot_name(*slot)),
         Op::RecallSlot { slot, .. } => format!("Could not recall {}", slot_name(*slot)),
         Op::MapDevice { profile, .. } => format!("Could not set '{profile}' for this device"),
-    }
+    };
+    format!("{what}: {}", with_causes(error))
 }

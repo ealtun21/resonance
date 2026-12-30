@@ -11,13 +11,16 @@ use super::profiles::{ProfileName, with_causes};
 use super::reference::{DemoView, RefError, RefEvent, RefUpdate, ReferenceModel};
 use super::startup::RunMode;
 use super::tone::{
-    self, Choice, EditPhase, ListeningTest, StartingPoint, ToneSlot, ToneValues, Variant,
+    self, Choice, EditPhase, ListeningTest, StartingPoint, TestProgress, ToneSlot, ToneValues,
+    Variant,
 };
-use super::undo::Snapshot;
+use super::undo::{Dial, Edit, Label, Snapshot};
 use super::{Connection, Hold, Model};
 use async_channel::Sender as EventSender;
 use resonance_ipc::{Command, DaemonState};
+use resonance_reference::reference::MeasurementBundle;
 use serde::de::DeserializeOwned;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -95,7 +98,9 @@ struct TestRun {
     test: ListeningTest,
     /// The chain before the test: where undo leads once the result is kept.
     before: Snapshot,
-    playing: Variant,
+    /// `None` while a result waits for the user to come back to it: the sound is the one from
+    /// before, and the chain is free.
+    playing: Option<Variant>,
 }
 
 pub(crate) struct Session {
@@ -110,6 +115,9 @@ pub(crate) struct Session {
     /// The chain from before a test the connection was lost in. The daemon may still play
     /// the variant, or bring it back when it restarts.
     put_back: Option<Snapshot>,
+    /// The load whose measurement is on screen, and those of the loads undo can go back to.
+    measured_load: u64,
+    left_measurements: HashMap<u64, Option<MeasurementBundle>>,
     /// Whether the reference layer knows which profile was loaded before the GUI started.
     profile_baseline: bool,
     last_save: Instant,
@@ -165,6 +173,8 @@ impl Session {
             pending: Changes::NONE,
             test: None,
             put_back: None,
+            measured_load: 0,
+            left_measurements: HashMap::new(),
             profile_baseline: false,
             last_save,
             save_failed: false,
@@ -329,14 +339,19 @@ impl Session {
                 }
                 if let Some(before) = self.put_back.take() {
                     self.model.play(before);
+                    // The variant that still played is not an edit.
+                    self.model.unsure = true;
+                    self.model.compare_with_saved();
                     self.model
                         .say("The listening test ended: the sound from before is back");
-                } else if let Some(run) = &self.test {
-                    self.play_variant(run.playing);
+                } else if let Some(variant) = self.playing() {
+                    self.play_variant(variant);
                 }
             }
             Connection::Disconnected => {
-                if let Some(run) = self.end_test() {
+                if self.playing().is_some()
+                    && let Some(run) = self.end_test()
+                {
                     self.put_back = Some(run.before);
                 }
             }
@@ -384,7 +399,7 @@ impl Session {
                 self.model.say(format!("added target: {name}"));
             }
             Some(RefUpdate::Fitted { command, bands }) => {
-                if self.replace_chain(command) == Action::Started {
+                if self.replace_chain("Auto-EQ".into(), command) == Action::Started {
                     self.model.say(format!("Auto-EQ: fitted {bands} bands"));
                 }
             }
@@ -456,15 +471,34 @@ impl Session {
                 ProfileEvent::Deleted { name } => {
                     self.reference.on_profile_deleted(&daemon_name(&name));
                 }
-                ProfileEvent::Activated { name } => {
+                ProfileEvent::Activated { name, load } => {
+                    self.leave_measurement(load);
                     // The test's variants are gone, and so is the reason to go back.
-                    self.end_test();
+                    if self.playing().is_some() {
+                        self.end_test();
+                    }
                     self.put_back = None;
                     self.reference.on_profile_loaded(&daemon_name(&name));
+                }
+                ProfileEvent::Returned { profile, load } => {
+                    self.leave_measurement(load);
+                    let measurement = self.left_measurements.remove(&load).flatten();
+                    let profile = profile.as_deref().map(daemon_name);
+                    self.reference.on_profile_returned(profile, measurement);
                 }
             }
         }
         self.pending |= Changes::REFERENCE;
+    }
+
+    /// Keep the measurement on screen for the way back, as the sound of `load` takes over.
+    fn leave_measurement(&mut self, load: u64) {
+        let left = std::mem::replace(&mut self.measured_load, load);
+        self.left_measurements
+            .insert(left, self.reference.measurement());
+        let steps: HashSet<u64> = self.model.history.origins().map(|o| o.load).collect();
+        self.left_measurements
+            .retain(|left, _| *left == load || steps.contains(left));
     }
 
     fn on_picked_file(&mut self) {
@@ -475,14 +509,14 @@ impl Session {
             Purpose::LoadMeasurement => self.load_measurement(&path),
             Purpose::ImportTarget => self.import_target(&path),
             // The model loads these itself.
-            Purpose::LoadPreset | Purpose::LoadIr | Purpose::Export(_) => {}
+            Purpose::LoadPreset | Purpose::LoadProfile | Purpose::LoadIr | Purpose::Export(_) => {}
         }
     }
 
     // ── Chain edits that span the models ─────────────────────────────────────
 
     /// Send a command that replaces the chain as one undo step of its own.
-    fn replace_chain(&mut self, command: Command) -> Action {
+    fn replace_chain(&mut self, label: Label, command: Command) -> Action {
         if !self.model.check_editable() {
             return Action::Refused;
         }
@@ -490,10 +524,10 @@ impl Session {
             return Action::Refused;
         };
         match chain_of(command, current) {
-            Ok(target) => self.model.restore(target),
+            Ok(target) => self.model.restore(label, target),
             Err(other) => {
                 self.model.begin_gesture();
-                self.model.edit(other);
+                self.model.edit(Edit::Whole(label), other);
                 self.model.end_gesture();
             }
         }
@@ -536,14 +570,18 @@ impl Session {
             }
             _ => None,
         };
-        self.model.edit_with(command, bands.map(Pending::Bands));
+        self.model.edit_with(
+            Edit::Dial(Dial::Tone(slot)),
+            command,
+            bands.map(Pending::Bands),
+        );
     }
 
     /// Set all eight sliders to a starting point, as one undo step.
     pub(crate) fn use_starting_point(&mut self, point: StartingPoint) {
         if let Some(command) = self.model.state().map(|state| point.command(state)) {
             // The status line already reports a refusal.
-            let _shown = self.replace_chain(command);
+            let _shown = self.replace_chain(point.label().into(), command);
         }
     }
 
@@ -556,7 +594,7 @@ impl Session {
 
     /// The variant that is audible now.
     pub(crate) fn playing(&self) -> Option<Variant> {
-        self.test.as_ref().map(|run| run.playing)
+        self.test.as_ref().and_then(|run| run.playing)
     }
 
     /// Start a test and play variant A of its first round.
@@ -583,7 +621,7 @@ impl Session {
         self.test = Some(TestRun {
             test,
             before,
-            playing: Variant::A,
+            playing: Some(Variant::A),
         });
         self.model.hold = Hold::Test;
         self.play_variant(Variant::A);
@@ -597,7 +635,7 @@ impl Session {
         let Some(run) = &mut self.test else {
             return;
         };
-        run.playing = variant;
+        run.playing = Some(variant);
         let command = run.test.variant_state(variant);
         self.model.send(command);
         self.pending |= Changes::STATE;
@@ -640,6 +678,7 @@ impl Session {
         match chain_of(run.test.apply(), run.before.clone()) {
             Ok(result) if result != run.before => {
                 // Not `restore`: that would undo to the last variant played.
+                self.model.history.announce(Some("listening test".into()));
                 self.model.history.record_alone(run.before);
                 self.model.apply_snapshot(result);
             }
@@ -656,10 +695,57 @@ impl Session {
         }
     }
 
+    /// The test left the screen: put the sound from before it back and say so. A result is kept
+    /// for [`Self::resume_listening_test`]. Without a connection nothing is given up yet.
+    pub(crate) fn leave_listening_test(&mut self) {
+        if self.playing().is_none() || !self.model.connection().is_connected() {
+            return;
+        }
+        match &mut self.test {
+            Some(run) if run.test.progress() == TestProgress::Finished => {
+                run.playing = None;
+                let before = run.before.clone();
+                self.model.hold = Hold::Free;
+                self.pending |= Changes::STATE;
+                self.model.play(before);
+                self.model.say(
+                    "The sound from before is back. Your listening test result waits in Tune for me",
+                );
+            }
+            Some(_) | None => {
+                self.stop_listening_test();
+                self.model
+                    .say("The listening test ended: the sound from before is back");
+            }
+        }
+    }
+
+    /// Back at a result that waited: play it on top of the sound as it is now.
+    pub(crate) fn resume_listening_test(&mut self) {
+        let free = matches!(self.model.hold, Hold::Free) && !self.reference.is_fitting();
+        if !free || self.playing().is_some() || !self.model.connection().is_connected() {
+            return;
+        }
+        let before = self.model.shown();
+        // With the power off the result could not be heard.
+        let state = self.model.state().filter(|state| state.enabled);
+        if let Some(run) = &mut self.test
+            && let (Some(before), Some(state)) = (before, state)
+        {
+            run.test.rebase(state);
+            run.before = before;
+            run.playing = Some(Variant::A);
+            self.model.hold = Hold::Test;
+            self.play_variant(Variant::A);
+            // The line may still say that the sound from before is back.
+            self.model.say("Your listening test result plays again");
+        }
+    }
+
     /// Whether a test runs and the daemon can hear about it: the answers and the way back
     /// must not get lost in a short connection loss.
     fn can_steer_test(&mut self) -> bool {
-        self.test.is_some() && self.model.check_connected()
+        self.playing().is_some() && self.model.check_connected()
     }
 
     fn end_test(&mut self) -> Option<TestRun> {

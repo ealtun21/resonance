@@ -26,7 +26,7 @@ use crate::model::labels::{
 };
 use crate::model::library::{Action, other_slot, slot_name};
 use crate::model::prefs::UiMode;
-use crate::model::profiles::{Change, ProfileName, ProfileSummary, SavedProfile};
+use crate::model::profiles::{Change, NameError, ProfileName, ProfileSummary, SavedProfile};
 use crate::model::{Model, SlotContent};
 use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint, Tokens};
 
@@ -65,6 +65,8 @@ pub(crate) struct Presets {
     save_name: Entity<TextInputState>,
     save_field: SaveField,
     rename: Option<Rename>,
+    /// The row the last single click was on: a second click renames that one.
+    clicked: Option<String>,
     /// The profile under the pointer; the preview shows it instead of the loaded one.
     hovered: Option<String>,
     previewed: Option<Previewed>,
@@ -107,6 +109,7 @@ impl Presets {
             save_name: cx.new(|cx| TextInputState::new(window, cx)),
             save_field: SaveField::Closed,
             rename: None,
+            clicked: None,
             hovered: None,
             previewed: None,
         }
@@ -297,7 +300,7 @@ impl Presets {
                     ),
             )
             .children((self.save_field != SaveField::Closed).then(|| self.render_save_field(cx)))
-            .children(self.render_unsaved(cx))
+            .children((!all.is_empty()).then(|| self.render_unsaved(cx)))
             .child(list)
     }
 
@@ -368,46 +371,60 @@ impl Presets {
                     )),
             )
             .children(hint.map(|hint| note(hint, t)))
+            .children(too_long(&typed, t))
     }
 
-    /// "Unsaved changes to X", which leads to the name field.
-    fn render_unsaved(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+    /// "Unsaved changes to X", which leads to the name field. Always there: the rows below
+    /// must not move when a click loads one of them.
+    fn render_unsaved(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let model = self.app.model(cx);
-        let name = model.current_profile().filter(|_| model.is_dirty())?;
+        let dirty = model.is_dirty();
+        let text = match (model.current_profile(), dirty) {
+            (Some(name), true) => format!("Unsaved changes to {name}"),
+            (Some(_), false) => "No unsaved changes".to_owned(),
+            (None, true) => "Unsaved changes, not saved as a profile yet".to_owned(),
+            (None, false) => "No profile loaded".to_owned(),
+        };
         let t = cx.theme();
-        Some(
-            div()
-                .debug_selector(|| "unsaved".into())
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(t.space.s8)
-                .px(t.space.card_x)
-                .py(t.space.s6)
-                .bg(Tint::Hover.of(t.warn))
-                .border_b(t.size.border)
-                .border_color(t.border)
-                .child(div().flex_none().size(t.size.dot).rounded_full().bg(t.warn))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_spec(t.role(TextRole::Help))
-                        .text_color(t.neutral.s200)
-                        .child(format!("Unsaved changes to {name}")),
-                )
-                .child(
-                    Button::new("save-edits", "Save")
-                        .ghost()
-                        .size(ControlSize::H26)
-                        .trailing_icon(Icon::ArrowRight)
-                        .tooltip("Re-save the active profile with the current edits")
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.open_save_field(window, cx)),
-                        ),
-                ),
-        )
+        div()
+            .when(dirty, |strip| {
+                strip
+                    .debug_selector(|| "unsaved".into())
+                    .bg(Tint::Hover.of(t.warn))
+            })
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(t.space.s8)
+            .px(t.space.card_x)
+            .py(t.space.s6)
+            .border_b(t.size.border)
+            .border_color(t.border)
+            .child(
+                div()
+                    .flex_none()
+                    .size(t.size.dot)
+                    .rounded_full()
+                    .bg(if dirty { t.warn } else { t.neutral.s700 }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_spec(t.role(TextRole::Help))
+                    .text_color(if dirty { t.neutral.s200 } else { t.text_muted })
+                    .child(text),
+            )
+            .child(
+                Button::new("save-edits", "Save")
+                    .ghost()
+                    .size(ControlSize::H26)
+                    .trailing_icon(Icon::ArrowRight)
+                    .tooltip("Save the current sound as a profile")
+                    .when(!dirty, Button::disabled)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_save_field(window, cx))),
+            )
     }
 
     fn render_profile(&self, name: &str, last: bool, cx: &Context<Self>) -> AnyElement {
@@ -468,9 +485,11 @@ impl Presets {
         cx: &mut Context<Self>,
     ) {
         if event.click_count() >= 2 {
-            self.start_rename(name, window, cx);
+            let first = self.clicked.take();
+            self.start_rename(first.as_deref().unwrap_or(name), window, cx);
             return;
         }
+        self.clicked = Some(name.to_owned());
         if !event.is_keyboard() {
             // So that Space is for listening, not for loading again.
             window.focus(&self.focus, cx);
@@ -574,7 +593,7 @@ impl Presets {
                     .on_cancel(move |_, cx| cancel(cx))
                     .on_blur(move |_, _, cx| on_blur(cx)),
             )
-            .child(note(hint, t))
+            .child(too_long(&typed, t).unwrap_or_else(|| note(hint, t)))
     }
 
     // ── Import and export ────────────────────────────────────────────────────
@@ -633,7 +652,7 @@ impl Presets {
                         )
                         .flex_1()
                         .min_w_0()
-                        .on_click(files(Purpose::LoadPreset)),
+                        .on_click(files(Purpose::LoadProfile)),
                     )
                     .child(
                         import_box(
@@ -754,16 +773,33 @@ impl Presets {
                 .hint("Point at a profile to see its curve.")
                 .into_any_element(),
         };
-        Card::new()
-            .kicker(Kicker::new("Preview"))
-            .head_right(
-                note(name.unwrap_or_default(), t)
-                    .debug_selector(|| "preview-name".into())
-                    .min_w_0()
-                    .truncate(),
-            )
+        let name = SharedString::from(name.unwrap_or_default());
+        // Not the card's own head: its right side does not shrink for a long name.
+        let head = div()
+            .flex()
             .flex_none()
-            .child(body)
+            .items_center()
+            .gap(t.space.s8)
+            .h(t.height.head)
+            .px(t.space.card_x)
+            .border_b(t.size.border)
+            .border_color(t.border)
+            .child(Kicker::new("Preview"))
+            .child({
+                let shown = note(name.clone(), t)
+                    .debug_selector(|| "preview-name".into())
+                    .id("name")
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_right();
+                kit::with_tooltip(shown, Some(name).filter(|name| !name.is_empty()), cx)
+            });
+        Card::new()
+            .flush()
+            .flex_none()
+            .child(head)
+            .child(div().px(t.space.card_x).py(t.space.card_y).child(body))
     }
 
     // ── A/B card ─────────────────────────────────────────────────────────────
@@ -931,7 +967,7 @@ impl Presets {
             })
             .child(dot)
             .child(
-                icon(device_icon(&node))
+                icon(device_icon(&node, &label))
                     .size(t.size.icon_lg)
                     .color(if live { t.accent } else { t.neutral.s500 }),
             )
@@ -1064,6 +1100,16 @@ fn note(text: impl Into<SharedString>, t: &Tokens) -> Div {
         .child(text.into())
 }
 
+/// Says so when the typed name does not fit a file.
+fn too_long(typed: &str, t: &Tokens) -> Option<Div> {
+    let problem = ProfileName::parse(typed).err()?;
+    (problem == NameError::TooLong).then(|| {
+        note(problem.to_string(), t)
+            .debug_selector(|| "name-problem".into())
+            .text_color(t.cut)
+    })
+}
+
 /// Says so when the daemon's rule turns the typed name into another one.
 fn cleaned_note(typed: &str, name: &ProfileName) -> Option<String> {
     (typed.trim() != name.as_str()).then(|| format!("Will be saved as \"{name}\""))
@@ -1093,12 +1139,16 @@ fn profile_meta(saved: Option<&SavedProfile>, measured: bool) -> String {
     .join(" · ")
 }
 
-fn device_icon(node: &str) -> Icon {
+fn device_icon(node: &str, label: &str) -> Icon {
+    let label = label.to_lowercase();
+    if label.contains("headphone") || label.contains("headset") {
+        return Icon::Headphones;
+    }
     match device_transport(node) {
         "Bluetooth" => Icon::Bluetooth,
         "USB" => Icon::Usb,
         "HDMI" => Icon::Monitor,
-        _ => Icon::SpeakerHigh,
+        _ => Icon::SpeakerHifi,
     }
 }
 
@@ -1245,7 +1295,10 @@ mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
     use super::*;
+    use crate::model::demo;
+    use crate::model::event::AppEvent;
     use crate::model::session::Session;
+    use crate::model::worker::DaemonEvent;
     use crate::testing;
 
     fn said(app: &AppHandle, cx: &mut VisualTestContext) -> Option<String> {
@@ -1280,6 +1333,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_name_that_is_too_long_is_said_under_the_field(cx: &mut TestAppContext) {
+        let (_app, page, cx) = testing::open(cx, Session::sample(), Presets::new);
+        testing::click(cx, "save-current");
+        assert!(!testing::shown(cx, "name-problem"));
+        let type_long = |field: &Entity<TextInputState>, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                field.update(cx, |field, cx| field.set_text("a".repeat(251), cx));
+                page.update(cx, |_, cx| cx.notify());
+            });
+            cx.run_until_parked();
+        };
+        let field = page.read_with(cx, |page, _| page.save_name.clone());
+        type_long(&field, cx);
+        assert!(testing::shown(cx, "name-problem"));
+
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            page.update(cx, |page, cx| page.start_rename("Late Night", window, cx));
+        });
+        cx.run_until_parked();
+        assert!(!testing::shown(cx, "name-problem"));
+        let field = page.read_with(cx, |page, _| page.rename.as_ref().unwrap().input.clone());
+        type_long(&field, cx);
+        assert!(testing::shown(cx, "name-problem"));
+    }
+
+    #[gpui::test]
     fn a_double_click_renames_and_escape_or_a_click_away_cancels(cx: &mut TestAppContext) {
         let (app, page, cx) = testing::open(cx, Session::sample(), Presets::new);
         let start = |cx: &mut VisualTestContext| {
@@ -1303,6 +1383,108 @@ mod tests {
         cx.run_until_parked();
         assert!(!testing::shown(cx, "rename-field"));
         assert!(said(&app, cx).unwrap().starts_with("Demo mode"));
+    }
+
+    /// A second click at the same place, whatever is there now.
+    fn click_again(cx: &mut VisualTestContext, at: gpui::Point<Pixels>) {
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            click_count: 2,
+            ..Default::default()
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            click_count: 2,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_double_click_renames_the_row_of_its_first_click(cx: &mut TestAppContext) {
+        let (app, page, cx) = testing::open(cx, Session::offline(), Presets::new);
+        let feed = |event: DaemonEvent, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                app.update(cx, |session| session.apply_event(AppEvent::Daemon(event)));
+            });
+            cx.run_until_parked();
+        };
+        let loads = |name: &str| {
+            let mut state = demo::state();
+            state.current_preset = Some(name.to_owned());
+            DaemonEvent::State(Box::new(state))
+        };
+        let names = |names: Vec<String>| DaemonEvent::Profiles {
+            names,
+            saved: Some(demo::saved()),
+        };
+        feed(loads("Reference"), cx);
+        feed(names(demo::profiles()), cx);
+        let clean = testing::bounds(cx, "profile-Late Night");
+        cx.update(|_, cx| app.update(cx, |session| session.model.set_preamp(-3.0)));
+        cx.run_until_parked();
+        assert!(testing::shown(cx, "unsaved"));
+        assert_eq!(testing::bounds(cx, "profile-Late Night"), clean);
+
+        testing::click(cx, "profile-Late Night");
+        feed(loads("Late Night"), cx);
+        assert!(!testing::shown(cx, "unsaved"));
+        assert_eq!(testing::bounds(cx, "profile-Late Night"), clean);
+        // Even if another program adds a profile between the clicks.
+        let mut more = demo::profiles();
+        more.insert(0, "A new one".to_owned());
+        feed(names(more), cx);
+        assert_ne!(testing::bounds(cx, "profile-Late Night"), clean);
+        click_again(cx, clean.center());
+        let renamed = page.read_with(cx, |page, _| page.rename.as_ref().map(|r| r.from.clone()));
+        assert_eq!(renamed.as_deref(), Some("Late Night"));
+    }
+
+    #[gpui::test]
+    fn a_long_profile_name_stays_inside_the_preview_card(cx: &mut TestAppContext) {
+        let (app, _page, cx) = testing::open(cx, Session::sample(), Presets::new);
+        cx.simulate_resize(gpui::size(gpui::px(900.0), gpui::px(700.0)));
+        cx.update(|_, cx| {
+            app.update(cx, |session| {
+                let long = "n".repeat(200);
+                session.apply_event(AppEvent::Daemon(DaemonEvent::Profiles {
+                    names: vec![long.clone()],
+                    saved: None,
+                }));
+                let mut state = demo::state();
+                state.current_preset = Some(long);
+                session.connect(state);
+            });
+        });
+        cx.run_until_parked();
+        let name = testing::bounds(cx, "preview-name");
+        assert!(name.size.width > gpui::px(100.0));
+        assert!(name.right() < gpui::px(900.0 - 18.0), "{name:?}");
+    }
+
+    #[test]
+    fn a_device_has_the_icon_of_its_kind() {
+        let icon = |label| device_icon("alsa_output.pci", label);
+        assert_eq!(icon("My Headphones"), Icon::Headphones);
+        assert_eq!(icon("Speakers"), Icon::SpeakerHifi);
+        assert_eq!(device_icon("bluez.x", "Buds"), Icon::Bluetooth);
+    }
+
+    #[gpui::test]
+    fn each_import_box_opens_a_dialog_with_its_name(cx: &mut TestAppContext) {
+        let (app, _page, cx) = testing::open(cx, Session::sample(), Presets::new);
+        for (button, title) in [
+            ("load-preset", "Load preset"),
+            ("load-profile", "Load profile"),
+        ] {
+            testing::click(cx, button);
+            let shown = cx.read(|cx| app.model(cx).dialog().unwrap().purpose().title());
+            assert_eq!(shown, title);
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
     }
 
     #[gpui::test]

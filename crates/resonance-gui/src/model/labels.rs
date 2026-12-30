@@ -3,6 +3,13 @@
 use super::format;
 use resonance_ipc::{ChannelMask, tray};
 
+/// The key that goes with a letter in a shortcut, as people read it.
+pub(crate) const MODIFIER: &str = if cfg!(target_os = "macos") {
+    "Cmd"
+} else {
+    "Ctrl"
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DevicePresence {
     /// The daemon is feeding this device now.

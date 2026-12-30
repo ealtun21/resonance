@@ -3,18 +3,19 @@
 //! Pointer contract: a press on the track jumps there and goes on as a drag; a drag sets
 //! the value from the value at the press plus the whole pointer travel, never step by
 //! step; the pointer stays captured outside the widget; a double click resets to the
-//! default; the wheel and the arrow keys move one step, a fine step with Shift.
+//! default; the wheel and the arrow keys move one step, a fine step with Shift. In a page that
+//! scrolls the wheel is the page's, unless the control has keyboard focus.
 
 use gpui::{
     AccessibleAction, App, Bounds, DispatchPhase, Div, ElementId, Entity, FocusHandle, Hitbox,
     HitboxBehavior, HoverListenerMode, InteractiveElement, IntoElement, KeyDownEvent, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Orientation, ParentElement, Pixels,
     Point, RenderOnce, Role, ScrollDelta, ScrollEvent, SharedString, Stateful,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window, canvas, div,
+    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Window, canvas, div,
     prelude::FluentBuilder, relative,
 };
 
-use super::scroll::wheel_is_free;
+use super::scroll::{Around, areas_around, wheel_is_free};
 use super::{Handler, focus_handle, focus_ring};
 use crate::theme::{ActiveTheme, Tokens};
 
@@ -246,20 +247,22 @@ pub(crate) struct Wheel {
     pointed: bool,
     /// Where the turns since the last draw brought the value; the drawn one lags behind.
     ahead: Option<f64>,
+    around: Vec<Around>,
 }
 
 impl Wheel {
     /// The values a wheel event moves from and to, or `None` when the event is the page's:
-    /// the pointer only rests here, or the wheel is busy scrolling (`free` is false).
-    /// Needs a draw after it, which calls [`Self::drawn`].
+    /// the pointer only rests here, or [`wheel_is_free`] says so. Needs a draw after it,
+    /// which calls [`Self::drawn`].
     pub(crate) fn turn(
         &mut self,
         event: &ScrollEvent,
-        free: bool,
+        focused: bool,
         range: ValueRange,
         drawn: f64,
+        cx: &App,
     ) -> Option<(f64, f64)> {
-        if !(self.pointed && free) {
+        if !(self.pointed && wheel_is_free(event, focused, &self.around, cx)) {
             return None;
         }
         let from = self.ahead.unwrap_or(drawn);
@@ -276,6 +279,11 @@ impl Wheel {
     /// The control is drawn with the page's value again.
     pub(crate) const fn drawn(&mut self) {
         self.ahead = None;
+    }
+
+    /// Call while the control prepaints.
+    pub(crate) fn place(&mut self, cx: &App) {
+        self.around = areas_around(cx);
     }
 
     pub(crate) const fn point(&mut self, pointed: bool) {
@@ -335,7 +343,33 @@ struct Drag {
 #[derive(Default)]
 struct SliderState {
     drag: Option<Drag>,
+    /// Hears when the slider leaves the screen under that drag. It holds on to this state,
+    /// so it goes with the drag.
+    leaving: Option<Subscription>,
     wheel: Wheel,
+}
+
+impl SliderState {
+    fn stop(&mut self) -> Option<Drag> {
+        self.leaving = None;
+        self.drag.take()
+    }
+}
+
+/// Runs `leave` when a control that got the keyboard with a press loses it, which it does
+/// when it is taken off the screen. Its release is not heard then.
+pub(super) fn on_leave(
+    focus: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+    mut leave: impl FnMut(&mut Window, &mut App) + 'static,
+) -> Subscription {
+    window.on_focus_out(focus, cx, move |_, window, cx| {
+        // Another window in front does not end a drag.
+        if window.is_window_active() {
+            leave(window, cx);
+        }
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -374,7 +408,13 @@ fn pointer_layer(
     gesture: Gesture,
 ) -> impl IntoElement {
     canvas(
-        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        {
+            let state = state.clone();
+            move |bounds, window, cx| {
+                state.update(cx, |state, cx| state.wheel.place(cx));
+                window.insert_hitbox(bounds, HitboxBehavior::Normal)
+            }
+        },
         move |bounds, hitbox: Hitbox, window, _| {
             window.on_mouse_event({
                 let (state, gesture) = (state.clone(), gesture.clone());
@@ -404,7 +444,16 @@ fn pointer_layer(
                         gesture.change(start, window, cx);
                     }
                     window.capture_pointer(hitbox.id);
+                    let leaving = on_leave(&focus, window, cx, {
+                        let (state, gesture) = (state.clone(), gesture.clone());
+                        move |window, cx| {
+                            if let Some(drag) = state.update(cx, |state, _| state.stop()) {
+                                gesture.end(drag.last, window, cx);
+                            }
+                        }
+                    });
                     state.update(cx, |state, cx| {
+                        state.leaving = Some(leaving);
                         state.drag = Some(Drag {
                             origin_value: start,
                             origin: at,
@@ -427,7 +476,7 @@ fn pointer_layer(
                     if event.pressed_button.is_none() && !drag.chorded {
                         // The release was lost (it happened outside the window).
                         state.update(cx, |state, cx| {
-                            state.drag = None;
+                            state.stop();
                             cx.notify();
                         });
                         gesture.end(drag.last, window, cx);
@@ -462,7 +511,7 @@ fn pointer_layer(
                 }
                 let drag = state.update(cx, |state, cx| {
                     cx.notify();
-                    state.drag.take()
+                    state.stop()
                 });
                 if let Some(drag) = drag {
                     gesture.end(drag.last, window, cx);
@@ -476,7 +525,7 @@ fn pointer_layer(
 
 /// Ends the drag of a slider that was disabled under the pointer: its release is not heard.
 fn end_drag(state: &Entity<SliderState>, gesture: Gesture, window: &Window, cx: &mut App) {
-    if let Some(drag) = state.update(cx, |state, _| state.drag.take()) {
+    if let Some(drag) = state.update(cx, |state, _| state.stop()) {
         window.defer(cx, move |window, cx| gesture.end(drag.last, window, cx));
     }
 }
@@ -543,11 +592,11 @@ fn slider_root(
             }
         })
         .on_scroll({
-            let (state, gesture) = (state.clone(), gesture.clone());
+            let (state, gesture, focus) = (state.clone(), gesture.clone(), focus.clone());
             move |event: &ScrollEvent, window, cx| {
-                let free = wheel_is_free(cx);
+                let focused = focus.is_focused(window);
                 let turn = state.update(cx, |state, cx| {
-                    let turn = state.wheel.turn(event, free, range, value);
+                    let turn = state.wheel.turn(event, focused, range, value, cx);
                     turn.inspect(|_| cx.notify())
                 });
                 let Some((from, to)) = turn else {
