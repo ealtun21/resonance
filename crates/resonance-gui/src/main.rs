@@ -1,4 +1,5 @@
 mod curve;
+mod model;
 
 use gpui::{App, Context, Window, WindowOptions, div, prelude::*, rgb};
 

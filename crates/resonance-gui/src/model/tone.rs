@@ -1,0 +1,1050 @@
+//! Simple mode: eight named tone sliders, each backed by one EQ band, and the A/B listening test
+//! that sets them.
+
+use crate::curve::{CurvePoint, Response, ViewRange};
+use resonance_ipc::{
+    BandScope, BandState, BandType, ChannelMask, Command, DaemonState, EffectsState,
+};
+use std::fmt;
+use std::hash::{BuildHasher, Hasher};
+
+/// Largest boost or cut of a tone slider.
+pub(crate) const TONE_LIMIT_DB: f64 = 8.0;
+
+const FREQ_TOLERANCE_HZ: f64 = 0.5;
+const Q_TOLERANCE: f64 = 0.005;
+const SAME_DB: f64 = 1e-9;
+
+// ── Slots and values ───────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ToneSlot {
+    Rumble,
+    Bass,
+    Warmth,
+    Voice,
+    Presence,
+    Clarity,
+    Sparkle,
+    Air,
+}
+
+impl ToneSlot {
+    pub(crate) const ALL: [Self; 8] = [
+        Self::Rumble,
+        Self::Bass,
+        Self::Warmth,
+        Self::Voice,
+        Self::Presence,
+        Self::Clarity,
+        Self::Sparkle,
+        Self::Air,
+    ];
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Rumble => "Rumble",
+            Self::Bass => "Bass",
+            Self::Warmth => "Warmth",
+            Self::Voice => "Voice",
+            Self::Presence => "Presence",
+            Self::Clarity => "Clarity",
+            Self::Sparkle => "Sparkle",
+            Self::Air => "Air",
+        }
+    }
+
+    pub(crate) const fn freq(self) -> f64 {
+        match self {
+            Self::Rumble => 60.0,
+            Self::Bass => 150.0,
+            Self::Warmth => 400.0,
+            Self::Voice => 1000.0,
+            Self::Presence => 2400.0,
+            Self::Clarity => 6000.0,
+            Self::Sparkle => 12_000.0,
+            Self::Air => 16_000.0,
+        }
+    }
+
+    const fn band_type(self) -> BandType {
+        match self {
+            Self::Rumble => BandType::LowShelf,
+            Self::Air => BandType::HighShelf,
+            Self::Bass
+            | Self::Warmth
+            | Self::Voice
+            | Self::Presence
+            | Self::Clarity
+            | Self::Sparkle => BandType::Peaking,
+        }
+    }
+
+    const fn q(self) -> f64 {
+        match self.band_type() {
+            BandType::LowShelf | BandType::HighShelf => 0.70,
+            _ => 0.90,
+        }
+    }
+
+    fn band(self, gain_db: f64) -> BandState {
+        BandState {
+            band_type: self.band_type(),
+            freq: self.freq(),
+            gain_db,
+            q: self.q(),
+            enabled: true,
+            channels: ChannelMask::ALL,
+            slope_db_oct: resonance_ipc::default_slope_db_oct(),
+            scope: BandScope::Stereo,
+            dynamics: None,
+        }
+    }
+
+    fn owns(self, band: &BandState) -> bool {
+        band.band_type == self.band_type()
+            && (band.freq - self.freq()).abs() <= FREQ_TOLERANCE_HZ
+            && (band.q - self.q()).abs() <= Q_TOLERANCE
+            && band.channels == ChannelMask::ALL
+            && band.scope == BandScope::Stereo
+            && band.dynamics.is_none()
+            // The slope changes a shelf's shape, so a steep one is the user's own.
+            && (!band.band_type.uses_slope()
+                || band.slope_db_oct == resonance_ipc::default_slope_db_oct())
+    }
+
+    /// The slot a band belongs to, or `None` for the user's own bands.
+    pub(crate) fn of(band: &BandState) -> Option<Self> {
+        Self::ALL.into_iter().find(|slot| slot.owns(band))
+    }
+}
+
+/// The eight slider values in dB, in [`ToneSlot::ALL`] order.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct ToneValues([f64; 8]);
+
+impl ToneValues {
+    /// Read the values from a band list. A slot without an enabled band is 0.
+    pub(crate) fn read(bands: &[BandState]) -> Self {
+        let mut values = Self::default();
+        for band in bands.iter().filter(|b| b.enabled) {
+            if let Some(slot) = ToneSlot::of(band) {
+                // Two bands in one slot are the same filter twice, so their gains add up.
+                values.0[slot as usize] += band.gain_db;
+            }
+        }
+        values
+    }
+
+    pub(crate) const fn get(&self, slot: ToneSlot) -> f64 {
+        self.0[slot as usize]
+    }
+
+    const fn set(&mut self, slot: ToneSlot, db: f64) {
+        self.0[slot as usize] = db;
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        self.0
+            .iter()
+            .zip(&other.0)
+            .all(|(a, b)| (a - b).abs() < SAME_DB)
+    }
+
+    /// The real response of these tone bands, for the preview.
+    pub(crate) fn response(&self, sample_rate: f64, view: ViewRange, n: usize) -> Vec<CurvePoint> {
+        let bands: Vec<_> = ToneSlot::ALL
+            .into_iter()
+            .map(|slot| slot.band(self.get(slot)))
+            .collect();
+        Response::of(&bands, sample_rate).sample(view, n)
+    }
+
+    /// `bands` with the tone bands changed to these values. Everything else keeps its place.
+    fn write(&self, bands: &[BandState]) -> Vec<BandState> {
+        let current = Self::read(bands);
+        ToneSlot::ALL
+            .into_iter()
+            .fold(bands.to_vec(), |bands, slot| {
+                let value = self.get(slot);
+                if value.abs() >= SAME_DB && (value - current.get(slot)).abs() < SAME_DB {
+                    bands
+                } else {
+                    write_slot(bands, slot, value)
+                }
+            })
+    }
+}
+
+fn write_slot(mut bands: Vec<BandState>, slot: ToneSlot, value: f64) -> Vec<BandState> {
+    let keep = if value.abs() < SAME_DB {
+        None
+    } else {
+        bands
+            .iter()
+            .position(|b| b.enabled && slot.owns(b))
+            .or_else(|| bands.iter().position(|b| slot.owns(b)))
+            .or_else(|| {
+                bands.push(slot.band(value));
+                Some(bands.len() - 1)
+            })
+    };
+    if let Some(band) = keep.and_then(|i| bands.get_mut(i)) {
+        band.gain_db = value;
+        band.enabled = true;
+    }
+    bands
+        .into_iter()
+        .enumerate()
+        .filter(|(i, b)| Some(*i) == keep || !(b.enabled && slot.owns(b)))
+        .map(|(_, b)| b)
+        .collect()
+}
+
+// ── Slider edits ───────────────────────────────────────────────────────────
+
+/// Which of the slider's two buttons was pressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    Up,
+    Down,
+}
+
+/// The next whole dB above or below `value`, within the slider's range.
+pub(crate) fn stepped(value: f64, step: Step) -> f64 {
+    let next = match step {
+        Step::Up => (value + SAME_DB).floor() + 1.0,
+        Step::Down => (value - SAME_DB).ceil() - 1.0,
+    };
+    next.clamp(-TONE_LIMIT_DB, TONE_LIMIT_DB)
+}
+
+/// `value` on the 0.5 dB grid sliders use, within the slider's range.
+pub(crate) fn snapped(value: f64) -> f64 {
+    // `+ 0.0` turns a negative zero into a plain one.
+    ((value * 2.0).round() / 2.0).clamp(-TONE_LIMIT_DB, TONE_LIMIT_DB) + 0.0
+}
+
+/// Where a slider edit stands. A drag sends `Live` edits and one final `Commit`; a button press
+/// or key is a `Commit`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EditPhase {
+    /// Never removes a band, so its index stays valid while state echoes lag behind the pointer.
+    Live,
+    /// A slider at 0 gives its band back.
+    Commit,
+}
+
+/// The command that sets one slider (`value_db` is snapped to 0.5 dB and clamped), or `None` when
+/// nothing changes. Adding and removing a band go through `ApplyState`, so an edit computed from
+/// a slightly stale state cannot add the band twice or remove a neighbour.
+pub(crate) fn set_slot(
+    state: &DaemonState,
+    slot: ToneSlot,
+    value_db: f64,
+    phase: EditPhase,
+) -> Option<Command> {
+    if !value_db.is_finite() {
+        return None;
+    }
+    let value = snapped(value_db);
+    let is_zero = value.abs() < SAME_DB;
+    let mut owned = state
+        .bands
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.enabled && slot.owns(b));
+    match (owned.next(), owned.next()) {
+        (None, _) if is_zero => None,
+        (Some((index, band)), None) if !is_zero || phase == EditPhase::Live => {
+            ((band.gain_db - value).abs() >= SAME_DB).then(|| Command::SetBand {
+                index,
+                freq: slot.freq(),
+                gain_db: value,
+                q: slot.q(),
+            })
+        }
+        _ => Some(apply(state, write_slot(state.bands.clone(), slot, value))),
+    }
+}
+
+fn apply(state: &DaemonState, bands: Vec<BandState>) -> Command {
+    Command::ApplyState {
+        preamp_db: state.preamp_db,
+        enabled: state.enabled,
+        bands,
+        effects: state.effects.clone(),
+    }
+}
+
+// ── Starting points ────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartingPoint {
+    Flat,
+    Warm,
+    Bright,
+    BassBoost,
+}
+
+impl StartingPoint {
+    pub(crate) const ALL: [Self; 4] = [Self::Flat, Self::Warm, Self::Bright, Self::BassBoost];
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Flat => "Flat",
+            Self::Warm => "Warm",
+            Self::Bright => "Bright",
+            Self::BassBoost => "Bass boost",
+        }
+    }
+
+    pub(crate) const fn values(self) -> ToneValues {
+        ToneValues(match self {
+            Self::Flat => [0.0; 8],
+            Self::Warm => [3.0, 2.0, 1.0, 0.0, -1.0, -1.0, 0.0, 1.0],
+            Self::Bright => [-1.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0],
+            Self::BassBoost => [5.0, 4.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0],
+        })
+    }
+
+    /// The starting point the current values match exactly.
+    pub(crate) fn matching(values: &ToneValues) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.values().matches(values))
+    }
+
+    /// Set all eight sliders at once: one command, one undo step.
+    pub(crate) fn command(self, state: &DaemonState) -> Command {
+        apply(state, self.values().write(&state.bands))
+    }
+}
+
+// ── Listening test ─────────────────────────────────────────────────────────
+
+/// What one round of the listening test varies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dimension {
+    Bass,
+    Treble,
+    Warmth,
+    Presence,
+}
+
+impl Dimension {
+    const ROUNDS: [Self; 4] = [Self::Bass, Self::Treble, Self::Warmth, Self::Presence];
+    /// Low to high frequency, for the summary.
+    const SPOKEN: [Self; 4] = [Self::Bass, Self::Warmth, Self::Presence, Self::Treble];
+
+    const fn slots(self) -> &'static [ToneSlot] {
+        match self {
+            Self::Bass => &[ToneSlot::Rumble, ToneSlot::Bass],
+            Self::Treble => &[ToneSlot::Sparkle, ToneSlot::Air],
+            Self::Warmth => &[ToneSlot::Warmth],
+            Self::Presence => &[ToneSlot::Presence, ToneSlot::Clarity],
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Bass => "bass",
+            Self::Treble => "treble",
+            Self::Warmth => "warmth",
+            Self::Presence => "presence",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Variant {
+    A,
+    B,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Choice {
+    PreferA,
+    PreferB,
+    SoundTheSame,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TestProgress {
+    /// Asking about round `round` (from 1) of `total`.
+    Round {
+        round: usize,
+        total: usize,
+    },
+    Finished,
+}
+
+/// What the test found: a lead sentence part and the changes, so the UI can stress the changes.
+/// `Display` gives the whole sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TestSummary {
+    pub(crate) lead: &'static str,
+    /// Empty when nothing changed.
+    pub(crate) changes: Vec<String>,
+}
+
+impl fmt::Display for TestSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.lead)?;
+        if !self.changes.is_empty() {
+            write!(f, ": {}", self.changes.join(", "))?;
+        }
+        f.write_str(".")
+    }
+}
+
+/// The part of the daemon state the test changes and restores.
+#[derive(Debug, Clone)]
+struct ChainSnapshot {
+    preamp_db: f64,
+    enabled: bool,
+    bands: Vec<BandState>,
+    effects: EffectsState,
+}
+
+impl ChainSnapshot {
+    fn command(&self, bands: Vec<BandState>) -> Command {
+        Command::ApplyState {
+            preamp_db: self.preamp_db,
+            enabled: self.enabled,
+            bands,
+            effects: self.effects.clone(),
+        }
+    }
+}
+
+/// Eight A/B rounds over the tone sliders. Nothing here is sent: the caller plays a variant by
+/// sending [`ListeningTest::variant_state`] without an undo step, and ends with exactly one of
+/// [`apply`](Self::apply) (one undo step, back to the state before the test) or
+/// [`discard`](Self::discard) (no undo step).
+#[derive(Debug, Clone)]
+pub(crate) struct ListeningTest {
+    before: ChainSnapshot,
+    start: ToneValues,
+    values: ToneValues,
+    round: usize,
+    /// The variant that has the dimension raised this round. Never shown.
+    raised: Variant,
+    rng: SplitMix64,
+}
+
+impl ListeningTest {
+    pub(crate) const ROUNDS: usize = 2 * Dimension::ROUNDS.len();
+
+    pub(crate) fn start(state: &DaemonState) -> Self {
+        let seed = std::hash::RandomState::new().build_hasher().finish();
+        Self::with_seed(state, seed)
+    }
+
+    pub(crate) fn with_seed(state: &DaemonState, seed: u64) -> Self {
+        Self::begin(
+            ChainSnapshot {
+                preamp_db: state.preamp_db,
+                enabled: state.enabled,
+                bands: state.bands.clone(),
+                effects: state.effects.clone(),
+            },
+            SplitMix64(seed),
+        )
+    }
+
+    /// Start over from the state before this test.
+    #[must_use]
+    pub(crate) fn redo(self) -> Self {
+        Self::begin(self.before, self.rng)
+    }
+
+    fn begin(before: ChainSnapshot, mut rng: SplitMix64) -> Self {
+        let start = ToneValues::read(&before.bands);
+        Self {
+            before,
+            start,
+            values: start,
+            round: 0,
+            raised: rng.variant(),
+            rng,
+        }
+    }
+
+    pub(crate) const fn progress(&self) -> TestProgress {
+        if self.round < Self::ROUNDS {
+            TestProgress::Round {
+                round: self.round + 1,
+                total: Self::ROUNDS,
+            }
+        } else {
+            TestProgress::Finished
+        }
+    }
+
+    /// The dimension and step in dB of the current round; `None` when finished.
+    fn question(&self) -> Option<(Dimension, f64)> {
+        let first_pass = self.round < Dimension::ROUNDS.len();
+        let dimension = Dimension::ROUNDS
+            .into_iter()
+            .cycle()
+            .nth(self.round)
+            .filter(|_| self.round < Self::ROUNDS)?;
+        Some((dimension, if first_pass { 3.0 } else { 1.5 }))
+    }
+
+    fn variant_values(&self, variant: Variant) -> ToneValues {
+        let mut values = self.values;
+        if let Some((dimension, step)) = self.question() {
+            let step = if variant == self.raised { step } else { -step };
+            for &slot in dimension.slots() {
+                let from = values.get(slot).clamp(-TONE_LIMIT_DB, TONE_LIMIT_DB);
+                values.set(slot, (from + step).clamp(-TONE_LIMIT_DB, TONE_LIMIT_DB));
+            }
+        }
+        values
+    }
+
+    /// The whole chain with this variant's tone. Once finished, both variants are the result.
+    pub(crate) fn variant_state(&self, variant: Variant) -> Command {
+        self.with_tone(&self.variant_values(variant))
+    }
+
+    /// Answer the current round and move on. Does nothing once finished.
+    pub(crate) fn choose(&mut self, choice: Choice) {
+        if self.round >= Self::ROUNDS {
+            return;
+        }
+        match choice {
+            Choice::PreferA => self.values = self.variant_values(Variant::A),
+            Choice::PreferB => self.values = self.variant_values(Variant::B),
+            Choice::SoundTheSame => {}
+        }
+        self.round += 1;
+        self.raised = self.rng.variant();
+    }
+
+    /// The tone found so far. Sliders the answers moved are rounded to 0.5 dB, the rest are left
+    /// exactly as they were.
+    pub(crate) fn result(&self) -> ToneValues {
+        let mut result = self.values;
+        for slot in ToneSlot::ALL {
+            if (self.values.get(slot) - self.start.get(slot)).abs() >= SAME_DB {
+                result.set(slot, snapped(self.values.get(slot)));
+            }
+        }
+        result
+    }
+
+    /// Plain-language description of what the answers changed.
+    pub(crate) fn summary(&self) -> TestSummary {
+        let result = self.result();
+        let change = |dimension: Dimension| {
+            dimension
+                .slots()
+                .iter()
+                .map(|&slot| result.get(slot) - self.start.get(slot))
+                .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+                .unwrap_or(0.0)
+        };
+        let changes: Vec<_> = Dimension::SPOKEN
+            .into_iter()
+            .filter_map(|d| describe_change(change(d), d.label()))
+            .collect();
+        let tilt = change(Dimension::Bass) + change(Dimension::Warmth)
+            - change(Dimension::Presence)
+            - change(Dimension::Treble);
+        let lead = if changes.is_empty() {
+            "You liked the sound best the way it was"
+        } else if tilt >= SAME_DB {
+            "You leaned warm"
+        } else if tilt <= -SAME_DB {
+            "You leaned bright"
+        } else {
+            "You kept the balance between warm and bright"
+        };
+        TestSummary { lead, changes }
+    }
+
+    /// Keep the result.
+    pub(crate) fn apply(&self) -> Command {
+        self.with_tone(&self.result())
+    }
+
+    /// Put back exactly what was there before the test.
+    pub(crate) fn discard(&self) -> Command {
+        self.before.command(self.before.bands.clone())
+    }
+
+    fn with_tone(&self, values: &ToneValues) -> Command {
+        self.before.command(values.write(&self.before.bands))
+    }
+}
+
+fn describe_change(db: f64, name: &str) -> Option<String> {
+    let size = db.abs();
+    if size < SAME_DB {
+        return None;
+    }
+    Some(match (size < 2.0, db > 0.0) {
+        (true, true) => format!("a touch more {name}"),
+        (true, false) => format!("a touch less {name}"),
+        (false, true) => format!("+{size} dB {name}"),
+        (false, false) => format!("\u{2212}{size} dB {name}"),
+    })
+}
+
+/// Small seedable generator: the test needs eight coin flips, not a crate.
+#[derive(Debug, Clone)]
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    const fn variant(&mut self) -> Variant {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        if (z ^ (z >> 31)) & 1 == 0 {
+            Variant::A
+        } else {
+            Variant::B
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use resonance_ipc::{BandDynamics, Meters};
+
+    fn state(bands: Vec<BandState>) -> DaemonState {
+        DaemonState {
+            enabled: true,
+            preamp_db: -4.25,
+            eq_enabled: true,
+            bands,
+            effects: EffectsState {
+                bass_intensity: 0.4,
+                bass_enabled: true,
+                ..EffectsState::default()
+            },
+            current_preset: None,
+            sample_rate: 48_000.0,
+            capture_rate: 48_000.0,
+            channels: 2,
+            out_channels: 2,
+            channel_layout: vec!["FL".into(), "FR".into()],
+            routing: None,
+            spectrum: Vec::new(),
+            phase_mode_linear: false,
+            eq_fir_latency_frames: 0,
+            active_output: None,
+            mapped_profile: None,
+            available_sinks: Vec::new(),
+            sink_descriptions: Vec::new(),
+            preferred_output: None,
+            meters: Meters::default(),
+            apps: Vec::new(),
+            sinks: Vec::new(),
+            dither_bits: None,
+            convolution: None,
+            audition: None,
+        }
+    }
+
+    fn own_band(freq: f64, gain_db: f64) -> BandState {
+        BandState {
+            freq,
+            q: 1.41,
+            ..ToneSlot::Voice.band(gain_db)
+        }
+    }
+
+    /// What the daemon does with the commands used here.
+    fn run(state: &mut DaemonState, cmd: Command) {
+        match cmd {
+            Command::ApplyState {
+                preamp_db,
+                enabled,
+                bands,
+                effects,
+            } => {
+                state.preamp_db = preamp_db;
+                state.enabled = enabled;
+                state.bands = bands;
+                state.effects = effects;
+            }
+            Command::SetBand {
+                index,
+                freq,
+                gain_db,
+                q,
+            } => {
+                let b = &mut state.bands[index];
+                (b.freq, b.gain_db, b.q) = (freq, gain_db, q);
+            }
+            other => panic!("unexpected command {other:?}"),
+        }
+    }
+
+    fn set(state: &mut DaemonState, slot: ToneSlot, db: f64, phase: EditPhase) {
+        if let Some(cmd) = set_slot(state, slot, db, phase) {
+            run(state, cmd);
+        }
+    }
+
+    fn values(state: &DaemonState) -> [f64; 8] {
+        ToneValues::read(&state.bands).0
+    }
+
+    fn assert_values(actual: [f64; 8], expected: [f64; 8]) {
+        assert!(
+            ToneValues(actual).matches(&ToneValues(expected)),
+            "{actual:?} != {expected:?}"
+        );
+    }
+
+    #[test]
+    fn every_slot_recognises_its_own_band() {
+        for slot in ToneSlot::ALL {
+            assert_eq!(ToneSlot::of(&slot.band(3.0)), Some(slot));
+        }
+        let within = BandState {
+            freq: 1000.4,
+            q: 0.904,
+            ..ToneSlot::Voice.band(1.0)
+        };
+        assert_eq!(ToneSlot::of(&within), Some(ToneSlot::Voice));
+    }
+
+    #[test]
+    fn near_misses_stay_the_users_own() {
+        let voice = || ToneSlot::Voice.band(3.0);
+        let misses = [
+            BandState {
+                freq: 1000.6,
+                ..voice()
+            },
+            BandState {
+                q: 0.906,
+                ..voice()
+            },
+            BandState {
+                band_type: BandType::Notch,
+                ..voice()
+            },
+            BandState {
+                channels: ChannelMask::single(0),
+                ..voice()
+            },
+            BandState {
+                scope: BandScope::Mid,
+                ..voice()
+            },
+            BandState {
+                dynamics: Some(BandDynamics::DEFAULT),
+                ..voice()
+            },
+            BandState {
+                slope_db_oct: 24,
+                ..ToneSlot::Air.band(3.0)
+            },
+            BandState {
+                band_type: BandType::HighShelf,
+                ..ToneSlot::Rumble.band(3.0)
+            },
+        ];
+        for band in misses {
+            assert_eq!(ToneSlot::of(&band), None, "{band:?}");
+        }
+    }
+
+    #[test]
+    fn slot_round_trip_adds_edits_and_removes() {
+        let own = vec![own_band(1000.0, 5.0), own_band(80.0, -3.0)];
+        let mut s = state(own.clone());
+        set(&mut s, ToneSlot::Bass, 2.0, EditPhase::Commit);
+        assert_eq!(s.bands.len(), 3);
+        assert_eq!(s.bands[2], ToneSlot::Bass.band(2.0));
+
+        let edit = set_slot(&s, ToneSlot::Bass, 3.3, EditPhase::Commit).unwrap();
+        assert!(
+            matches!(edit, Command::SetBand { index: 2, gain_db, .. } if (gain_db - 3.5).abs() < 1e-9)
+        );
+        run(&mut s, edit);
+        assert!((ToneValues::read(&s.bands).get(ToneSlot::Bass) - 3.5).abs() < 1e-9);
+
+        set(&mut s, ToneSlot::Bass, 0.0, EditPhase::Commit);
+        assert_eq!(s.bands, own);
+        assert_eq!(s.effects, state(Vec::new()).effects);
+    }
+
+    #[test]
+    fn nothing_is_sent_when_nothing_changes() {
+        let mut s = state(vec![ToneSlot::Air.band(2.0)]);
+        assert!(set_slot(&s, ToneSlot::Air, 2.0, EditPhase::Live).is_none());
+        assert!(set_slot(&s, ToneSlot::Air, f64::NAN, EditPhase::Commit).is_none());
+        assert!(set_slot(&s, ToneSlot::Bass, 0.2, EditPhase::Commit).is_none());
+        set(&mut s, ToneSlot::Air, 99.0, EditPhase::Commit);
+        assert_values(values(&s), [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 8.0]);
+    }
+
+    #[test]
+    fn a_drag_through_zero_keeps_the_band_until_release() {
+        let mut s = state(vec![ToneSlot::Voice.band(1.0), own_band(500.0, 4.0)]);
+        set(&mut s, ToneSlot::Voice, 0.0, EditPhase::Live);
+        assert_eq!(s.bands.len(), 2);
+        set(&mut s, ToneSlot::Voice, 0.0, EditPhase::Commit);
+        assert_eq!(s.bands, [own_band(500.0, 4.0)]);
+    }
+
+    #[test]
+    fn edits_from_a_stale_state_do_no_harm() {
+        let stale = state(vec![own_band(500.0, 4.0)]);
+        let mut s = stale.clone();
+        for db in [1.0, 2.0] {
+            run(
+                &mut s,
+                set_slot(&stale, ToneSlot::Bass, db, EditPhase::Live).unwrap(),
+            );
+        }
+        assert_eq!(s.bands, [own_band(500.0, 4.0), ToneSlot::Bass.band(2.0)]);
+
+        let stale = state(vec![ToneSlot::Bass.band(2.0), own_band(500.0, 4.0)]);
+        let mut s = stale.clone();
+        for _ in 0..2 {
+            run(
+                &mut s,
+                set_slot(&stale, ToneSlot::Bass, 0.0, EditPhase::Commit).unwrap(),
+            );
+        }
+        assert_eq!(s.bands, [own_band(500.0, 4.0)]);
+    }
+
+    #[test]
+    fn duplicates_add_up_and_collapse_on_edit() {
+        let mut s = state(vec![
+            ToneSlot::Bass.band(2.0),
+            own_band(90.0, 1.0),
+            ToneSlot::Bass.band(1.0),
+        ]);
+        assert!((ToneValues::read(&s.bands).get(ToneSlot::Bass) - 3.0).abs() < 1e-9);
+        set(&mut s, ToneSlot::Bass, 4.0, EditPhase::Live);
+        assert_eq!(s.bands, [ToneSlot::Bass.band(4.0), own_band(90.0, 1.0)]);
+    }
+
+    #[test]
+    fn a_disabled_tone_band_reads_zero_and_is_reused() {
+        let off = BandState {
+            enabled: false,
+            ..ToneSlot::Bass.band(5.0)
+        };
+        let mut s = state(vec![off.clone()]);
+        assert_values(values(&s), [0.0; 8]);
+        assert!(set_slot(&s, ToneSlot::Bass, 0.0, EditPhase::Commit).is_none());
+        set(&mut s, ToneSlot::Bass, 1.0, EditPhase::Commit);
+        assert_eq!(s.bands, [ToneSlot::Bass.band(1.0)]);
+    }
+
+    #[test]
+    fn buttons_step_whole_db_and_drags_snap_to_half() {
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} != {b}");
+        near(stepped(0.0, Step::Up), 1.0);
+        near(stepped(2.5, Step::Up), 3.0);
+        near(stepped(2.5, Step::Down), 2.0);
+        near(stepped(-3.0, Step::Down), -4.0);
+        near(stepped(8.0, Step::Up), 8.0);
+        near(stepped(-8.0, Step::Down), -8.0);
+        near(snapped(1.3), 1.5);
+        near(snapped(-40.0), -8.0);
+        assert!(snapped(-0.1).is_sign_positive());
+    }
+
+    #[test]
+    fn starting_points_apply_exactly_and_keep_own_bands() {
+        let own = own_band(3000.0, -6.0);
+        let mut s = state(vec![ToneSlot::Voice.band(7.0), own.clone()]);
+        assert_eq!(StartingPoint::matching(&ToneValues::read(&s.bands)), None);
+        for point in StartingPoint::ALL {
+            let cmd = point.command(&s);
+            run(&mut s, cmd);
+            assert_values(values(&s), point.values().0);
+            assert_eq!(
+                StartingPoint::matching(&ToneValues::read(&s.bands)),
+                Some(point)
+            );
+            assert_eq!(s.bands.iter().filter(|b| **b == own).count(), 1);
+        }
+        let cmd = StartingPoint::Flat.command(&s);
+        run(&mut s, cmd);
+        assert_eq!(s.bands, [own]);
+    }
+
+    #[test]
+    fn preview_is_the_response_of_the_tone_bands() {
+        let mut v = ToneValues::default();
+        v.set(ToneSlot::Rumble, 6.0);
+        let pts = v.response(48_000.0, ViewRange::FULL, 64);
+        assert!(pts[0].1 > 5.0 && pts[63].1.abs() < 0.1);
+    }
+
+    /// Bands of a variant, after checking that only tone bands differ from the snapshot.
+    fn variant(test: &ListeningTest, own: &[BandState], variant: Variant) -> [f64; 8] {
+        let mut s = state(Vec::new());
+        run(&mut s, test.variant_state(variant));
+        let rest: Vec<_> = s
+            .bands
+            .iter()
+            .filter(|b| ToneSlot::of(b).is_none())
+            .cloned()
+            .collect();
+        assert_eq!(rest, own);
+        assert!((s.preamp_db + 4.25).abs() < 1e-12);
+        values(&s)
+    }
+
+    #[test]
+    fn full_test_flow_with_a_fixed_seed() {
+        let own = vec![own_band(1000.0, 5.0), own_band(9000.0, -3.0)];
+        let mut bands = own.clone();
+        bands.insert(1, ToneSlot::Bass.band(1.0));
+        let before = state(bands);
+        let mut test = ListeningTest::with_seed(&before, 7);
+
+        // Slot indices each round varies, and its step.
+        let rounds: [(&[usize], f64); 8] = [
+            (&[0, 1], 3.0),
+            (&[6, 7], 3.0),
+            (&[2], 3.0),
+            (&[4, 5], 3.0),
+            (&[0, 1], 1.5),
+            (&[6, 7], 1.5),
+            (&[2], 1.5),
+            (&[4, 5], 1.5),
+        ];
+        let mut expected = [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let mut raised_as = Vec::new();
+        for (n, (slots, step)) in rounds.into_iter().enumerate() {
+            assert_eq!(
+                test.progress(),
+                TestProgress::Round {
+                    round: n + 1,
+                    total: 8
+                }
+            );
+            let shifted = |by: f64| {
+                let mut v = expected;
+                for &i in slots {
+                    v[i] += by;
+                }
+                v
+            };
+            let a = variant(&test, &own, Variant::A);
+            let b = variant(&test, &own, Variant::B);
+            let a_is_up = a[slots[0]] > b[slots[0]];
+            raised_as.push(a_is_up);
+            let (up, down) = if a_is_up { (a, b) } else { (b, a) };
+            assert_values(up, shifted(step));
+            assert_values(down, shifted(-step));
+            // Always more bass, never more treble, no opinion on the rest.
+            let choice = match n {
+                0 | 4 if a_is_up => Choice::PreferA,
+                0 | 4 => Choice::PreferB,
+                5 if a_is_up => Choice::PreferB,
+                5 => Choice::PreferA,
+                _ => Choice::SoundTheSame,
+            };
+            expected = match n {
+                0 | 4 => shifted(step),
+                5 => shifted(-step),
+                _ => expected,
+            };
+            test.choose(choice);
+        }
+        assert!(raised_as.contains(&true) && raised_as.contains(&false));
+        assert_eq!(test.progress(), TestProgress::Finished);
+        test.choose(Choice::PreferA);
+        assert_values(test.result().0, expected);
+        assert_values(variant(&test, &own, Variant::A), expected);
+        assert_eq!(
+            test.summary().to_string(),
+            "You leaned warm: +4.5 dB bass, a touch less treble."
+        );
+
+        let mut s = before.clone();
+        run(&mut s, test.apply());
+        assert_values(values(&s), expected);
+        assert_eq!(s.effects, before.effects);
+
+        run(&mut s, test.discard());
+        assert_eq!(s.bands, before.bands);
+        assert_eq!(s.effects, before.effects);
+        assert!(s.enabled && (s.preamp_db - before.preamp_db).abs() < 1e-12);
+
+        let again = test.redo();
+        assert_eq!(again.progress(), TestProgress::Round { round: 1, total: 8 });
+        assert_values(again.result().0, values(&before));
+    }
+
+    #[test]
+    fn a_seed_repeats_and_seeds_differ() {
+        let s = state(Vec::new());
+        let order = |seed| {
+            let mut t = ListeningTest::with_seed(&s, seed);
+            (0..8)
+                .map(|_| {
+                    let raised = t.raised;
+                    t.choose(Choice::SoundTheSame);
+                    raised
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(1), order(1));
+        assert!((2..20).any(|seed| order(seed) != order(1)));
+    }
+
+    #[test]
+    fn no_opinion_changes_nothing() {
+        // 12 dB and 1.2 dB are values only the advanced page can set.
+        let before = state(vec![ToneSlot::Bass.band(12.0), ToneSlot::Air.band(1.2)]);
+        let mut test = ListeningTest::start(&before);
+        for _ in 0..8 {
+            test.choose(Choice::SoundTheSame);
+        }
+        let mut s = before.clone();
+        run(&mut s, test.apply());
+        assert_eq!(s.bands, before.bands);
+        assert_eq!(
+            test.summary().to_string(),
+            "You liked the sound best the way it was."
+        );
+    }
+
+    #[test]
+    fn variants_stay_within_the_slider_range() {
+        let before = state(vec![ToneSlot::Rumble.band(7.0), ToneSlot::Bass.band(-7.0)]);
+        let test = ListeningTest::with_seed(&before, 3);
+        let mut seen = [
+            variant(&test, &[], Variant::A),
+            variant(&test, &[], Variant::B),
+        ];
+        seen.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        assert_values(seen[0], [4.0, -8.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_values(seen[1], [8.0, -4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn summary_leads_follow_the_numbers() {
+        let mut test = ListeningTest::with_seed(&state(Vec::new()), 1);
+        test.values.set(ToneSlot::Clarity, 3.0);
+        test.values.set(ToneSlot::Warmth, -1.5);
+        assert_eq!(
+            test.summary().to_string(),
+            "You leaned bright: a touch less warmth, +3 dB presence."
+        );
+        test.values = ToneValues::default();
+        test.values.set(ToneSlot::Air, -3.0);
+        test.values.set(ToneSlot::Bass, -3.0);
+        assert_eq!(
+            test.summary().to_string(),
+            "You kept the balance between warm and bright: \u{2212}3 dB bass, \u{2212}3 dB treble."
+        );
+    }
+}
