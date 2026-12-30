@@ -261,10 +261,6 @@ impl DbAxis {
         self.current
     }
 
-    pub(crate) const fn grid_step(&self) -> f64 {
-        self.step
-    }
-
     pub(crate) fn is_animating(&self) -> bool {
         (self.current - self.target).abs() > 1e-9
     }
