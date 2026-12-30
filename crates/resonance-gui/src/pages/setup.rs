@@ -1,26 +1,669 @@
-//! The Setup page. Placeholder until the `setup` package lands.
+//! The Setup page: appearance, EQ phase, advanced features, daemon, tray and engine.
 
-use gpui::{App, Context, FocusHandle, Focusable, IntoElement, Render, Window, div, prelude::*};
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, Render, SharedString,
+    Window, div, prelude::*,
+};
+use resonance_ipc::DaemonState;
+use resonance_ipc::tray::{LeftClick, RECENT_MAX};
 
 use crate::app::AppHandle;
-use crate::icons::Icon;
-use crate::kit::EmptyState;
+use crate::kit::{
+    self, Button, Card, Checkbox, Kicker, Link, NumberField, Pill, ScrollArea, Select, Toggle,
+    ValueRange,
+};
 use crate::model::event::Changes;
-use crate::model::prefs::UiMode;
+use crate::model::format;
+use crate::model::labels::{self, AdvancedFeature};
+use crate::model::prefs::{Page, Prefs, UiMode};
+use crate::model::profiles::Phase;
+use crate::model::service::{ServiceAction, ServiceManager, ServiceSnapshot};
+use crate::theme::{self, ActiveTheme, TextRole, TextStyleExt, Theme};
+
+const WIKI: &str = "https://github.com/ealtun21/resonance/wiki";
+const ROADMAP: &str = "https://github.com/ealtun21/resonance/blob/master/docs/ROADMAP.md";
+const NO_MANAGER: &str =
+    "systemctl --user is not available — start the daemon by running `resonanced`";
+const NO_PHASE: &str = "Connect the daemon to change the EQ phase mode.";
+
+const FEATURES: [(AdvancedFeature, &str); 5] = [
+    (
+        AdvancedFeature::Slope,
+        "Filter slope column (12/24/48 dB/oct)",
+    ),
+    (AdvancedFeature::Scope, "Stereo scope column (Mid/Side)"),
+    (
+        AdvancedFeature::Dynamics,
+        "Dynamic EQ column (level-driven bands)",
+    ),
+    (AdvancedFeature::Dither, "Output dither section"),
+    (
+        AdvancedFeature::Convolution,
+        "Convolution section (WAV impulse response)",
+    ),
+];
+
+fn feature_flag(prefs: &mut Prefs, feature: AdvancedFeature) -> &mut bool {
+    match feature {
+        AdvancedFeature::Slope => &mut prefs.show_slope,
+        AdvancedFeature::Scope => &mut prefs.show_scope,
+        AdvancedFeature::Dynamics => &mut prefs.show_dynamics,
+        AdvancedFeature::Dither => &mut prefs.show_dither,
+        AdvancedFeature::Convolution => &mut prefs.show_ir,
+        AdvancedFeature::Channels => &mut prefs.per_channel_eq,
+    }
+}
+
+/// The added delay linear phase has now, or would have once switched on.
+fn linear_latency_ms(state: &DaemonState) -> f64 {
+    let rate = state.sample_rate.max(1.0);
+    let frames = if state.phase_mode_linear && state.eq_fir_latency_frames > 0 {
+        state.eq_fir_latency_frames
+    } else {
+        resonance_dsp::convolution::BLOCK + resonance_dsp::linphase::grid_len(rate) / 2
+    };
+    format::frames_to_ms(frames, rate)
+}
+
+const fn is_tray_action(action: ServiceAction) -> bool {
+    match action {
+        ServiceAction::StartTray
+        | ServiceAction::StopTray
+        | ServiceAction::EnableTrayAutostart
+        | ServiceAction::DisableTrayAutostart => true,
+        ServiceAction::Start
+        | ServiceAction::Stop
+        | ServiceAction::Restart
+        | ServiceAction::EnableAutostart
+        | ServiceAction::DisableAutostart
+        | ServiceAction::Install => false,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lamp {
+    On,
+    Off,
+    Busy,
+}
+
+/// The daemon's status line.
+fn daemon_line(
+    service: Option<&ServiceSnapshot>,
+    connected: bool,
+    busy: Option<ServiceAction>,
+) -> (Lamp, String) {
+    match busy.filter(|action| !is_tray_action(*action)) {
+        Some(ServiceAction::Start) => return (Lamp::Busy, "Daemon starting…".into()),
+        Some(_) => return (Lamp::Busy, "Daemon working…".into()),
+        None => {}
+    }
+    let status = service.and_then(|s| match s.daemon {
+        ServiceManager::Available(status) => Some(status),
+        ServiceManager::Missing => None,
+    });
+    let running = connected || status.is_some_and(|s| s.active);
+    let lamp = if running { Lamp::On } else { Lamp::Off };
+    let word = if running { "running" } else { "stopped" };
+    let text = match status {
+        Some(s) => {
+            let autostart = if s.enabled { "on" } else { "off" };
+            format!("Daemon {word} · autostart {autostart}")
+        }
+        None => format!("Daemon {word}"),
+    };
+    (lamp, text)
+}
+
+/// DSP load, on its own so that a meter frame redraws only this.
+struct Load {
+    app: AppHandle,
+}
+
+impl Render for Load {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let load = self.app.meters().read(cx).frame.meters.dsp_load;
+        let connected = self.app.model(cx).state().is_some();
+        let text = if connected {
+            format::load(load).trim_start().to_owned()
+        } else {
+            "—".into()
+        };
+        div()
+            .text_spec(cx.theme().role(TextRole::MonoControl))
+            .child(text)
+    }
+}
 
 pub(crate) struct Setup {
     app: AppHandle,
     focus: FocusHandle,
+    load: Entity<Load>,
 }
 
 impl Setup {
-    pub(crate) fn new(app: AppHandle, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        app.redraw_on(Changes::PREFS, cx);
+    pub(crate) fn new(app: AppHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        app.redraw_on(
+            Changes::PREFS | Changes::SERVICE | Changes::STATE | Changes::CONNECTION,
+            cx,
+        );
+        // tray.toml can be changed by others: read it again each time the page is opened.
+        let mut shown = app.read(cx).page() == Page::Setup;
+        app.subscribe_in(window, cx, move |this, changes, _, cx| {
+            if changes.contains(Changes::PREFS) {
+                let now = this.app.read(cx).page() == Page::Setup;
+                if now && !shown {
+                    this.app.update(cx, |s| s.model.reload_tray());
+                }
+                shown = now;
+            }
+        })
+        .detach();
+        let load = cx.new(|cx| {
+            cx.observe(app.meters(), |_, _, cx| cx.notify()).detach();
+            Load { app: app.clone() }
+        });
         Self {
             app,
             focus: cx.focus_handle(),
+            load,
         }
     }
+
+    fn appearance(&self, cx: &App) -> Card {
+        let t = cx.theme();
+        let current = theme::current(cx);
+        let pills = Theme::ALL.into_iter().map(|choice| {
+            let app = self.app.clone();
+            let label = choice.label();
+            div()
+                .debug_selector(move || format!("theme-{label}"))
+                .child(
+                    Pill::new(label, label, choice == current)
+                        .swatch(choice.swatch())
+                        .on_change(move |_, _, cx| {
+                            app.update(cx, |s| {
+                                s.model.update_prefs(|p| label.clone_into(&mut p.theme));
+                            });
+                        }),
+                )
+        });
+        card("Appearance", cx)
+            .child(div().flex().flex_wrap().gap(t.space.s8).children(pills))
+            .child(note(
+                "Native follows your desktop's accent and light/dark mode; Matugen live-reloads \
+                 from a matugen / pywal colors file.",
+                cx,
+            ))
+    }
+
+    fn phase(&self, cx: &App) -> Card {
+        let state = self.app.model(cx).state();
+        let Some(state) = state else {
+            return card("EQ phase", cx).child(note(NO_PHASE, cx));
+        };
+        let linear = state.phase_mode_linear;
+        let ms = linear_latency_ms(state);
+        let latency = if linear {
+            format!("(+{ms:.1} ms)")
+        } else {
+            format!("(+{ms:.1} ms when on)")
+        };
+        let tooltip = format!(
+            "Off — minimum phase: reacts like a real headphone would, with no delay. \
+             Recommended.\n\nOn — linear phase: exactly the same tone, but attacks soften \
+             slightly (filters ring before each hit, which no physical speaker does) and \
+             playback lags by {ms:.0} ms. Mid/Side and dynamic bands stay minimum-phase either \
+             way."
+        );
+        let app = self.app.clone();
+        let row = switch("linear-phase", "Linear phase", linear, cx, move |on, cx| {
+            let phase = if on { Phase::Linear } else { Phase::Minimum };
+            app.update(cx, |s| s.model.set_phase(phase));
+        })
+        .child(
+            div()
+                .text_spec(cx.theme().role(TextRole::MonoSmall))
+                .child(latency),
+        );
+        card("EQ phase", cx)
+            .child(kit::with_tooltip(row, Some(tooltip.into()), cx))
+            .child(note(
+                format!(
+                    "Both modes produce the same tone. Off is truest to a physically tuned \
+                     headphone; On trades {ms:.0} ms of delay and softer attacks for zero \
+                     phase rotation."
+                ),
+                cx,
+            ))
+    }
+
+    fn features(&self, cx: &App) -> Card {
+        let t = cx.theme();
+        let model = self.app.model(cx);
+        let mut prefs = model.prefs().clone();
+        let channels = model.state().map_or(0, |s| s.channels);
+        let boxes = FEATURES.into_iter().map(|(feature, label)| {
+            let on = *feature_flag(&mut prefs, feature);
+            div()
+                .debug_selector(move || format!("feature-{feature:?}").to_lowercase())
+                .child(self.feature(feature, label, on))
+        });
+        let boxes: Vec<_> = boxes.collect();
+        let multichannel = channels > 2;
+        let per_channel = self.feature(
+            AdvancedFeature::Channels,
+            if multichannel {
+                "Per-channel EQ (multichannel)"
+            } else {
+                "Per-channel EQ"
+            },
+            multichannel || prefs.per_channel_eq,
+        );
+        card("Advanced features", cx)
+            .head_right(
+                div()
+                    .text_spec(t.role(TextRole::Caption))
+                    .child("shown in Advanced mode"),
+            )
+            .child(note("Hidden by default to keep the main view clean.", cx))
+            .children(boxes)
+            .child(if channels == 2 {
+                per_channel
+            } else {
+                per_channel.disabled()
+            })
+            .child(note(
+                "Aim individual bands at specific channels (e.g. left- or right-only).",
+                cx,
+            ))
+    }
+
+    fn feature(&self, feature: AdvancedFeature, label: &'static str, on: bool) -> Checkbox {
+        let app = self.app.clone();
+        Checkbox::new(label_id(feature), label, on).on_change(move |on, _, cx| {
+            let on = *on;
+            app.update(cx, |s| {
+                s.model.update_prefs(|p| {
+                    *feature_flag(p, feature) = on;
+                });
+            });
+        })
+    }
+
+    fn service_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        action: ServiceAction,
+        busy: bool,
+    ) -> impl IntoElement + use<> {
+        let app = self.app.clone();
+        let button = Button::new(id, label).on_click(move |_, _, cx| {
+            app.update(cx, |s| match action {
+                // Also stops a daemon that no service manager runs.
+                ServiceAction::Stop => s.model.stop_daemon(),
+                _ => s.model.run_service(action),
+            });
+        });
+        div()
+            .debug_selector(move || id.into())
+            .child(if busy { button.disabled() } else { button })
+    }
+
+    fn daemon(&self, cx: &App) -> Card {
+        let t = cx.theme();
+        let model = self.app.model(cx);
+        let service = model.service();
+        let busy = model.service_busy();
+        let connected = model.connection().is_connected();
+        let (lamp, text) = daemon_line(service, connected, busy);
+        let status = status_line(lamp, text, cx);
+        let manager = service.map(|s| s.daemon);
+        let buttons = div()
+            .flex()
+            .flex_wrap()
+            .gap(t.space.s8)
+            .child(self.service_button(
+                "daemon-start",
+                "Start",
+                ServiceAction::Start,
+                busy.is_some(),
+            ))
+            .child(self.service_button(
+                "daemon-restart",
+                "Restart",
+                ServiceAction::Restart,
+                busy.is_some(),
+            ))
+            .child(self.service_button("daemon-stop", "Stop", ServiceAction::Stop, busy.is_some()));
+        let card = card("Daemon", cx).child(status).child(buttons);
+        match manager {
+            Some(ServiceManager::Available(state)) => {
+                let app = self.app.clone();
+                let toggle = switch(
+                    "daemon-autostart",
+                    "Autostart at login",
+                    state.enabled,
+                    cx,
+                    move |on, cx| {
+                        let action = if on {
+                            ServiceAction::EnableAutostart
+                        } else {
+                            ServiceAction::DisableAutostart
+                        };
+                        app.update(cx, |s| s.model.run_service(action));
+                    },
+                );
+                card.child(toggle).child(note(
+                    "Turning autostart on also starts the daemon; turning it off also stops it.",
+                    cx,
+                ))
+            }
+            Some(ServiceManager::Missing) => card.child(note(NO_MANAGER, cx)),
+            None => card,
+        }
+    }
+
+    fn tray(&self, cx: &App) -> Card {
+        let t = cx.theme();
+        let model = self.app.model(cx);
+        let config = model.tray();
+        let busy = model.service_busy();
+        let tray = model.service().map(|s| s.tray);
+        let running = tray.is_some_and(|s| s.running);
+        let (lamp, text) = match (busy, tray) {
+            (Some(action), _) if is_tray_action(action) => (Lamp::Busy, "Tray working…"),
+            (_, None) => (Lamp::Busy, "Checking the tray…"),
+            (_, Some(_)) if running => (Lamp::On, "Tray running"),
+            (_, Some(_)) => (Lamp::Off, "Tray stopped"),
+        };
+        let (label, action) = if running {
+            ("Stop tray", ServiceAction::StopTray)
+        } else {
+            ("Start tray", ServiceAction::StartTray)
+        };
+        let head = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(t.space.s8)
+            .child(status_line(lamp, text.into(), cx))
+            .child(self.service_button(
+                "tray-run",
+                label,
+                action,
+                busy.is_some() || tray.is_none(),
+            ));
+
+        let app = self.app.clone();
+        let at_login = switch(
+            "tray-autostart",
+            "Start tray at login",
+            tray.is_some_and(|s| s.autostart),
+            cx,
+            move |on, cx| {
+                let action = if on {
+                    ServiceAction::EnableTrayAutostart
+                } else {
+                    ServiceAction::DisableTrayAutostart
+                };
+                app.update(cx, |s| s.model.run_service(action));
+            },
+        );
+        let app = self.app.clone();
+        let with_gui = switch(
+            "tray-with-gui",
+            "Start the tray when the GUI launches",
+            config.start_tray_with_gui,
+            cx,
+            move |on, cx| {
+                app.update(cx, |s| s.model.update_tray(|c| c.start_tray_with_gui = on));
+            },
+        );
+        let app = self.app.clone();
+        let quit = switch(
+            "tray-quit",
+            "Tray \"Quit Resonance\" stops the daemon too",
+            config.quit_stops_daemon,
+            cx,
+            move |on, cx| {
+                app.update(cx, |s| s.model.update_tray(|c| c.quit_stops_daemon = on));
+            },
+        );
+
+        let app = self.app.clone();
+        let left_click = Select::new(
+            "tray-left-click",
+            Some(match config.left_click {
+                LeftClick::ToggleUi => 0,
+                LeftClick::Menu => 1,
+            }),
+        )
+        .items(["Toggle window", "Open menu"])
+        .label("Tray left click")
+        .on_change(move |index, _, cx| {
+            let choice = if *index == 0 {
+                LeftClick::ToggleUi
+            } else {
+                LeftClick::Menu
+            };
+            app.update(cx, |s| s.model.update_tray(|c| c.left_click = choice));
+        });
+
+        let app = self.app.clone();
+        let poll = NumberField::new(
+            "tray-poll",
+            config.poll_secs as f64,
+            ValueRange::new(1.0, 60.0, 1.0),
+        )
+        .decimals(0)
+        .label("Poll (s)")
+        .on_change(move |secs, _, cx| {
+            let secs = secs.round() as u64;
+            app.update(cx, |s| s.model.update_tray(|c| c.poll_secs = secs));
+        });
+
+        let app = self.app.clone();
+        let recent = NumberField::new(
+            "tray-recent",
+            labels::recent_to_slider(config.recent_count) as f64,
+            ValueRange::new(0.0, RECENT_MAX as f64, 1.0),
+        )
+        .decimals(0)
+        .label("Recent presets in menu")
+        .format(|v| labels::recent_label(v.round() as usize))
+        .parse(|text| {
+            if text.trim().eq_ignore_ascii_case("all") {
+                Some(RECENT_MAX as f64)
+            } else {
+                kit::parse_number(text)
+            }
+        })
+        .on_change(move |v, _, cx| {
+            let count = labels::slider_to_recent(v.round() as usize);
+            app.update(cx, |s| s.model.update_tray(|c| c.recent_count = count));
+        });
+
+        card("Tray", cx)
+            .child(head)
+            .child(at_login)
+            .child(kit::with_tooltip(
+                with_gui,
+                Some(
+                    "On: launching the GUI also starts the tray, unless it is already running \
+                     (e.g. from autostart) — no duplicate. Off: the GUI never starts the tray."
+                        .into(),
+                ),
+                cx,
+            ))
+            .child(kit::with_tooltip(
+                quit,
+                Some(
+                    "Governs the tray's \"Quit Resonance\" item only. On: it also stops the \
+                     daemon, so nothing keeps running. Off: it exits just the tray. Closing this \
+                     window never stops the daemon either way — the daemon is a background \
+                     service."
+                        .into(),
+                ),
+                cx,
+            ))
+            .child(field_row(
+                "Tray left click",
+                "tray-left-click-row",
+                left_click,
+            ))
+            .child(field_row("Poll (s)", "tray-poll-row", poll))
+            .child(field_row(
+                "Recent presets in menu",
+                "tray-recent-row",
+                recent,
+            ))
+    }
+
+    fn engine(&self, cx: &App) -> Card {
+        let t = cx.theme();
+        let state = self.app.model(cx).state();
+        let dash = || String::from("—");
+        let rate = state.map_or_else(dash, |s| {
+            if (s.capture_rate - s.sample_rate).abs() > 1.0 {
+                format!(
+                    "{} (input {})",
+                    format::rate_long(s.sample_rate),
+                    format::rate_long(s.capture_rate)
+                )
+            } else {
+                format::rate_long(s.sample_rate)
+            }
+        });
+        let channels = state.map_or_else(dash, |s| {
+            if s.out_channels > 0 && s.out_channels != s.channels {
+                format!("{} → {}", s.channels, s.out_channels)
+            } else {
+                s.channels.to_string()
+            }
+        });
+        let value = |text: String| {
+            div()
+                .text_spec(t.role(TextRole::MonoControl))
+                .child(text)
+                .into_any_element()
+        };
+        let rows: [(&str, AnyElement); 6] = [
+            ("Backend", value(labels::backend_label().into())),
+            ("Sample rate", value(rate)),
+            ("Channels", value(channels)),
+            ("Processing", value("f64 · lock-free".into())),
+            ("DSP load", self.load.clone().into_any_element()),
+            ("Version", value(env!("CARGO_PKG_VERSION").into())),
+        ];
+        card("Engine", cx)
+            .children(rows.into_iter().map(|(label, value)| {
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_baseline()
+                    .gap(t.space.s16)
+                    .text_spec(t.role(TextRole::Body))
+                    .child(label)
+                    .child(value)
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_between()
+                    .gap(t.space.s12)
+                    .pt(t.space.s4)
+                    .text_spec(t.role(TextRole::Help))
+                    .child("Resonance · GPL-3.0-or-later")
+                    .child(
+                        div()
+                            .flex()
+                            .gap(t.space.s12)
+                            .child(
+                                div()
+                                    .debug_selector(|| "link-wiki".into())
+                                    .child(Link::new("wiki", "Wiki", WIKI)),
+                            )
+                            .child(Link::new("roadmap", "Roadmap", ROADMAP)),
+                    ),
+            )
+    }
+}
+
+fn label_id(feature: AdvancedFeature) -> SharedString {
+    SharedString::from(format!("feature-{feature:?}"))
+}
+
+fn card(title: &'static str, cx: &App) -> Card {
+    Card::new()
+        .kicker(Kicker::new(title))
+        .body_gap(cx.theme().space.s10)
+}
+
+fn note(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
+    div()
+        .text_spec(cx.theme().role(TextRole::Help))
+        .child(text.into())
+}
+
+fn status_line(lamp: Lamp, text: String, cx: &App) -> gpui::Div {
+    let t = cx.theme();
+    let color = match lamp {
+        Lamp::On => t.boost,
+        Lamp::Off => t.cut,
+        Lamp::Busy => t.warn,
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(t.space.s8)
+        .text_spec(t.role(TextRole::RowTitle))
+        .child(
+            div()
+                .flex_none()
+                .size(t.size.dot)
+                .rounded(t.size.dot)
+                .bg(color),
+        )
+        .child(text)
+}
+
+/// A switch with its label; the label is part of the target.
+fn switch(
+    id: &'static str,
+    label: &'static str,
+    on: bool,
+    cx: &App,
+    set: impl Fn(bool, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let t = cx.theme();
+    let set = Rc::new(set);
+    let by_label = set.clone();
+    div()
+        .id(SharedString::from(format!("{id}-row")))
+        .debug_selector(move || id.into())
+        .flex()
+        .items_center()
+        .gap(t.space.s10)
+        .child(Toggle::new(id, label, on).on_change(move |on, _, cx| set(*on, cx)))
+        .child(
+            div()
+                .id("label")
+                .cursor_pointer()
+                .text_spec(t.role(TextRole::RowTitle))
+                .on_click(move |_, _, cx| by_label(!on, cx))
+                .child(label),
+        )
+}
+
+fn field_row(label: &'static str, mark: &'static str, control: impl IntoElement) -> gpui::Div {
+    div()
+        .debug_selector(move || mark.into())
+        .child(kit::FormRow::new(label).child(control))
 }
 
 impl Focusable for Setup {
@@ -30,19 +673,118 @@ impl Focusable for Setup {
 }
 
 impl Render for Setup {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mode = match self.app.read(cx).mode() {
-            UiMode::Simple => "Simple mode",
-            UiMode::Advanced => "Advanced mode",
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme();
+        let (page, gap, min) = (t.space.page, t.space.card_gap, t.size.card_min_w);
+        let width = window.viewport_size().width - t.height.rail - page * 2.0;
+        let columns: u16 = match ((width + gap) / (min + gap)) as u32 {
+            0 | 1 => 1,
+            2 => 2,
+            _ => 3,
         };
+        let advanced = self.app.read(cx).mode() == UiMode::Advanced;
+        let grid = div()
+            .grid()
+            .grid_cols(columns)
+            .gap(gap)
+            .p(page)
+            .child(self.appearance(cx))
+            .child(self.phase(cx))
+            .when(advanced, |grid| grid.child(self.features(cx)))
+            .child(self.daemon(cx))
+            .child(self.tray(cx))
+            .child(self.engine(cx));
         div()
             .track_focus(&self.focus)
             .key_context("Setup")
             .debug_selector(|| "page-setup".into())
             .size_full()
             .flex()
-            .items_center()
-            .justify_center()
-            .child(EmptyState::new(Icon::Gear, "Setup").hint(format!("Not built yet · {mode}")))
+            .flex_col()
+            .child(
+                ScrollArea::new("setup-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .child(grid),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::session::Session;
+    use crate::testing::{self, click, shown};
+    use gpui::TestAppContext;
+    use resonance_ipc::service::Status;
+    use resonance_ipc::tray::control::TrayStatus;
+
+    #[gpui::test]
+    fn picking_a_theme_recolours_and_is_saved(cx: &mut TestAppContext) {
+        let (app, _page, cx) = testing::open(cx, Session::sample(), Setup::new);
+        click(cx, "theme-Nord");
+        cx.run_until_parked();
+        assert_eq!(cx.read(theme::current), Theme::Nord);
+        assert_eq!(cx.read(|cx| app.model(cx).prefs().theme.clone()), "Nord");
+    }
+
+    #[gpui::test]
+    fn switches_flip_what_the_model_holds(cx: &mut TestAppContext) {
+        let (app, _page, cx) = testing::open(cx, Session::sample(), Setup::new);
+        cx.update(|_, cx| app.update(cx, |s| s.set_mode(UiMode::Advanced)));
+        cx.run_until_parked();
+        let before = cx.read(|cx| app.model(cx).tray().quit_stops_daemon);
+        click(cx, "tray-quit");
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| app.model(cx).tray().quit_stops_daemon),
+            !before
+        );
+    }
+
+    #[gpui::test]
+    fn advanced_features_are_hidden_in_simple_mode(cx: &mut TestAppContext) {
+        let (app, _page, cx) = testing::open(cx, Session::sample(), Setup::new);
+        cx.update(|_, cx| app.update(cx, |s| s.set_mode(UiMode::Simple)));
+        cx.run_until_parked();
+        assert!(!shown(cx, "feature-slope"));
+        assert!(shown(cx, "linear-phase"));
+    }
+
+    #[test]
+    fn every_feature_has_its_own_preference() {
+        let mut prefs = Prefs::default();
+        for (feature, _) in FEATURES {
+            let flag = feature_flag(&mut prefs, feature);
+            assert!(!*flag, "{feature:?} shares a preference");
+            *flag = true;
+        }
+        assert!(prefs.show_slope && prefs.show_scope && prefs.show_dynamics);
+        assert!(prefs.show_dither && prefs.show_ir);
+    }
+
+    #[test]
+    fn the_status_line_says_what_is_known() {
+        let service = ServiceSnapshot {
+            daemon: ServiceManager::Available(Status {
+                installed: true,
+                active: false,
+                enabled: true,
+            }),
+            tray: TrayStatus {
+                running: false,
+                autostart: false,
+            },
+        };
+        let line = |connected, busy| daemon_line(Some(&service), connected, busy).1;
+        assert_eq!(line(false, None), "Daemon stopped · autostart on");
+        assert_eq!(line(true, None), "Daemon running · autostart on");
+        assert_eq!(line(true, Some(ServiceAction::Start)), "Daemon starting…");
+        assert_eq!(line(true, Some(ServiceAction::Restart)), "Daemon working…");
+        assert_eq!(
+            line(true, Some(ServiceAction::StartTray)),
+            "Daemon running · autostart on"
+        );
+        assert_eq!(daemon_line(None, false, None).1, "Daemon stopped");
     }
 }
