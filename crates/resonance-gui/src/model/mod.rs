@@ -498,6 +498,16 @@ impl Model {
                     Err(e) => self.fail(action.failed_text(), &e),
                 }
             }
+            // Silent when it worked: nobody asked, and it may have been running already.
+            ServiceEvent::LaunchStarted(result) => {
+                if self.service_busy == Some(ServiceAction::Start) {
+                    self.service_busy = None;
+                }
+                self.start_error = result.as_ref().err().map(|e| with_causes(e));
+                if let Err(e) = result {
+                    self.fail(ServiceAction::Start.failed_text(), &e);
+                }
+            }
             ServiceEvent::TraySaved(result) => {
                 self.tray_saves = self.tray_saves.saturating_sub(1);
                 if let Err(e) = result {
