@@ -5,15 +5,15 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement, KeyUpEvent,
-    Keystroke, Modifiers, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
-    ScrollDelta, ScrollEvent, ScrollHandle, ScrollStrategy, Styled, TestAppContext,
-    UniformListScrollHandle, VisualTestContext, Window, div, point, px,
+    AnyElement, AppContext, Bounds, Context, Entity, InputEvent, InteractiveElement, IntoElement,
+    KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
+    Render, ScrollDelta, ScrollEvent, ScrollHandle, ScrollStrategy, Styled, TestAppContext,
+    UniformListScrollHandle, VisualTestContext, Window, div, point, prelude::FluentBuilder, px,
 };
 
 use super::{
-    Accordion, Button, Checkbox, Dialog, DialogAction, DialogLayer, IconButton, ListRow, Menu,
-    MenuItem, MiniPlot, NumberField, Pill, PlotFill, Popover, ScrollArea, Segmented, Select,
+    Accordion, Button, Checkbox, Dialog, DialogAction, DialogLayer, Fill, IconButton, ListRow,
+    Menu, MenuItem, MiniPlot, NumberField, Pill, PlotFill, Popover, ScrollArea, Segmented, Select,
     Series, Slider, TextInput, TextInputState, ToastTone, Toggle, VSlider, ValueRange, VirtualList,
     dialog,
 };
@@ -97,6 +97,9 @@ fn wheel(cx: &mut VisualTestContext, at: Point<Pixels>, lines: f32) {
         ..ScrollEvent::default()
     });
 }
+
+/// One notch of the wheel, in the lines the platforms report for it.
+const NOTCH: f32 = 3.0;
 
 fn marked(selector: &'static str, element: impl IntoElement) -> gpui::Div {
     div().debug_selector(|| selector.into()).child(element)
@@ -195,9 +198,9 @@ fn slider_takes_its_value_from_the_press_and_the_total_travel(cx: &mut TestAppCo
     double_click(cx, at(80.0));
     assert!(close(value(cx), 25.0), "double click gave {}", value(cx));
 
-    wheel(cx, at(25.0), 1.0);
+    wheel(cx, at(25.0), NOTCH);
     assert!(close(value(cx), 26.0), "wheel up gave {}", value(cx));
-    wheel(cx, at(25.0), -1.0);
+    wheel(cx, at(25.0), -NOTCH);
     assert!(close(value(cx), 25.0));
 
     // The clicks focused it: the keyboard works from here.
@@ -335,7 +338,7 @@ fn number_field_drags_steps_and_types(cx: &mut TestAppContext) {
 
     // The drag ended far away: the wheel is for the field once the pointer is back on it.
     cx.simulate_mouse_move(at, None, Modifiers::none());
-    wheel(cx, at, 1.0);
+    wheel(cx, at, NOTCH);
     assert!(close(value(cx), 3.8), "wheel gave {}", value(cx));
     cx.simulate_keystrokes("up");
     assert!(close(value(cx), 3.9));
@@ -1478,11 +1481,14 @@ fn the_wheel_scrolls_the_page_past_a_slider(cx: &mut TestAppContext) {
                         .w(px(300.0))
                         .h(px(200.0))
                         .child(div().h(px(250.0)))
-                        .child(Slider::new("slider", state.1, PERCENT).w_full().on_change(
-                            cx.listener(|host, value, _, cx| {
-                                host.state.1 = *value;
-                                cx.notify();
-                            }),
+                        .child(marked(
+                            "slider",
+                            Slider::new("slider", state.1, PERCENT).w_full().on_change(
+                                cx.listener(|host, value, _, cx| {
+                                    host.state.1 = *value;
+                                    cx.notify();
+                                }),
+                            ),
                         ))
                         .child(div().h(px(600.0))),
                 )
@@ -1493,13 +1499,16 @@ fn the_wheel_scrolls_the_page_past_a_slider(cx: &mut TestAppContext) {
     let value = |cx: &mut VisualTestContext| host.read_with(cx, |host, _| host.state.1);
     let hold = cx.update(|_, cx| cx.theme().motion.wheel_hold);
 
-    // The pointer rests at 150 from the top of the area; the slider starts at 250 and
-    // passes under it while the wheel turns.
-    let at = point(px(250.0), px(250.0));
-    cx.simulate_mouse_move(at, None, Modifiers::none());
-    for _ in 0..6 {
-        wheel(cx, at, -1.0);
-    }
+    // The pointer rests; the slider passes under it while the wheel turns.
+    let rest = point(px(250.0), px(206.0));
+    cx.simulate_mouse_move(rest, None, Modifiers::none());
+    let passed = (0..4)
+        .filter(|_| {
+            wheel(cx, rest, -NOTCH);
+            bounds(cx, "slider").contains(&rest)
+        })
+        .count();
+    assert!(passed > 0, "the slider never was under the pointer");
     assert!(
         close(value(cx), 50.0),
         "the slider changed to {}",
@@ -1512,13 +1521,15 @@ fn the_wheel_scrolls_the_page_past_a_slider(cx: &mut TestAppContext) {
     );
 
     // Put the slider under the resting pointer and wait: it still is the page's wheel.
+    let at = point(px(250.0), px(250.0));
+    cx.simulate_mouse_move(at, None, Modifiers::none());
     host.update_in(cx, |host, window, _| {
         host.state.0.set_offset(point(px(0.0), px(-112.0)));
         window.refresh();
     });
     cx.run_until_parked();
     cx.executor().advance_clock(hold * 2);
-    wheel(cx, at, -1.0);
+    wheel(cx, at, -NOTCH);
     assert!(close(value(cx), 50.0));
     let scrolled = offset(cx);
     assert!(scrolled < px(-112.0));
@@ -1530,7 +1541,7 @@ fn the_wheel_scrolls_the_page_past_a_slider(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     cx.simulate_mouse_move(at + point(px(1.0), px(0.0)), None, Modifiers::none());
-    wheel(cx, at, -1.0);
+    wheel(cx, at, -NOTCH);
     assert!(close(value(cx), 50.0));
     host.update_in(cx, |host, window, _| {
         host.state.0.set_offset(point(px(0.0), px(-112.0)));
@@ -1539,11 +1550,135 @@ fn the_wheel_scrolls_the_page_past_a_slider(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.simulate_mouse_move(at, None, Modifiers::none());
     cx.executor().advance_clock(hold * 2);
-    wheel(cx, at, -1.0);
+    wheel(cx, at, -NOTCH);
     assert!(
         close(value(cx), 49.0),
         "wheel down is one step down, got {}",
         value(cx)
     );
     assert_eq!(offset(cx), px(-112.0), "and the page stays");
+}
+
+/// A slider and a number field on the same value, to put both through the same input.
+struct Pair {
+    gesture: Gesture,
+    range: ValueRange,
+    fill: Fill,
+    disabled: bool,
+}
+
+fn pair(
+    cx: &mut TestAppContext,
+    value: f64,
+    range: ValueRange,
+    fill: Fill,
+) -> (Entity<Host<Pair>>, &mut VisualTestContext) {
+    host(
+        cx,
+        move |_, _| Pair {
+            gesture: Gesture {
+                value,
+                ..Gesture::default()
+            },
+            range,
+            fill,
+            disabled: false,
+        },
+        |state, _, cx| {
+            let begin = |host: &mut Host<Pair>, _: &f64, _: &mut Window, _: &mut Context<_>| {
+                host.state.gesture.begins += 1;
+            };
+            let change =
+                |host: &mut Host<Pair>, value: &f64, _: &mut Window, cx: &mut Context<_>| {
+                    host.state.gesture.value = *value;
+                    host.state.gesture.changes.push(*value);
+                    cx.notify();
+                };
+            let end = |host: &mut Host<Pair>, value: &f64, _: &mut Window, _: &mut Context<_>| {
+                host.state.gesture.ends.push(*value);
+            };
+            let value = state.gesture.value;
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .w(px(252.0))
+                .flex()
+                .flex_col()
+                .gap(px(40.0))
+                .child(marked(
+                    "slider",
+                    Slider::new("slider", value, state.range)
+                        .fill(state.fill)
+                        .w_full()
+                        .on_begin(cx.listener(begin))
+                        .on_change(cx.listener(change))
+                        .on_end(cx.listener(end))
+                        .when(state.disabled, Slider::disabled),
+                ))
+                .child(
+                    div().flex().child(marked(
+                        "number",
+                        NumberField::new("number", value, state.range)
+                            .on_begin(cx.listener(begin))
+                            .on_change(cx.listener(change))
+                            .on_end(cx.listener(end))
+                            .when(state.disabled, NumberField::disabled),
+                    )),
+                )
+                .into_any_element()
+        },
+    )
+}
+
+fn set_value(cx: &mut VisualTestContext, host: &Entity<Host<Pair>>, value: f64) {
+    host.update(cx, |host, cx| {
+        host.state.gesture = Gesture {
+            value,
+            ..Gesture::default()
+        };
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+/// Wheel events that all arrive before the next frame.
+fn wheel_burst(cx: &mut VisualTestContext, at: Point<Pixels>, lines: &[f32]) {
+    cx.update(|window, cx| {
+        for lines in lines {
+            let event = ScrollEvent {
+                position: at,
+                delta: ScrollDelta::Lines(point(0.0, *lines)),
+                ..ScrollEvent::default()
+            };
+            window.dispatch_event(event.to_platform_input(), cx);
+        }
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn every_notch_of_a_fast_wheel_turn_counts(cx: &mut TestAppContext) {
+    let (host, cx) = pair(cx, 50.0, PERCENT, Fill::FromMin);
+    for control in ["slider", "number"] {
+        let at = center(cx, control);
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        for (lines, expected) in [
+            (vec![NOTCH, NOTCH, NOTCH], 53.0),
+            (vec![2.0 * NOTCH], 52.0),
+            (vec![NOTCH, -NOTCH], 50.0),
+            // A fine wheel reports parts of a notch.
+            (vec![NOTCH / 4.0; 4], 51.0),
+        ] {
+            set_value(cx, &host, 50.0);
+            wheel_burst(cx, at, &lines);
+            let value = host.read_with(cx, |host, _| host.state.gesture.value);
+            assert!(close(value, expected), "{control}: {lines:?} gave {value}");
+        }
+        // The next turn starts from the value the page shows, not from the last turn.
+        set_value(cx, &host, 10.0);
+        wheel(cx, at, NOTCH);
+        let value = host.read_with(cx, |host, _| host.state.gesture.value);
+        assert!(close(value, 11.0), "{control}: from 10 to {value}");
+    }
 }

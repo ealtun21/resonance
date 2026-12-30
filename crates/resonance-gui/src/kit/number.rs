@@ -350,6 +350,7 @@ impl RenderOnce for NumberField {
             drag: None,
             wheel: Wheel::default(),
         });
+        state.update(cx, |state, _| state.wheel.drawn());
         let (editing, input) = {
             let state = state.read(cx);
             (state.editing && !self.disabled, state.input.clone())
@@ -487,16 +488,19 @@ impl RenderOnce for NumberField {
                 let (state, gesture) = (state.clone(), gesture.clone());
                 move |event: &ScrollEvent, window, cx| {
                     let free = wheel_is_free(cx);
-                    let Some(steps) =
-                        state.update(cx, |state, _| state.wheel.steps(event.delta, free))
-                    else {
+                    let turn = state.update(cx, |state, cx| {
+                        let turn = state.wheel.turn(event, free, range, value);
+                        turn.inspect(|_| cx.notify())
+                    });
+                    let Some((from, to)) = turn else {
                         return;
                     };
                     cx.stop_propagation();
-                    if steps != 0.0 {
-                        let step = Step::for_modifiers(event.modifiers);
-                        gesture.jump(range.stepped(value, steps, step), window, cx);
+                    Gesture {
+                        value: from,
+                        ..gesture.clone()
                     }
+                    .jump(to, window, cx);
                 }
             })
             .child(shown)
