@@ -347,6 +347,7 @@ impl Mixer {
         Slider::new(id, volume.min(VOLUME.max()), VOLUME)
             .kind(SliderStyle::Standard)
             .label(format!("{label} volume"))
+            .default_value(VOLUME.max())
             .on_change(move |volume, _, cx| {
                 app.update(cx, |session| set(&mut session.model, &key, *volume));
             })
@@ -827,7 +828,9 @@ impl Render for Mixer {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, VisualTestContext, px, size};
+    use gpui::{
+        Modifiers, MouseButton, MouseDownEvent, TestAppContext, VisualTestContext, px, size,
+    };
     use resonance_ipc::Command;
 
     use super::*;
@@ -890,6 +893,36 @@ mod tests {
         let now = state(&app, cx);
         assert!((now.sinks[1].volume - 0.5).abs() < 0.02);
         assert!((now.sinks[0].volume - 0.85).abs() < 1e-9);
+    }
+
+    #[gpui::test]
+    fn a_double_click_sets_a_volume_to_full(cx: &mut TestAppContext) {
+        let mut sample = demo::state();
+        sample.active_output = Some(sample.sinks[0].name.clone());
+        for sink in &mut sample.sinks {
+            sink.volume = 0.3;
+        }
+        for app in &mut sample.apps {
+            app.volume = 0.3;
+        }
+        let (app, _, cx) = open(cx, UiMode::Simple, sample);
+        for slider in ["volume-spotify.88", HDMI_VOLUME, "master-volume"] {
+            let at = testing::bounds(cx, slider).center();
+            for click_count in [1, 2] {
+                cx.simulate_event(MouseDownEvent {
+                    position: at,
+                    modifiers: Modifiers::none(),
+                    button: MouseButton::Left,
+                    click_count,
+                    first_mouse: false,
+                });
+                cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+            }
+        }
+        let now = state(&app, cx);
+        for volume in [now.apps[1].volume, now.sinks[2].volume, now.sinks[0].volume] {
+            assert!((volume - 1.0).abs() < 1e-9, "{volume}");
+        }
     }
 
     /// What the page sends to a daemon that is in `state`.
