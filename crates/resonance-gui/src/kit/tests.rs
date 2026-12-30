@@ -2062,3 +2062,61 @@ fn tab_scrolls_to_the_list_row_it_lands_on(cx: &mut TestAppContext) {
         "{row:?}"
     );
 }
+
+/// The tallest a floating list gets, and the height of its rows.
+const LIST_HEIGHT: f32 = 288.0;
+const LIST_ROW: f32 = 30.0;
+
+/// Clicks the row `up` rows above the lowest one a long list shows under its trigger.
+fn click_from_the_bottom(cx: &mut VisualTestContext, trigger: &'static str, up: f32) {
+    let trigger = bounds(cx, trigger);
+    let bottom = trigger.bottom() + px(4.0 + 1.0 + LIST_HEIGHT);
+    let at = point(
+        trigger.left() + px(20.0),
+        bottom - px(LIST_ROW * (up + 0.5)),
+    );
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    cx.simulate_click(at, Modifiers::none());
+}
+
+#[gpui::test]
+fn a_long_menu_follows_the_highlight(cx: &mut TestAppContext) {
+    let ran = Rc::new(RefCell::new(Vec::new()));
+    let (_host, cx) = host(
+        cx,
+        {
+            let ran = ran.clone();
+            move |_, _| ran
+        },
+        |ran, _, _| {
+            let menu = Menu::new("menu", IconButton::new("more", Icon::DotsThree, "More"));
+            let menu = (0..20_usize).fold(menu, |menu, index| {
+                let ran = ran.clone();
+                let menu = menu.item(
+                    MenuItem::new(format!("Action {index}"))
+                        .on_click(move |_, _| ran.borrow_mut().push(index)),
+                );
+                if index % 5 == 4 {
+                    menu.separator()
+                } else {
+                    menu
+                }
+            });
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(marked("menu", menu))
+                .into_any_element()
+        },
+    );
+    click(cx, "menu");
+    cx.simulate_keystrokes("end");
+    click_from_the_bottom(cx, "menu", 0.0);
+    assert_eq!(*ran.borrow(), vec![19]);
+    // It opens at its top again.
+    click(cx, "menu");
+    let first = bounds(cx, "menu").bottom_left() + point(px(20.0), px(4.0 + 1.0 + 4.0 + 15.0));
+    cx.simulate_click(first, Modifiers::none());
+    assert_eq!(*ran.borrow(), vec![19, 0]);
+}
