@@ -164,6 +164,47 @@ fn the_old_reference_state_is_imported_once() {
 }
 
 #[test]
+fn settings_are_not_written_before_the_import_is_safe() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("gui.toml");
+    let start = |reference_path: PathBuf| {
+        let loaded = Loaded {
+            legacy_reference: Some(
+                r#"{"enabled":true,"show_measurement":true,"normalized":false,"channel":0,
+                "iem":false,"smoothing_oct":0.0416,"meas_name":"Acme One",
+                "meas_left":{"points":[[20.0,80.0],[20000.0,70.0]]},"meas_right":null,
+                "target_kind":0,"target_name":"","adj":[0.0,0.0,0.0,0.0]}"#
+                    .to_owned(),
+            ),
+            ..Loaded::default()
+        };
+        let (mut model, workers) = Model::new(Source::Daemon, loaded, Some(prefs.clone()));
+        model.save_prefs_soon();
+        let (reference, _) = ReferenceModel::open(reference_path, |_| {});
+        let mut session = Session::assemble(model, reference);
+        session.workers = Some(workers);
+        session
+    };
+
+    // A file where the folder should be: the state cannot be saved.
+    let mut session = start(dir.path().join("data").join("reference.json"));
+    std::fs::write(dir.path().join("data"), "").unwrap();
+    session.import_legacy();
+    assert_eq!(session.reference().measurement_name(), Some("Acme One"));
+    session.model.skew = Duration::from_secs(1);
+    session.tick();
+    assert!(!prefs.exists());
+
+    let saved = dir.path().join("reference.json");
+    let mut session = start(saved.clone());
+    session.import_legacy();
+    assert!(saved.exists());
+    session.model.skew = Duration::from_secs(1);
+    session.tick();
+    assert!(prefs.exists());
+}
+
+#[test]
 fn the_reference_state_is_saved_on_a_timer() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("reference.json");

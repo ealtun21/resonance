@@ -173,10 +173,17 @@ impl Session {
 
     /// Take over the reference state the previous GUI kept, on the run that imports it.
     fn import_legacy(&mut self) {
-        if let Some(json) = self.model.take_legacy_reference()
-            && self.reference.needs_import()
-            && let Err(e) = self.reference.import_legacy(&json)
-        {
+        let Some(json) = self.model.take_legacy_reference() else {
+            return;
+        };
+        if !self.reference.needs_import() {
+            return;
+        }
+        if let Err(e) = self.reference.import_legacy(&json) {
+            self.model.say_error(with_causes(&e));
+        } else if let Err(e) = self.reference.save() {
+            // `gui.toml` marks the import as done, so without the result it must not exist.
+            self.model.prefs_path = None;
             self.model.say_error(with_causes(&e));
         }
     }

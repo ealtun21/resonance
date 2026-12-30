@@ -117,6 +117,8 @@ pub(crate) struct Loaded {
     pub(crate) legacy_reference: Option<String>,
     /// `gui.toml` does not exist yet and should be written.
     pub(crate) first_run: bool,
+    /// `gui.toml` holds settings this run could not read: do not write over them.
+    pub(crate) keep_file: bool,
     pub(crate) problem: Option<PrefsError>,
 }
 
@@ -147,6 +149,7 @@ pub(crate) fn load(path: &Path, legacy: &Path) -> Loaded {
                 ..Loaded::default()
             },
             Err(source) => Loaded {
+                keep_file: set_aside(path).is_err(),
                 problem: Some(PrefsError::Parse {
                     path: path.to_owned(),
                     source,
@@ -156,6 +159,7 @@ pub(crate) fn load(path: &Path, legacy: &Path) -> Loaded {
         },
         Err(e) if e.kind() == io::ErrorKind::NotFound => import_legacy(legacy),
         Err(source) => Loaded {
+            keep_file: true,
             problem: Some(PrefsError::Read {
                 path: path.to_owned(),
                 source,
@@ -163,6 +167,12 @@ pub(crate) fn load(path: &Path, legacy: &Path) -> Loaded {
             ..Loaded::default()
         },
     }
+}
+
+/// Keep a damaged file as `gui.toml.broken`, for repair by hand. A copy, so that a linked
+/// file stays where it is.
+fn set_aside(path: &Path) -> io::Result<()> {
+    std::fs::copy(path, path.with_extension("toml.broken")).map(drop)
 }
 
 /// Field by field, so one bad value does not reset the others.
@@ -366,6 +376,23 @@ mod tests {
         assert_eq!(loaded.prefs, Prefs::default());
         assert!(matches!(loaded.problem, Some(PrefsError::Parse { .. })));
         assert!(loaded.legacy_reference.is_none());
+        let broken = dirs.prefs().with_extension("toml.broken");
+        assert_eq!(std::fs::read_to_string(broken).unwrap(), "theme = [");
+        assert!(!loaded.keep_file);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_or_kept_is_not_written_over() {
+        let dirs = Dirs::new();
+        std::fs::create_dir_all(dirs.prefs()).unwrap();
+        let loaded = dirs.load();
+        assert!(matches!(loaded.problem, Some(PrefsError::Read { .. })));
+        assert!(loaded.keep_file);
+
+        let dirs = Dirs::new();
+        dirs.put("theme = [");
+        std::fs::create_dir(dirs.prefs().with_extension("toml.broken")).unwrap();
+        assert!(dirs.load().keep_file);
     }
 
     #[test]

@@ -257,7 +257,7 @@ impl Model {
             picked: None,
             status: None,
             prefs: loaded.prefs,
-            prefs_path,
+            prefs_path: prefs_path.filter(|_| !loaded.keep_file),
             prefs_due: None,
             legacy_reference: loaded.legacy_reference,
             changes: Changes::NONE,
