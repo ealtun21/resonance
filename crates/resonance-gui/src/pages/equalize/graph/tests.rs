@@ -153,6 +153,48 @@ fn the_spectrum_is_smooth_between_its_columns() {
     assert_eq!(level_at(&[], centre(3.0)), (0.0, 0.0));
 }
 
+#[test]
+fn region_names_make_room_for_each_other_and_never_overlap() {
+    // The regions of an 800 px plot, with the names' widths in the axis font.
+    let width = [48.0, 48.0, 36.0, 36.0, 48.0, 60.0, 18.0];
+    let mut left = 32.0;
+    let spans = [129.0, 153.0, 140.0, 161.0, 47.0, 59.0, 80.0];
+    let regions: Vec<_> = spans
+        .iter()
+        .zip(width)
+        .map(|(&span, name)| {
+            let region = (px(left), px(left + span), px(name));
+            left += span;
+            region
+        })
+        .collect();
+    let limits = (px(32.0), px(left));
+    let check = |regions: &[(Pixels, Pixels, Pixels)], limits| {
+        let places = place_names(regions, limits, px(4.0));
+        let shown: Vec<_> = places
+            .iter()
+            .zip(regions)
+            .filter_map(|(at, region)| at.map(|at| (at, at + region.2)))
+            .collect();
+        assert!(
+            shown
+                .windows(2)
+                .all(|w| w[0].1 + px(4.0) <= w[1].0 + px(0.01))
+        );
+        places
+    };
+    assert!(check(&regions, limits).iter().all(Option::is_some));
+
+    // Squeezed to half, the narrow regions lose their names before the wide ones.
+    let half: Vec<_> = regions
+        .iter()
+        .map(|&(a, b, name)| (a / 2.0, b / 2.0, name))
+        .collect();
+    let places = check(&half, (limits.0 / 2.0, limits.1 / 2.0));
+    assert!(places[0].is_some() && places[1].is_some() && places[3].is_some());
+    assert!(places[4].is_none());
+}
+
 fn lines(curves: &Curves) -> Vec<Line> {
     curves.lines.iter().map(|(line, _)| *line).collect()
 }
