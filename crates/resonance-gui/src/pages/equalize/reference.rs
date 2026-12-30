@@ -465,6 +465,7 @@ impl ReferenceBar {
             let shown = self.is_on(option, cx);
             MenuItem::new(label)
                 .icon(if shown { Icon::Check } else { Icon::Minus })
+                .keep_open()
                 .on_click(change(app, move |session| {
                     session.reference_mut().toggle(option);
                 }))
@@ -481,6 +482,7 @@ impl ReferenceBar {
                 channel_label(app.read(cx).reference().channel())
             ))
             .icon(Icon::ArrowsClockwise)
+            .keep_open()
             .on_click(change(app, |session| {
                 session.reference_mut().cycle_channel();
             })),
@@ -757,6 +759,22 @@ mod tests {
         assert!(testing::shown(cx, "ref-overflow"));
         assert!(testing::shown(cx, "ref-measurement"));
         assert!(!testing::shown(cx, "ref-normalize"));
+    }
+
+    #[gpui::test]
+    fn the_overflow_menu_stays_open_on_a_switch(cx: &mut TestAppContext) {
+        let (app, _bar, cx) = testing::open(cx, measured(), ReferenceBar::new);
+        cx.simulate_resize(size(px(700.0), px(700.0)));
+        testing::click(cx, "ref-overflow");
+        for (key, option) in [("n", RefOption::Normalize), ("up", RefOption::Bounds)] {
+            let before = is_on(&app, option, cx);
+            cx.simulate_keystrokes(key);
+            cx.simulate_keystrokes("enter");
+            assert_eq!(is_on(&app, option, cx), !before);
+            // Still open on the same entry.
+            cx.simulate_keystrokes("enter");
+            assert_eq!(is_on(&app, option, cx), before);
+        }
     }
 
     #[test]

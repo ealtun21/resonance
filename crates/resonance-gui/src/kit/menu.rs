@@ -20,6 +20,7 @@ pub(crate) struct MenuItem {
     icon: Option<Icon>,
     danger: bool,
     disabled: bool,
+    keep_open: bool,
     on_click: Option<Callback>,
 }
 
@@ -30,6 +31,7 @@ impl MenuItem {
             icon: None,
             danger: false,
             disabled: false,
+            keep_open: false,
             on_click: None,
         }
     }
@@ -53,7 +55,14 @@ impl MenuItem {
         self
     }
 
-    /// Runs after the menu has closed.
+    /// Leaves the menu open, for a switch or a value that steps on with each click.
+    #[must_use]
+    pub(crate) const fn keep_open(mut self) -> Self {
+        self.keep_open = true;
+        self
+    }
+
+    /// Runs after the menu has closed, unless the item keeps it open.
     #[must_use]
     pub(crate) fn on_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Rc::new(handler));
@@ -151,6 +160,15 @@ impl RenderOnce for Menu {
             .filter(|(_, entry)| matches!(entry, Entry::Item(..)))
             .map(|(place, _)| place)
             .collect();
+        // Where a click on a row leaves the menu open.
+        let staying: Vec<usize> = self
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Item(index, item) => item.keep_open.then_some(*index),
+                Entry::Separator => None,
+            })
+            .collect();
         // The rows that can run, in order, with what typing matches and what they do.
         let actions: Rc<Vec<(usize, SharedString, Option<Callback>)>> = Rc::new(
             self.entries
@@ -166,7 +184,9 @@ impl RenderOnce for Menu {
         let run = {
             let actions = Rc::clone(&actions);
             move |index: usize, window: &mut Window, cx: &mut App| {
-                dismiss(window, cx);
+                if !staying.contains(&index) {
+                    dismiss(window, cx);
+                }
                 let action = actions.iter().find(|(row, ..)| *row == index);
                 if let Some((_, _, Some(action))) = action {
                     action(window, cx);
@@ -185,7 +205,8 @@ impl RenderOnce for Menu {
                 cx.stop_propagation();
                 let target = match key {
                     ListKey::Choose => {
-                        if let Some(index) = highlight {
+                        // A held key must not flip a switch back and forth.
+                        if let Some(index) = highlight.filter(|_| !event.is_held) {
                             run(index, window, cx);
                         }
                         return;
