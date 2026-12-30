@@ -805,7 +805,7 @@ impl Model {
         {
             match self.history.undo(current) {
                 Some(Step { label, target }) => {
-                    self.apply_snapshot(target);
+                    self.step_to(target);
                     self.say(format!("Undone: {label}"));
                 }
                 None => self.say("Nothing to undo"),
@@ -819,12 +819,20 @@ impl Model {
         {
             match self.history.redo(current) {
                 Some(Step { label, target }) => {
-                    self.apply_snapshot(target);
+                    self.step_to(target);
                     self.say(format!("Redone: {label}"));
                 }
                 None => self.say("Nothing to redo"),
             }
         }
+    }
+
+    /// Undo or redo to `target`, and select the band that this changes.
+    fn step_to(&mut self, target: Snapshot) {
+        let bands = self.state().map_or(&[][..], |s| &s.bands);
+        let changed = undo::changed_band(bands, &target.bands);
+        self.apply_snapshot(target);
+        self.selected = changed.unwrap_or(self.selected);
     }
 
     /// Replace the chain as one undo step of its own.

@@ -710,6 +710,51 @@ fn a_new_band_is_selected() {
 }
 
 #[test]
+fn undo_and_redo_select_the_band_they_change() {
+    let selected = |rig: &Rig| rig.model.selected_band().map(|(index, _)| index);
+    let mut rig = Rig::new();
+    let count = rig.bands().len();
+    rig.model.set_band_gain(2, -7.0);
+    rig.model.select_band(0);
+    rig.model.undo();
+    assert_eq!(selected(&rig), Some(2));
+    rig.model.select_band(0);
+    rig.model.redo();
+    assert_eq!(selected(&rig), Some(2));
+
+    // The second one is just like the first.
+    rig.model.add_default_band();
+    rig.model.add_default_band();
+    rig.model.undo();
+    assert_eq!(selected(&rig), Some(count));
+    rig.model.select_band(0);
+    rig.model.redo();
+    assert_eq!(selected(&rig), Some(count + 1));
+
+    rig.model.select_band(0);
+    rig.model.remove_band(1);
+    rig.model.undo();
+    assert_eq!(selected(&rig), Some(1));
+    rig.model.redo();
+    assert_eq!(selected(&rig), Some(1));
+    // The last one goes: the one before it is next.
+    rig.model.remove_band(count);
+    rig.model.undo();
+    rig.model.redo();
+    assert_eq!(selected(&rig), Some(count - 1));
+
+    // Neither other values nor a whole new curve move the selection.
+    rig.model.select_band(1);
+    rig.model.set_preamp(-3.0);
+    rig.model.undo();
+    assert_eq!(selected(&rig), Some(1));
+    fit_nothing(&mut rig.model);
+    rig.model.undo();
+    rig.model.redo();
+    assert_eq!(selected(&rig), None);
+}
+
+#[test]
 fn removing_a_band_keeps_selection_and_lock_on_their_bands() {
     let mut rig = Rig::new();
     rig.model.toggle_axis_lock(3, Axis::Gain);

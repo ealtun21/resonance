@@ -266,6 +266,18 @@ impl History {
     }
 }
 
+/// Where in `after` the only band is that was edited, added or removed. After a removal it is
+/// the one that took the place.
+pub(super) fn changed_band(before: &[BandState], after: &[BandState]) -> Option<usize> {
+    let same = |pair: &(&BandState, &BandState)| pair.0 == pair.1;
+    let start = before.iter().zip(after).take_while(same).count();
+    let ends = before.iter().skip(start).rev();
+    let end = ends.zip(after.iter().skip(start).rev()).take_while(same);
+    let changed = before.len().max(after.len()) - start - end.count();
+    let last = after.len().checked_sub(1)?;
+    (changed == 1).then_some(start.min(last))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
