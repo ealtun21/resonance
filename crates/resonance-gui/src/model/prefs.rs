@@ -1,6 +1,7 @@
 //! Client-side preferences in `<config_dir>/gui.toml`, with a one-time import of
 //! the previous GUI's settings store.
 
+use super::reference::file_name;
 use resonance_ipc::AbSlot;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -149,19 +150,19 @@ impl Default for Prefs {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PrefsError {
-    #[error("reading {path}")]
+    #[error("reading {}", file_name(path))]
     Read {
         path: PathBuf,
         #[source]
         source: io::Error,
     },
-    #[error("parsing {path}")]
+    #[error("parsing {}", file_name(path))]
     Parse {
         path: PathBuf,
         #[source]
         source: toml::de::Error,
     },
-    #[error("parsing the old settings in {path}")]
+    #[error("parsing the old settings in {}", file_name(path))]
     Legacy {
         path: PathBuf,
         #[source]
@@ -169,7 +170,7 @@ pub(crate) enum PrefsError {
     },
     #[error("encoding settings")]
     Encode(#[from] toml::ser::Error),
-    #[error("writing {path}")]
+    #[error("writing {}", file_name(path))]
     Write {
         path: PathBuf,
         #[source]

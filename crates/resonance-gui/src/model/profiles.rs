@@ -1,6 +1,7 @@
 //! Read-only view of the daemon's saved profile files, for previews and the
 //! list of changes since the last save.
 
+use super::reference::file_name;
 use super::undo::Snapshot;
 use super::{format, labels};
 use resonance_ipc::{
@@ -160,15 +161,15 @@ impl From<Snapshot> for ProfileSummary {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ProfileError {
-    #[error("reading {path}")]
+    #[error("reading {}", file_name(path))]
     Read {
         path: PathBuf,
         #[source]
         source: io::Error,
     },
-    #[error("{path} is too large for a profile")]
+    #[error("{} is too large for a profile", file_name(path))]
     TooLarge { path: PathBuf },
-    #[error("parsing {path}")]
+    #[error("parsing {}", file_name(path))]
     Parse {
         path: PathBuf,
         #[source]
@@ -613,7 +614,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "big", &"#".repeat(1024 * 1024 + 1));
         let result = read_profile(&dir.path().join("big.toml"));
-        assert!(matches!(result, Err(ProfileError::TooLarge { .. })));
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "big.toml is too large for a profile"
+        );
     }
 
     #[test]

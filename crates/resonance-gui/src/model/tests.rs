@@ -955,6 +955,38 @@ fn what_the_list_of_changes_leaves_out_is_unsaved_too() {
 }
 
 #[test]
+fn messages_name_a_file_without_its_folder() {
+    let mut rig = Rig::new();
+    rig.model.set_preamp(-3.0);
+    rig.serve();
+    rig.daemon.current_preset = Some("/home/me/presets/pop.fac".into());
+    rig.poll();
+    assert!(rig.text().starts_with("Loaded 'pop.fac' over unsaved"));
+    for (op, text) in [
+        (
+            Op::ExportLive {
+                path: "/home/me/a.toml".into(),
+            },
+            "Exported to a.toml",
+        ),
+        (
+            Op::ExportSaved {
+                name: "Reference".into(),
+                path: "/home/me/b.toml".into(),
+            },
+            "Exported 'Reference' to b.toml",
+        ),
+    ] {
+        rig.daemon(DaemonEvent::OpDone {
+            op,
+            revision: 0,
+            result: Ok(OpOutput::Done),
+        });
+        assert_eq!(rig.text(), text);
+    }
+}
+
+#[test]
 fn a_name_too_long_for_a_file_is_refused_before_it_is_sent() {
     let fits = "ş".repeat(125);
     let long = format!("{fits}x");
@@ -1663,7 +1695,7 @@ fn exports_ask_before_replacing_a_file() {
     settle(&mut rig);
     assert_eq!(rig.model.accept_dialog(Accept::Button), Action::Started);
     rig.finish(Ok(OpOutput::Done));
-    assert_eq!(rig.text(), format!("Exported 'Late Night' to {path}"));
+    assert_eq!(rig.text(), "Exported 'Late Night' to Reference.toml");
 }
 
 fn opens_in(rig: &mut Rig, purpose: Purpose) -> PathBuf {

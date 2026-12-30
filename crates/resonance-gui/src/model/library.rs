@@ -672,7 +672,7 @@ impl Model {
                     OpOutput::Imported(name) => name,
                     OpOutput::Done => path,
                 };
-                self.say_loaded(format!("Imported '{name}'"));
+                self.say_loaded(format!("Imported '{}'", file_name(&name)));
                 self.activated(name, before, revision);
             }
             Op::Rename { from, to } => {
@@ -701,8 +701,11 @@ impl Model {
                 self.say(format!("Deleted '{name}'"));
                 self.emit(ProfileEvent::Deleted { name });
             }
-            Op::ExportSaved { name, path } => self.say(format!("Exported '{name}' to {path}")),
+            Op::ExportSaved { name, path } => {
+                self.say(format!("Exported '{name}' to {}", file_name(&path)));
+            }
             Op::ExportLive { path } => {
+                let path = file_name(&path);
                 let text = match self.current_profile() {
                     Some(name) => format!("Exported '{name}' to {path}"),
                     None => format!("Exported to {path}"),
@@ -880,7 +883,8 @@ impl Model {
         }
         // Nobody asked for it here, so it is news only when edits are at stake.
         if self.dirty {
-            self.say_loaded(format!("Loaded '{name}'"));
+            // A preset file goes by its whole path.
+            self.say_loaded(format!("Loaded '{}'", file_name(&name)));
         }
         self.overlay.clear_chain();
         self.dirty = false;
