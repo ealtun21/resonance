@@ -777,6 +777,38 @@ fn undo_across_an_import_or_a_device_switch_brings_back_the_profile() {
 }
 
 #[test]
+fn a_renamed_profile_is_loaded_again_only_when_that_changes_nothing() {
+    let rename = |rig: &mut Rig| {
+        let action = rig.model.rename_profile("Reference", "Ref");
+        assert_eq!(action, Action::Started);
+        rig.finish(Ok(OpOutput::Done));
+        rig.commands()
+    };
+    let load = Command::LoadProfile { name: "Ref".into() };
+    let mut rig = Rig::new();
+    assert_eq!(rename(&mut rig), [load]);
+    rig.model.profiles.push("Ref".into());
+    rig.daemon.current_preset = Some("Ref".into());
+    rig.poll();
+    assert_eq!(belongs(&rig), (Some("Ref"), false));
+    assert!(!rig.model.can_undo());
+
+    let mut edited = Rig::new();
+    edited.model.set_preamp(-3.0);
+    edited.requests();
+    assert_eq!(rename(&mut edited), []);
+    // Changed from the command line.
+    let mut changed = Rig::new();
+    changed.daemon.preamp_db = -3.0;
+    changed.poll();
+    assert_eq!(rename(&mut changed), []);
+    let mut other = Rig::new();
+    assert_eq!(other.model.load_profile("Late Night"), Action::Started);
+    other.serve();
+    assert_eq!(rename(&mut other), []);
+}
+
+#[test]
 fn a_load_over_unsaved_changes_says_how_to_get_them_back() {
     let hint = |text: &str| text.contains(" over unsaved changes: ") && text.contains("+Z ");
     let mut rig = Rig::new();

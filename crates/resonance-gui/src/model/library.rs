@@ -6,7 +6,7 @@ use super::profiles::{Change, ProfileName, ProfileSummary, SavedProfile, diff};
 use super::undo::{Origin, Snapshot};
 use super::worker::{AfterSave, CommandError, Op, OpOutput, Request, SlotStep};
 use super::{Changes, Connection, Hold, Model, SeenPreset, SlotContent};
-use resonance_ipc::{AbSlot, DaemonState};
+use resonance_ipc::{AbSlot, Command, DaemonState};
 use std::path::{Path, PathBuf};
 
 /// What happened to a user action.
@@ -657,7 +657,17 @@ impl Model {
             }
             Op::Rename { from, to } => {
                 let to = to.to_string();
+                let untouched = self.current.as_ref() == Some(&from)
+                    && matches!(self.hold, Hold::Free)
+                    && !self.dirty
+                    && self
+                        .recent_changes()
+                        .is_some_and(|changes| changes.is_empty());
                 self.replace_name(&from, Some(&to));
+                // The daemon learns the new name only by loading it.
+                if untouched {
+                    self.send(Command::LoadProfile { name: to.clone() });
+                }
                 self.say(format!("Renamed to '{to}'"));
                 self.emit(ProfileEvent::Renamed { from, to });
             }
