@@ -66,6 +66,8 @@ pub(crate) enum Op {
     Save {
         name: ProfileName,
         then: AfterSave,
+        /// The load whose sound is saved.
+        load: u64,
     },
     Load {
         name: String,
@@ -130,6 +132,14 @@ pub(crate) enum SlotStep {
 }
 
 impl Op {
+    /// Whether it puts a profile in the place of what plays now.
+    pub(super) const fn loads_profile(&self) -> bool {
+        matches!(
+            self,
+            Self::Load { .. } | Self::Import { .. } | Self::MapDevice { .. }
+        )
+    }
+
     /// Whether it saves, exports or replaces what plays now. The steps of an A/B switch
     /// check that themselves.
     pub(super) const fn uses_live_chain(&self) -> bool {
@@ -803,6 +813,7 @@ mod tests {
         rig.run(Op::Save {
             name: ProfileName::parse("A").unwrap(),
             then: AfterSave::Stay,
+            load: 0,
         });
         assert_eq!(
             rig.step(),
