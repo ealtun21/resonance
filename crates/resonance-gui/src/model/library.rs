@@ -492,11 +492,14 @@ impl Model {
 
     /// Do what the dialog's main button says.
     pub(crate) fn accept_dialog(&mut self, accept: Accept) -> Action {
-        let Some(dialog) = &self.dialog else {
+        let Some(dialog) = &mut self.dialog else {
             return Action::Refused;
         };
         match (dialog.choice(), dialog.purpose().clone()) {
-            (Choice::Load(path), purpose) => self.load_picked(purpose, path),
+            (Choice::Load(_), purpose) => match dialog.pick() {
+                Some(path) => self.load_picked(purpose, path),
+                None => Action::Refused,
+            },
             (Choice::Save(path), Purpose::Export(source)) => self.export_to(source, path),
             (Choice::Overwrite(path), Purpose::Export(source)) if accept == Accept::Button => {
                 self.export_to(source, path)

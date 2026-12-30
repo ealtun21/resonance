@@ -97,8 +97,25 @@ impl Purpose {
 /// Which files a listing shows. Folders always show, dotfiles never do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Filter {
+    /// The files are looked at too: what cannot be used is not picked.
     Only(&'static [&'static str]),
     Everything,
+}
+
+impl Filter {
+    const fn checks_files(self) -> bool {
+        matches!(self, Self::Only(_))
+    }
+
+    /// Why the file cannot be picked, if it cannot.
+    fn problem_with(self, path: &Path) -> Option<String> {
+        let Self::Only(exts) = self else {
+            return None;
+        };
+        has_ext(path, exts)
+            .then(|| read_preview(path).problem)
+            .flatten()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,6 +180,23 @@ struct Preview {
     lines: Vec<String>,
     /// Response of the file's bands; empty when it has none to draw.
     curve: Vec<CurvePoint>,
+    /// Why the file cannot be used.
+    problem: Option<String>,
+}
+
+impl Preview {
+    /// Of a file that cannot be used, with the start of its `text`.
+    fn unusable(problem: String, text: &str) -> Self {
+        let start = text.lines().take(PREVIEW_LINES).map(str::to_owned);
+        Self {
+            lines: [problem.clone(), String::new()]
+                .into_iter()
+                .chain(start)
+                .collect(),
+            curve: Vec::new(),
+            problem: Some(problem),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -187,6 +221,8 @@ pub(crate) struct Browser {
     /// Set while a folder is being read.
     list_ticket: Option<u64>,
     preview_ticket: Option<u64>,
+    /// The highlighted file was picked before its preview was there.
+    picked: bool,
 }
 
 impl Browser {
@@ -209,6 +245,7 @@ impl Browser {
             error: None,
             list_ticket: None,
             preview_ticket: None,
+            picked: false,
         };
         browser.list(start, missing);
         browser
@@ -238,6 +275,28 @@ impl Browser {
     /// The previewed file's response as `(log10 Hz, dB)` over 20 Hz to 20 kHz.
     pub(crate) fn preview_curve(&self) -> &[CurvePoint] {
         &self.preview.curve
+    }
+
+    /// Why the highlighted file cannot be used.
+    fn problem(&self) -> Option<&String> {
+        let checked = self.filter.checks_files();
+        self.preview.problem.as_ref().filter(|_| checked)
+    }
+
+    /// The highlighted file, once its preview shows that it can be used. Until then
+    /// nothing, and [`Self::apply`] returns it.
+    fn pick(&mut self) -> Option<PathBuf> {
+        let item = self.selected().filter(|item| item.kind == ItemKind::File)?;
+        let path = item.path.clone();
+        if self.filter.checks_files() && self.preview_ticket.is_some() {
+            self.picked = true;
+            return None;
+        }
+        if let Some(problem) = self.problem() {
+            self.error = Some(problem.clone());
+            return None;
+        }
+        Some(path)
     }
 
     pub(crate) fn search(&self) -> &str {
@@ -306,12 +365,17 @@ impl Browser {
         });
     }
 
-    /// Enter a folder, or return the file to use.
+    /// Enter a folder, or return the file to use as [`Self::pick`] does.
     pub(crate) fn activate(&mut self, index: usize) -> Option<PathBuf> {
         let item = self.entries.get(index)?;
         let path = item.path.clone();
         match item.kind {
-            ItemKind::File => Some(path),
+            ItemKind::File => {
+                if index != self.cursor {
+                    self.select(index);
+                }
+                self.pick()
+            }
             ItemKind::Parent | ItemKind::Folder => {
                 self.navigate(path);
                 None
@@ -328,13 +392,17 @@ impl Browser {
         }
     }
 
-    /// Take a worker answer. Returns the file when the typed path named one.
+    /// Take a worker answer. Returns the file when the typed path named one, or when it was
+    /// picked before.
     pub(crate) fn apply(&mut self, event: FsEvent) -> Option<PathBuf> {
         let FsEvent { ticket, body } = event;
         if let FsBody::Previewed(preview) = body {
             if self.preview_ticket == Some(ticket) {
                 self.preview_ticket = None;
                 self.preview = preview;
+                if std::mem::take(&mut self.picked) {
+                    return self.pick();
+                }
             }
             return None;
         }
@@ -400,7 +468,10 @@ impl Browser {
 
     fn request_preview(&mut self) {
         self.preview_ticket = None;
+        self.picked = false;
+        self.error = None;
         self.preview.curve.clear();
+        self.preview.problem = None;
         self.preview.lines = match self.entries.get(self.cursor) {
             Some(item) => match item.kind {
                 ItemKind::Parent => vec!["↑ parent directory".to_owned()],
@@ -500,7 +571,12 @@ impl FileDialog {
         }
     }
 
-    /// Returns the file to load when the typed path named one.
+    /// The file to load now; one that is still being looked at comes from [`Self::apply`].
+    pub(super) fn pick(&mut self) -> Option<PathBuf> {
+        self.browser.pick()
+    }
+
+    /// Returns the file to load when the typed path named one, or when it was picked before.
     pub(crate) fn apply(&mut self, event: FsEvent) -> Option<PathBuf> {
         let file = self.browser.apply(event)?;
         if !self.purpose.is_save() {
@@ -556,7 +632,10 @@ pub(super) fn run_job(job: FsJob) -> FsEvent {
             let body = if path.is_dir() {
                 list_dir(path, filter)
             } else if path.is_file() {
-                FsBody::TypedFile(path)
+                match filter.problem_with(&path) {
+                    Some(problem) => FsBody::Failed(problem),
+                    None => FsBody::TypedFile(path),
+                }
             } else {
                 FsBody::Failed("No such file or folder".to_owned())
             };
@@ -632,9 +711,13 @@ fn read_preview(path: &Path) -> Preview {
     let text_only = |lines| Preview {
         lines,
         curve: Vec::new(),
+        problem: None,
     };
     if has_ext(path, IR_EXTS) {
-        return text_only(preview_wav(path));
+        return match preview_wav(path) {
+            Ok(lines) => text_only(lines),
+            Err(e) => Preview::unusable(format!("Cannot read WAV: {e}"), ""),
+        };
     }
     if has_ext(path, &["toml"]) {
         return match read_profile(path) {
@@ -648,16 +731,17 @@ fn read_preview(path: &Path) -> Preview {
                 Preview {
                     lines: out,
                     curve: preview_curve(&p.bands),
+                    problem: None,
                 }
             }
-            Err(e) => text_only(vec![format!("({})", with_causes(&e))]),
+            Err(e) => Preview::unusable(with_causes(&e), ""),
         };
     }
     let mut text = String::new();
     let read = std::fs::File::open(path)
         .and_then(|file| file.take(MAX_PREVIEW_BYTES).read_to_string(&mut text));
     if read.is_err() {
-        return text_only(vec!["(cannot read file)".to_owned()]);
+        return Preview::unusable("Cannot read file".to_owned(), "");
     }
     // Importing a GraphicEQ curve runs a slow fit, so only describe it here.
     if let Some(lines) = preview_graphic_eq(&text) {
@@ -669,17 +753,35 @@ fn read_preview(path: &Path) -> Preview {
         parse_apo(&text).map_err(|e| with_causes(&e))
     };
     match parsed {
+        // The text parser skips what it does not know, so any text is a preset to it.
+        Ok(preset) if sets_nothing(&preset) => {
+            let name = path.file_name().unwrap_or_default().display();
+            let problem = format!("Not a preset: no bands, preamp or effects in {name}");
+            Preview::unusable(problem, &text)
+        }
         Ok(preset) => Preview {
             lines: preview_preset(&preset),
             curve: preview_curve(&preset_bands(&preset)),
+            problem: None,
         },
-        Err(e) => text_only(
-            [format!("(parse error: {e})"), String::new()]
-                .into_iter()
-                .chain(text.lines().take(PREVIEW_LINES).map(str::to_owned))
-                .collect(),
-        ),
+        Err(e) => Preview::unusable(format!("Parse error: {e}"), &text),
     }
+}
+
+fn sets_nothing(preset: &resonance_preset::model::Preset) -> bool {
+    let fx = &preset.effects;
+    preset.bands.is_empty()
+        && preset.preamp_db == 0.0
+        && preset.convolution.is_none()
+        && ![
+            &fx.fidelity,
+            &fx.ambience,
+            &fx.surround,
+            &fx.dynamic_boost,
+            &fx.bass,
+        ]
+        .into_iter()
+        .any(|effect| effect.enabled)
 }
 
 fn preview_curve(bands: &[BandState]) -> Vec<CurvePoint> {
@@ -704,27 +806,23 @@ fn preset_bands(preset: &resonance_preset::model::Preset) -> Vec<BandState> {
         .collect()
 }
 
-fn preview_wav(path: &Path) -> Vec<String> {
-    match hound::WavReader::open(path) {
-        Ok(reader) => {
-            let spec = reader.spec();
-            let frames = reader.duration();
-            let seconds = f64::from(frames) / f64::from(spec.sample_rate.max(1));
-            let sample = match spec.sample_format {
-                hound::SampleFormat::Float => "float",
-                hound::SampleFormat::Int => "int",
-            };
-            vec![
-                "WAV impulse response".to_owned(),
-                format!(
-                    "{} ch · {} Hz · {}-bit {sample}",
-                    spec.channels, spec.sample_rate, spec.bits_per_sample
-                ),
-                format!("{frames} frames ({seconds:.2} s)"),
-            ]
-        }
-        Err(e) => vec![format!("(cannot read WAV: {e})")],
-    }
+fn preview_wav(path: &Path) -> Result<Vec<String>, hound::Error> {
+    let reader = hound::WavReader::open(path)?;
+    let spec = reader.spec();
+    let frames = reader.duration();
+    let seconds = f64::from(frames) / f64::from(spec.sample_rate.max(1));
+    let sample = match spec.sample_format {
+        hound::SampleFormat::Float => "float",
+        hound::SampleFormat::Int => "int",
+    };
+    Ok(vec![
+        "WAV impulse response".to_owned(),
+        format!(
+            "{} ch · {} Hz · {}-bit {sample}",
+            spec.channels, spec.sample_rate, spec.bits_per_sample
+        ),
+        format!("{frames} frames ({seconds:.2} s)"),
+    ])
 }
 
 fn preview_graphic_eq(text: &str) -> Option<Vec<String>> {
@@ -883,9 +981,9 @@ mod tests {
         assert_eq!(rig.dialog.browser.search(), "");
         assert_eq!(rig.names(), ["..", "in.txt"]);
         let file = rig.path("alpha").join("in.txt");
+        assert_eq!(rig.dialog.browser.activate(1), None);
+        assert_eq!(rig.settle(), Some(file.clone()));
         assert_eq!(rig.dialog.browser.activate(1), Some(file.clone()));
-        rig.dialog.select(1);
-        rig.settle();
         assert_eq!(rig.dialog.choice(), Choice::Load(file));
         assert!(rig.dialog.browser.preview()[1].contains("\u{2212}3.0 dB"));
         rig.dialog.browser.go_to_parent();
@@ -939,7 +1037,7 @@ mod tests {
         assert_eq!(rig.settle(), None);
         assert!(rig.dialog.browser.error().is_some());
         assert_eq!(rig.dialog.browser.cwd(), cwd);
-        let file = rig.path("b.fac");
+        let file = rig.path("A.TOML");
         rig.dialog.browser.go_to_typed(&file.display().to_string());
         assert_eq!(rig.settle(), Some(file));
         let alpha = rig.path("alpha");
@@ -988,6 +1086,41 @@ mod tests {
     }
 
     #[test]
+    fn only_a_file_that_sets_something_is_a_preset() {
+        let dir = tempfile::tempdir().unwrap();
+        let problem = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, text).unwrap();
+            read_preview(&path).problem
+        };
+        for text in [
+            "",
+            "hello\n",
+            "frequency dB\n20.0 90.52\n",
+            "Preamp: 0 dB\n",
+        ] {
+            assert_eq!(
+                problem("a.txt", text).as_deref(),
+                Some("Not a preset: no bands, preamp or effects in a.txt"),
+                "{text}"
+            );
+        }
+        for text in [
+            "Preamp: -3 dB\n",
+            "Filter 1: ON PK Fc 60 Hz Gain 5 dB Q 1.0\n",
+            "Convolution: ir.wav\n",
+            "GraphicEQ: 20 -1; 20000 4\n",
+        ] {
+            assert_eq!(problem("a.txt", text), None, "{text}");
+        }
+        // A flat profile of ours is a choice, not a mistake.
+        assert_eq!(problem("flat.toml", "preamp_db = 0.0\nbands = []\n"), None);
+        for (name, text) in [("a.fac", "x"), ("a.toml", "preamp_db = ["), ("a.wav", "x")] {
+            assert!(problem(name, text).is_some(), "{name}");
+        }
+    }
+
+    #[test]
     fn previews_describe_each_kind_of_file() {
         let dir = tempfile::tempdir().unwrap();
         let file = |name: &str, text: &str| {
@@ -1007,10 +1140,10 @@ mod tests {
         let graphic = file("g.txt", "GraphicEQ: 20 -1; 20000 4\n");
         assert_eq!(graphic[1], "2 points  20Hz–20.0kHz");
         assert_eq!(graphic[2], "gain \u{2212}1.0 … +4.0 dB");
-        assert!(file("bad.wav", "x")[0].starts_with("(cannot read WAV"));
+        assert!(file("bad.wav", "x")[0].starts_with("Cannot read WAV"));
         assert_eq!(
-            read_preview(&dir.path().join("none.txt")).lines,
-            ["(cannot read file)"]
+            read_preview(&dir.path().join("none.txt")).lines[0],
+            "Cannot read file"
         );
 
         let wav = dir.path().join("ir.wav");

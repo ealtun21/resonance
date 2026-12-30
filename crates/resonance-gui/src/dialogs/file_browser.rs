@@ -781,7 +781,11 @@ impl FileBrowser {
                             .map(|error| {
                                 [
                                     icon(Icon::Warning).into_any_element(),
-                                    div().truncate().child(error.to_owned()).into_any_element(),
+                                    div()
+                                        .debug_selector(|| "file-problem".into())
+                                        .truncate()
+                                        .child(error.to_owned())
+                                        .into_any_element(),
                                 ]
                             })
                             .into_iter()
@@ -940,12 +944,53 @@ mod tests {
 
         cx.simulate_keystrokes("t r e");
         assert_eq!(at(&app, cx).1.as_deref(), Some("treble.toml"));
+        // Enter comes before the file was looked at, and waits for it.
         cx.simulate_keystrokes("enter");
-        cx.run_until_parked();
+        work(&app, cx);
         assert!(!testing::shown(cx, "dialog-file-browser"));
         // The sample session refuses, which shows that the model was asked to load.
         let said = cx.read(|cx| app.model(cx).status().map(|status| status.text.clone()));
         assert!(said.unwrap().starts_with("Demo mode"));
+    }
+
+    /// Every way to pick `file`: the button, Enter, a double click, its typed path.
+    fn stays_open_for(cx: &mut TestAppContext, purpose: &Purpose, dir: &Path, file: &str) {
+        let (app, cx) = show_on(cx, purpose, dir);
+        let refused = |cx: &mut VisualTestContext, how: &str| {
+            work(&app, cx);
+            assert!(testing::shown(cx, "dialog-file-browser"), "{how}");
+            assert!(testing::shown(cx, "file-problem"), "{how}");
+            let said = cx.read(|cx| app.model(cx).status().map(|status| status.text.clone()));
+            assert_eq!(said, None, "{how}");
+        };
+        let typed = dir.join(file).display().to_string();
+        cx.update(|_, cx| {
+            app.update(cx, |session| {
+                let dialog = session.model.dialog_mut().unwrap();
+                dialog.browser.go_to_typed(&typed);
+            });
+        });
+        refused(cx, "typed path");
+        cx.simulate_input(file);
+        // Before and after the file was looked at.
+        testing::press(cx, "enter");
+        refused(cx, "enter, early");
+        testing::press(cx, "enter");
+        refused(cx, "enter");
+        testing::click(cx, "file-accept");
+        assert!(testing::shown(cx, "dialog-file-browser"));
+    }
+
+    #[gpui::test]
+    fn text_that_is_no_preset_is_not_imported(cx: &mut TestAppContext) {
+        let dir = folder();
+        fs::write(
+            dir.path().join("notes.txt"),
+            "hello this is not a preset
+",
+        )
+        .unwrap();
+        stays_open_for(cx, &Purpose::LoadPreset, dir.path(), "notes.txt");
     }
 
     #[gpui::test]
