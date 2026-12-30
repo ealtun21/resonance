@@ -450,9 +450,10 @@ impl Simple {
             .child(
                 Button::new("tune-retry", "Try again")
                     .size(ControlSize::H26)
-                    .on_click(cx.listener(|this, _, window, cx| {
+                    .on_click(cx.listener(|this, _, _, cx| {
                         let text = this.search.read(cx).text();
-                        this.search_submitted(&text, window, cx);
+                        this.app
+                            .update(cx, |session| session.reference_mut().retry_tune(&text));
                     })),
             )
             .into_any_element()

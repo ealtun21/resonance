@@ -404,6 +404,8 @@ pub(crate) struct ReferenceModel {
     fit: Option<(FitId, FitFor)>,
     fits_started: u64,
     tune: TuneStage,
+    /// The entry of the last tune, to try again with.
+    tune_entry: Option<ModelEntry>,
 }
 
 impl ReferenceModel {
@@ -466,6 +468,7 @@ impl ReferenceModel {
             fit: None,
             fits_started: 0,
             tune: TuneStage::Idle,
+            tune_entry: None,
         }
     }
 
@@ -1333,6 +1336,7 @@ impl ReferenceModel {
     /// Tune for the best match of a typed name, loading the catalogue first when needed.
     pub(crate) fn tune_by_name(&mut self, query: &str) {
         self.cancel_tune();
+        self.tune_entry = None;
         self.tune = TuneStage::Searching {
             query: query.trim().to_owned(),
         };
@@ -1352,12 +1356,21 @@ impl ReferenceModel {
     pub(crate) fn tune_with(&mut self, model: &ModelEntry) {
         self.cancel_tune();
         self.abandon_fetches();
+        self.tune_entry = Some(model.clone());
         self.tune = match self.send(DlCmd::Fetch(model.clone()), Job::TuneMeasurement) {
             Ok(()) => TuneStage::Downloading {
                 model: model.display.clone(),
             },
             Err(e) => TuneStage::Failed(e.into()),
         };
+    }
+
+    /// Run a failed tune again, for the entry it was for. A run that found none looks for `typed`.
+    pub(crate) fn retry_tune(&mut self, typed: &str) {
+        match self.tune_entry.clone() {
+            Some(model) => self.tune_with(&model),
+            None => self.tune_by_name(typed),
+        }
     }
 
     /// Stop, or dismiss a finished or failed run.

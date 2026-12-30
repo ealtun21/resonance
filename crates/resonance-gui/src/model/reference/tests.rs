@@ -932,6 +932,30 @@ fn tune_failures_are_told_apart() {
 }
 
 #[test]
+fn trying_again_fetches_the_entry_that_was_picked() {
+    isolated("trying_again_fetches_the_entry_that_was_picked", || {
+        let mut r = rig();
+        r.model.catalogue = Some(catalogue(&["Acme HD600", "Acme HD 600"]));
+        let asked = |r: &Rig| match r.commands.try_recv() {
+            Ok(DlCmd::Fetch(m)) => m.display,
+            _ => panic!("no download"),
+        };
+        r.model.tune_with(&entry("Acme HD 600"));
+        assert_eq!(asked(&r), "Acme HD 600");
+        r.job(DlEvent::Status("fetch failed: gone".to_owned()));
+        r.model.retry_tune("hd 600");
+        assert_eq!(asked(&r), "Acme HD 600");
+        r.model.cancel_tune();
+
+        // Nothing was found the last time: the typed name is looked up again.
+        r.model.tune_by_name("other");
+        r.model.catalogue = Some(catalogue(&["Other"]));
+        r.model.retry_tune("other");
+        assert_eq!(asked(&r), "Other");
+    });
+}
+
+#[test]
 fn demo_states() {
     isolated("demo_states", || {
         let mut m = rig().model;
