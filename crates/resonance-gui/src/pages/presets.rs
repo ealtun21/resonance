@@ -65,6 +65,8 @@ pub(crate) struct Presets {
     save_name: Entity<TextInputState>,
     save_field: SaveField,
     rename: Option<Rename>,
+    /// The row the last single click was on: a second click renames that one.
+    clicked: Option<String>,
     /// The profile under the pointer; the preview shows it instead of the loaded one.
     hovered: Option<String>,
     previewed: Option<Previewed>,
@@ -107,6 +109,7 @@ impl Presets {
             save_name: cx.new(|cx| TextInputState::new(window, cx)),
             save_field: SaveField::Closed,
             rename: None,
+            clicked: None,
             hovered: None,
             previewed: None,
         }
@@ -295,7 +298,7 @@ impl Presets {
                     ),
             )
             .children((self.save_field != SaveField::Closed).then(|| self.render_save_field(cx)))
-            .children(self.render_unsaved(cx))
+            .children((!all.is_empty()).then(|| self.render_unsaved(cx)))
             .child(list)
     }
 
@@ -369,44 +372,57 @@ impl Presets {
             .children(too_long(&typed, t))
     }
 
-    /// "Unsaved changes to X", which leads to the name field.
-    fn render_unsaved(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+    /// "Unsaved changes to X", which leads to the name field. Always there: the rows below
+    /// must not move when a click loads one of them.
+    fn render_unsaved(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let model = self.app.model(cx);
-        let name = model.current_profile().filter(|_| model.is_dirty())?;
+        let dirty = model.is_dirty();
+        let text = match (model.current_profile(), dirty) {
+            (Some(name), true) => format!("Unsaved changes to {name}"),
+            (Some(_), false) => "No unsaved changes".to_owned(),
+            (None, true) => "Unsaved changes, not saved as a profile yet".to_owned(),
+            (None, false) => "No profile loaded".to_owned(),
+        };
         let t = cx.theme();
-        Some(
-            div()
-                .debug_selector(|| "unsaved".into())
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(t.space.s8)
-                .px(t.space.card_x)
-                .py(t.space.s6)
-                .bg(Tint::Hover.of(t.warn))
-                .border_b(t.size.border)
-                .border_color(t.border)
-                .child(div().flex_none().size(t.size.dot).rounded_full().bg(t.warn))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_spec(t.role(TextRole::Help))
-                        .text_color(t.neutral.s200)
-                        .child(format!("Unsaved changes to {name}")),
-                )
-                .child(
-                    Button::new("save-edits", "Save")
-                        .ghost()
-                        .size(ControlSize::H26)
-                        .trailing_icon(Icon::ArrowRight)
-                        .tooltip("Re-save the active profile with the current edits")
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.open_save_field(window, cx)),
-                        ),
-                ),
-        )
+        div()
+            .when(dirty, |strip| {
+                strip
+                    .debug_selector(|| "unsaved".into())
+                    .bg(Tint::Hover.of(t.warn))
+            })
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(t.space.s8)
+            .px(t.space.card_x)
+            .py(t.space.s6)
+            .border_b(t.size.border)
+            .border_color(t.border)
+            .child(
+                div()
+                    .flex_none()
+                    .size(t.size.dot)
+                    .rounded_full()
+                    .bg(if dirty { t.warn } else { t.neutral.s700 }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_spec(t.role(TextRole::Help))
+                    .text_color(if dirty { t.neutral.s200 } else { t.text_muted })
+                    .child(text),
+            )
+            .child(
+                Button::new("save-edits", "Save")
+                    .ghost()
+                    .size(ControlSize::H26)
+                    .trailing_icon(Icon::ArrowRight)
+                    .tooltip("Save the current sound as a profile")
+                    .when(!dirty, Button::disabled)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_save_field(window, cx))),
+            )
     }
 
     fn render_profile(&self, name: &str, last: bool, cx: &Context<Self>) -> AnyElement {
@@ -467,9 +483,11 @@ impl Presets {
         cx: &mut Context<Self>,
     ) {
         if event.click_count() >= 2 {
-            self.start_rename(name, window, cx);
+            let first = self.clicked.take();
+            self.start_rename(first.as_deref().unwrap_or(name), window, cx);
             return;
         }
+        self.clicked = Some(name.to_owned());
         if !event.is_keyboard() {
             // So that Space is for listening, not for loading again.
             window.focus(&self.focus, cx);
@@ -1249,7 +1267,10 @@ mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
     use super::*;
+    use crate::model::demo;
+    use crate::model::event::AppEvent;
     use crate::model::session::Session;
+    use crate::model::worker::DaemonEvent;
     use crate::testing;
 
     fn said(app: &AppHandle, cx: &mut VisualTestContext) -> Option<String> {
@@ -1334,6 +1355,63 @@ mod tests {
         cx.run_until_parked();
         assert!(!testing::shown(cx, "rename-field"));
         assert!(said(&app, cx).unwrap().starts_with("Demo mode"));
+    }
+
+    /// A second click at the same place, whatever is there now.
+    fn click_again(cx: &mut VisualTestContext, at: gpui::Point<Pixels>) {
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            click_count: 2,
+            ..Default::default()
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            click_count: 2,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_double_click_renames_the_row_of_its_first_click(cx: &mut TestAppContext) {
+        let (app, page, cx) = testing::open(cx, Session::offline(), Presets::new);
+        let feed = |event: DaemonEvent, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                app.update(cx, |session| session.apply_event(AppEvent::Daemon(event)));
+            });
+            cx.run_until_parked();
+        };
+        let loads = |name: &str| {
+            let mut state = demo::state();
+            state.current_preset = Some(name.to_owned());
+            DaemonEvent::State(Box::new(state))
+        };
+        let names = |names: Vec<String>| DaemonEvent::Profiles {
+            names,
+            saved: Some(demo::saved()),
+        };
+        feed(loads("Reference"), cx);
+        feed(names(demo::profiles()), cx);
+        let clean = testing::bounds(cx, "profile-Late Night");
+        cx.update(|_, cx| app.update(cx, |session| session.model.set_preamp(-3.0)));
+        cx.run_until_parked();
+        assert!(testing::shown(cx, "unsaved"));
+        assert_eq!(testing::bounds(cx, "profile-Late Night"), clean);
+
+        testing::click(cx, "profile-Late Night");
+        feed(loads("Late Night"), cx);
+        assert!(!testing::shown(cx, "unsaved"));
+        assert_eq!(testing::bounds(cx, "profile-Late Night"), clean);
+        // Even if another program adds a profile between the clicks.
+        let mut more = demo::profiles();
+        more.insert(0, "A new one".to_owned());
+        feed(names(more), cx);
+        assert_ne!(testing::bounds(cx, "profile-Late Night"), clean);
+        click_again(cx, clean.center());
+        let renamed = page.read_with(cx, |page, _| page.rename.as_ref().map(|r| r.from.clone()));
+        assert_eq!(renamed.as_deref(), Some("Late Night"));
     }
 
     #[gpui::test]
