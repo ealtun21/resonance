@@ -10,7 +10,7 @@ use gpui::{
     deferred, div, point, prelude::FluentBuilder, size,
 };
 
-use super::{FocusNext, FocusPrev, focus_next_within, focus_prev_within};
+use super::{FocusNext, FocusPrev, ScrollArea, focus_next_within, focus_prev_within};
 use crate::theme::ActiveTheme;
 
 /// Which side of its trigger a popover opens on, when there is room.
@@ -402,6 +402,7 @@ impl RenderOnce for Popover {
                 .flex()
                 .flex_col()
                 .min_w(min_width)
+                .max_h(window.viewport_size().height - t.space.s8 * 2.0)
                 .bg(t.popover)
                 .border(t.size.border)
                 .border_color(t.border_strong)
@@ -446,7 +447,7 @@ impl RenderOnce for Popover {
                         }
                     }
                 })
-                .children(content)
+                .child(ScrollArea::new("content").min_h_0().children(content))
                 .child(div().track_focus(&end));
             deferred(Floating {
                 child: card.into_any_element(),

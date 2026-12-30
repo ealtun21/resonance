@@ -1927,3 +1927,53 @@ fn the_caret_blinks_only_while_its_field_has_focus(cx: &mut TestAppContext) {
     cx.simulate_click(point(px(600.0), px(600.0)), Modifiers::none());
     assert_eq!(wait(cx), 0, "after losing focus");
 }
+
+#[gpui::test]
+fn a_long_popover_stays_in_the_window_and_scrolls(cx: &mut TestAppContext) {
+    let (_host, cx) = host(
+        cx,
+        |_, _| (),
+        |(), _, _| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(marked(
+                    "trigger",
+                    Popover::new("popover", Button::new("open", "Open")).content(|_, _| {
+                        div()
+                            .p(px(12.0))
+                            .flex()
+                            .flex_col()
+                            .children((0..60_usize).map(|index| {
+                                div()
+                                    .debug_selector(move || format!("line-{index}"))
+                                    .child(Button::new(index, "A channel"))
+                            }))
+                    }),
+                ))
+                .into_any_element()
+        },
+    );
+    let window = cx.update(|window, _| window.viewport_size());
+    click(cx, "trigger");
+    let first = bounds(cx, "line-0");
+    assert_eq!(
+        first.top(),
+        px(8.0 + 1.0 + 12.0),
+        "pinned to the top margin"
+    );
+    assert!(bounds(cx, "line-59").top() > window.height);
+
+    wheel(cx, first.center(), -1000.0);
+    cx.run_until_parked();
+    // Card margin, border and the content's padding are left under the last line.
+    let last = bounds(cx, "line-59").bottom();
+    assert_eq!(last, window.height - px(8.0 + 1.0 + 12.0));
+
+    // Tab goes round to the first line and brings it back into view.
+    wheel(cx, first.center(), -1000.0);
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert!(bounds(cx, "line-0").top() >= px(8.0));
+}
