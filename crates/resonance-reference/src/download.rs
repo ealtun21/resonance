@@ -361,7 +361,7 @@ fn snapshot(sites: &[Source]) -> Catalog {
 }
 
 fn fetch_sites(fresh: Freshness) -> Result<Vec<Source>, String> {
-    let body = cached_get(SITES_URL, "squigsites.json", fresh)?;
+    let body = cached_get(SITES_URL, "squigsites.json", fresh).map_err(|e| e.to_string())?;
     let entries: Vec<SiteEntry> = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     // Remembered selection (if the user has ever changed it) overrides the
     // built-in defaults; a present-but-empty file means "all off".
@@ -654,25 +654,96 @@ fn load_sources_parallel(
 }
 
 fn fetch_model(m: &ModelEntry) -> Result<Fetched, String> {
-    // squig file names contain spaces, parens, commas… — percent-encode the
-    // file segment so the URL is valid (raw spaces make the request fail).
-    let l_url = format!("{}data/{}", m.base_url, pct(&format!("{} L.txt", m.file)));
-    let r_url = format!("{}data/{}", m.base_url, pct(&format!("{} R.txt", m.file)));
-    let mono_url = format!("{}data/{}", m.base_url, pct(&format!("{}.txt", m.file)));
+    // Curve files are immutable, so caching them forever (CacheFirst) is correct.
+    model_from(m, |url| {
+        cached_get(url, &cache_key(url), Freshness::CacheFirst)
+    })
+}
 
-    // Stereo first; fall back to a mono file named `<file>.txt`. Curve files are
-    // immutable, so caching them forever (CacheFirst) is correct.
-    let left = match cached_get(&l_url, &cache_key(&l_url), Freshness::CacheFirst) {
-        Ok(t) => RefCurve::parse(&t),
-        Err(_) => cached_get(&mono_url, &cache_key(&mono_url), Freshness::CacheFirst)
-            .ok()
-            .and_then(|t| RefCurve::parse(&t)),
+/// Why a measurement or one of its files could not be had.
+enum Miss {
+    /// The site answered that there is no such file.
+    Absent,
+    Unreachable(String),
+    Unreadable,
+}
+
+impl std::fmt::Display for Miss {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Miss::Absent => f.write_str("no such file"),
+            Miss::Unreachable(e) => f.write_str(e),
+            Miss::Unreadable => f.write_str("unreadable file"),
+        }
     }
-    .ok_or_else(|| "no parseable measurement file".to_string())?;
+}
 
-    let right = cached_get(&r_url, &cache_key(&r_url), Freshness::CacheFirst)
-        .ok()
-        .and_then(|t| RefCurve::parse(&t));
+/// The most sweeps per channel to ask for; the number comes from a downloaded file.
+const MAX_SAMPLES: u32 = 16;
+
+/// Find a model's files the way the sites' own graph tool does: per channel
+/// `<file> L.txt`, or `<file> L1.txt` … `Ln.txt` where the config sets
+/// `num_samples`, any of which may be absent; a mono `<file>.txt` as a last resort.
+fn model_from(
+    m: &ModelEntry,
+    get: impl Fn(&str) -> Result<String, Miss>,
+) -> Result<Fetched, String> {
+    // Percent-encoded: squig file names contain spaces, parens, commas…
+    let url = |tail: &str| {
+        format!(
+            "{}data/{}",
+            m.base_url,
+            pct(&format!("{}{tail}.txt", m.file))
+        )
+    };
+    // The reason reported when nothing loads: the worst one seen.
+    let mut why = Miss::Absent;
+    let mut curve = |tail: &str| match get(&url(tail)) {
+        Ok(text) => {
+            let curve = RefCurve::parse(&text);
+            if curve.is_none() {
+                why = Miss::Unreadable;
+            }
+            curve
+        }
+        Err(Miss::Absent) => None,
+        Err(e) => {
+            why = e;
+            None
+        }
+    };
+    let (mut left, mut right) = (curve(" L"), curve(" R"));
+    if left.is_none() && right.is_none() {
+        let samples = ["config.js", "assets/js/config.js"]
+            .iter()
+            .find_map(|c| get(&format!("{}{c}", m.base_url)).ok())
+            .and_then(|js| parse_num_samples(&js));
+        if let Some(n) = samples {
+            let mut channel = |side: char| {
+                let sweeps: Vec<_> = (1..=n)
+                    .filter_map(|i| curve(&format!(" {side}{i}")))
+                    .collect();
+                mean_curve(&sweeps)
+            };
+            (left, right) = (channel('L'), channel('R'));
+        }
+    }
+    // One channel alone is still a measurement.
+    let (left, right) = match (left, right) {
+        (Some(l), r) => (l, r),
+        (None, Some(r)) => (r, None),
+        (None, None) => {
+            let Some(mono) = curve("") else {
+                let source = &m.source;
+                return Err(match why {
+                    Miss::Absent => format!("{source} has no file for this entry"),
+                    Miss::Unreachable(_) => format!("could not reach {source}"),
+                    Miss::Unreadable => format!("the file from {source} could not be read"),
+                });
+            };
+            (mono, None)
+        }
+    };
 
     let k = m.kind.to_ascii_lowercase();
     let iem = k.contains("iem") || k.contains("earbud") || k.contains("711");
@@ -684,6 +755,35 @@ fn fetch_model(m: &ModelEntry) -> Result<Fetched, String> {
     })
 }
 
+/// `num_samples = 6` from a `config.js`.
+fn parse_num_samples(js: &str) -> Option<u32> {
+    let clean = strip_comments(js);
+    let (_, rest) = clean.split_once("num_samples")?;
+    let rest = rest.trim_start().strip_prefix(['=', ':'])?.trim_start();
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    let n: u32 = rest.get(..end)?.parse().ok()?;
+    (n > 0).then(|| n.min(MAX_SAMPLES))
+}
+
+/// Repeated sweeps of one channel, averaged in amplitude like L and R are.
+fn mean_curve(sweeps: &[RefCurve]) -> Option<RefCurve> {
+    let (first, rest) = sweeps.split_first()?;
+    if rest.is_empty() {
+        return Some(first.clone());
+    }
+    let points = first
+        .points
+        .iter()
+        .map(|&(f, _)| {
+            let sum: f64 = sweeps.iter().map(|c| 10f64.powf(c.interp(f) / 20.0)).sum();
+            (f, 20.0 * (sum / sweeps.len() as f64).log10())
+        })
+        .collect();
+    Some(RefCurve::from_points(points))
+}
+
 /// Fetch + parse a target curve. HarutoHiroki-style forks keep targets under
 /// `data/targets/`; everyone else puts them directly in `data/`. Try both.
 fn fetch_target(t: &TargetEntry) -> Result<(String, RefCurve), String> {
@@ -691,7 +791,8 @@ fn fetch_target(t: &TargetEntry) -> Result<(String, RefCurve), String> {
     let url_a = format!("{}data/targets/{}", t.base_url, fname);
     let url_b = format!("{}data/{}", t.base_url, fname);
     let body = cached_get(&url_a, &cache_key(&url_a), Freshness::CacheFirst)
-        .or_else(|_| cached_get(&url_b, &cache_key(&url_b), Freshness::CacheFirst))?;
+        .or_else(|_| cached_get(&url_b, &cache_key(&url_b), Freshness::CacheFirst))
+        .map_err(|e| e.to_string())?;
     let curve = RefCurve::parse(&body).ok_or_else(|| "unparseable target file".to_string())?;
     Ok((t.name.clone(), curve))
 }
@@ -985,14 +1086,18 @@ fn quoted_strings(s: &str) -> Vec<String> {
 
 // ── HTTP + cache ────────────────────────────────────────────────────────────
 
-fn http_get(url: &str) -> Result<String, String> {
+fn http_get(url: &str) -> Result<String, Miss> {
+    let miss = |e: ureq::Error| match e {
+        ureq::Error::StatusCode(404 | 410) => Miss::Absent,
+        e => Miss::Unreachable(e.to_string()),
+    };
     ureq::get(url)
         .header("User-Agent", USER_AGENT)
         .call()
-        .map_err(|e| e.to_string())?
+        .map_err(miss)?
         .body_mut()
         .read_to_string()
-        .map_err(|e| e.to_string())
+        .map_err(miss)
 }
 
 /// How a `cached_get` should treat an existing disk copy.
@@ -1030,7 +1135,7 @@ fn cache_age(path: &std::path::Path) -> Option<std::time::Duration> {
 /// decides whether an existing copy short-circuits the network; on a network
 /// error a stale cache is used as a fallback so the browser keeps working
 /// offline.
-fn cached_get(url: &str, key: &str, fresh: Freshness) -> Result<String, String> {
+fn cached_get(url: &str, key: &str, fresh: Freshness) -> Result<String, Miss> {
     let dir = resonance_ipc::paths::curve_cache_dir();
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join(key);
@@ -1177,5 +1282,87 @@ mod tests {
         assert!(!is_fresh(Some(Duration::from_secs(60 * 60 * 24 * 8)), week));
         // Exactly the TTL is stale (boundary is `<`, not `<=`).
         assert!(!is_fresh(Some(week), week));
+    }
+
+    fn entry(file: &str) -> ModelEntry {
+        ModelEntry {
+            source: "kr0mka".into(),
+            display: format!("Sennheiser {file}"),
+            file: file.into(),
+            base_url: "https://x.invalid/headphones/".into(),
+            kind: "Headphones".into(),
+        }
+    }
+
+    /// A site that has exactly these files.
+    fn site<'a>(files: &'a [(&str, &str)]) -> impl Fn(&str) -> Result<String, Miss> + 'a {
+        move |url| {
+            let name = url.trim_start_matches("https://x.invalid/headphones/");
+            files
+                .iter()
+                .find(|(f, _)| *f == name)
+                .map(|(_, body)| (*body).to_string())
+                .ok_or(Miss::Absent)
+        }
+    }
+
+    // First rows of a kr0mka sweep: frequency, level, phase.
+    const SWEEP: &str = "20.000000\t83.101\t-77.5090\n20.144928\t83.186\t-77.9376\n";
+
+    #[test]
+    fn loads_numbered_sweeps_named_by_the_config() {
+        let files = [
+            (
+                "config.js",
+                "default_channels = [\"L\",\"R\"],\n num_samples = 6,",
+            ),
+            ("data/HD201%20L1.txt", SWEEP),
+            (
+                "data/HD201%20L2.txt",
+                "20.000000 85.101\n20.144928 85.186\n",
+            ),
+            ("data/HD201%20R1.txt", SWEEP),
+        ];
+        let f = model_from(&entry("HD201"), site(&files)).ok().unwrap();
+        // Amplitude mean of 83.101 and 85.101 dB.
+        assert!((f.left.points[0].1 - 84.158).abs() < 0.001);
+        assert!((f.right.unwrap().points[0].1 - 83.101).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_lone_right_channel_loads() {
+        let files = [("data/Aria%202%20R.txt", SWEEP)];
+        let f = model_from(&entry("Aria 2"), site(&files)).ok().unwrap();
+        assert_eq!(f.left.points.len(), 2);
+        assert!(f.right.is_none());
+    }
+
+    #[test]
+    fn says_why_nothing_loaded() {
+        let err = |r: Result<Fetched, String>| r.err().unwrap();
+        let m = entry("Gone");
+        assert_eq!(
+            err(model_from(&m, site(&[]))),
+            "kr0mka has no file for this entry"
+        );
+        assert_eq!(
+            err(model_from(&m, |_| Err(Miss::Unreachable("timeout".into())))),
+            "could not reach kr0mka"
+        );
+        assert_eq!(
+            err(model_from(&m, site(&[("data/Gone%20L.txt", "<html>")]))),
+            "the file from kr0mka could not be read"
+        );
+    }
+
+    #[test]
+    fn sample_count_is_read_and_bounded() {
+        assert_eq!(parse_num_samples("num_samples = 6,"), Some(6));
+        assert_eq!(parse_num_samples("// num_samples = 6,\n"), None);
+        assert_eq!(
+            parse_num_samples("num_samples = 999999,"),
+            Some(MAX_SAMPLES)
+        );
+        assert_eq!(parse_num_samples("d3.range(1,num_samples+1)"), None);
     }
 }

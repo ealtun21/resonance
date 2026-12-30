@@ -15,7 +15,7 @@ use crate::kit::{
 };
 use crate::model::format;
 use crate::model::prefs::Page;
-use crate::model::reference::{RefError, TuneError, TuneStage};
+use crate::model::reference::{OtherEntries, RefError, TuneError, TuneStage};
 use crate::model::session::Session;
 use crate::model::tone::{Choice, ListeningTest, TestProgress, TestSummary, Variant};
 use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint};
@@ -88,10 +88,21 @@ pub(super) fn tune_error_text(error: &TuneError) -> String {
              on more sources: under Presets > AutoEq / squig.link, or in the squig.link browser \
              under Advanced > Reference."
         ),
-        TuneError::Download { model, .. } => format!(
-            "The measurement of {model} could not be fetched. Try again, or pick another \
-             entry of your model from the list."
-        ),
+        TuneError::Download {
+            model,
+            detail,
+            others,
+        } => {
+            let reason = detail.strip_prefix("fetch failed: ").unwrap_or(detail);
+            let next = match others {
+                OtherEntries::Listed => "Pick another entry of your model from the list.",
+                OtherEntries::NotListed => {
+                    "No other entry of this model is listed. Try the listening test, or switch \
+                     on more sources."
+                }
+            };
+            format!("The measurement of {model} could not be fetched: {reason}. {next}")
+        }
         TuneError::Reference(error) => match error {
             RefError::NotConnected => {
                 "The sound engine is not connected, so the tune could not be applied.".to_owned()

@@ -798,10 +798,13 @@ fn downloads_report_failures_and_added_targets() {
         r.model.fetch_measurement(&entry("A")).unwrap();
         let [_, end] = r.job(DlEvent::Status("fetch failed: gone".to_owned()));
         assert!(
-            matches!(end, Some(RefUpdate::Failed(RefError::Download { detail })) if detail == "fetch failed: gone")
+            matches!(end, Some(RefUpdate::Failed(RefError::Download { detail })) if detail == "fetch failed: gone. Try another entry or source.")
         );
         let said = r.model.download_status(Asker::Measurements).unwrap();
-        assert_eq!(said.text, "fetch failed: gone");
+        assert_eq!(
+            said.text,
+            "fetch failed: gone. Try another entry or source."
+        );
         assert_eq!(said.outcome, DownloadOutcome::Failed);
         assert!(r.model.download_status(Asker::Targets).is_none());
 
@@ -902,8 +905,23 @@ fn tune_failures_are_told_apart() {
         r.model.tune_by_name("acme");
         r.job(DlEvent::Status("fetch failed: gone".to_owned()));
         assert!(
-            matches!(r.model.tune_stage(), TuneStage::Failed(TuneError::Download { model, .. }) if model == "Acme")
+            matches!(r.model.tune_stage(), TuneStage::Failed(TuneError::Download { model, others: OtherEntries::NotListed, .. }) if model == "Acme")
         );
+
+        // The same name from a second database is another entry to pick.
+        let mut two = catalogue(&["Acme", "Acme"]);
+        two.models[1].base_url = "https://other.invalid/".to_owned();
+        r.model.catalogue = Some(two);
+        r.model.tune_by_name("acme");
+        r.job(DlEvent::Status("fetch failed: gone".to_owned()));
+        assert!(matches!(
+            r.model.tune_stage(),
+            TuneStage::Failed(TuneError::Download {
+                others: OtherEntries::Listed,
+                ..
+            })
+        ));
+        r.model.catalogue = Some(catalogue(&["Acme"]));
 
         r.model.tune_by_name("acme");
         r.job(DlEvent::Fetched(measurement("Acme", false)));
