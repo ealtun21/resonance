@@ -1,7 +1,9 @@
 //! Undo and redo history of the editable chain.
 
 use super::profiles::{IrRef, Phase};
-use resonance_ipc::{AbSlot, BandState, EffectsState};
+use super::tone::ToneSlot;
+use resonance_ipc::{AbSlot, BandState, EffectsState, FxEffectId};
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -22,6 +24,65 @@ pub(crate) struct Snapshot {
     pub(crate) slot: AbSlot,
 }
 
+/// A value that is set by degrees. Bands are counted from 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dial {
+    Preamp,
+    BandFreq(usize),
+    BandGain(usize),
+    BandQ(usize),
+    /// Frequency and gain at once, in the graph.
+    BandNode(usize),
+    /// One of the four numbers of its dynamics.
+    BandDynamics {
+        band: usize,
+        number: usize,
+    },
+    Effect(FxEffectId),
+    Tone(ToneSlot),
+}
+
+/// What the user calls a step: "Undone: band 3".
+pub(crate) type Label = Cow<'static, str>;
+
+/// What an edit changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Edit {
+    Dial(Dial),
+    /// A switch, a choice, a load, something added or removed.
+    Whole(Label),
+}
+
+impl Edit {
+    /// `part` of a band that is chosen, not dialled.
+    pub(super) fn band(index: usize, part: &str) -> Self {
+        Self::Whole(format!("band {} {part}", index + 1).into())
+    }
+
+    fn into_label(self) -> Label {
+        match self {
+            Self::Dial(Dial::Preamp) => "preamp".into(),
+            Self::Dial(
+                Dial::BandFreq(band)
+                | Dial::BandGain(band)
+                | Dial::BandQ(band)
+                | Dial::BandNode(band)
+                | Dial::BandDynamics { band, .. },
+            ) => format!("band {}", band + 1).into(),
+            Self::Dial(Dial::Effect(effect)) => format!("{} effect", effect.label()).into(),
+            Self::Dial(Dial::Tone(slot)) => format!("{} tone", slot.label()).into(),
+            Self::Whole(label) => label,
+        }
+    }
+}
+
+/// The way back over one step, or forward again.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Step {
+    pub(crate) label: Label,
+    pub(crate) target: Snapshot,
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Grouping {
     /// No gesture: edits group by time.
@@ -34,11 +95,13 @@ enum Grouping {
 
 #[derive(Debug)]
 pub(crate) struct History {
-    undo: VecDeque<Snapshot>,
-    redo: Vec<Snapshot>,
+    undo: VecDeque<Step>,
+    redo: Vec<Step>,
     grouping: Grouping,
     /// When the last gesture ran, if it made a single edit: a wheel notch, a key press.
     single_edit: Option<Instant>,
+    /// What the operation being finished will call its step.
+    announced: Option<Label>,
 }
 
 impl Default for History {
@@ -48,6 +111,7 @@ impl Default for History {
             redo: Vec::new(),
             grouping: Grouping::Timed { last_edit: None },
             single_edit: None,
+            announced: None,
         }
     }
 }
@@ -70,7 +134,7 @@ impl History {
     pub(crate) fn end_gesture(&mut self, shown: Option<&Snapshot>) {
         if matches!(self.grouping, Grouping::GestureRecorded)
             && shown.is_some()
-            && self.undo.back() == shown
+            && self.undo.back().map(|step| &step.target) == shown
         {
             self.undo.pop_back();
             self.single_edit = None;
@@ -80,7 +144,7 @@ impl History {
 
     /// Note an edit about to happen; `before` is the state it changes. A run of quick
     /// single-edit gestures, such as wheel notches, is one step.
-    pub(crate) fn record(&mut self, now: Instant, before: impl FnOnce() -> Snapshot) {
+    pub(crate) fn record(&mut self, now: Instant, edit: Edit, before: impl FnOnce() -> Snapshot) {
         let apart = |last: Instant| now.saturating_duration_since(last) >= COALESCE;
         let previous = self.single_edit.take();
         let new_step = match &mut self.grouping {
@@ -93,28 +157,40 @@ impl History {
             Grouping::GestureRecorded => false,
         };
         if new_step {
-            self.push(before());
+            self.push(edit.into_label(), before());
         }
     }
 
-    /// Record a step that never merges with its neighbours.
+    /// Name the step [`Self::record_alone`] may make next; `None` takes the name back.
+    pub(crate) fn announce(&mut self, label: Option<Label>) {
+        self.announced = label;
+    }
+
+    /// Record a step that never merges with its neighbours, under the announced name.
     pub(crate) fn record_alone(&mut self, before: Snapshot) {
-        self.push(before);
+        let label = self.announced.take().unwrap_or_else(|| "sound".into());
+        self.push(label, before);
         self.break_step();
     }
 
-    pub(crate) fn undo(&mut self, current: Snapshot) -> Option<Snapshot> {
-        let previous = self.undo.pop_back()?;
-        self.redo.push(current);
+    pub(crate) fn undo(&mut self, current: Snapshot) -> Option<Step> {
+        let step = self.undo.pop_back()?;
+        self.redo.push(Step {
+            label: step.label.clone(),
+            target: current,
+        });
         self.break_step();
-        Some(previous)
+        Some(step)
     }
 
-    pub(crate) fn redo(&mut self, current: Snapshot) -> Option<Snapshot> {
-        let next = self.redo.pop()?;
-        self.push_undo(current);
+    pub(crate) fn redo(&mut self, current: Snapshot) -> Option<Step> {
+        let step = self.redo.pop()?;
+        self.push_undo(Step {
+            label: step.label.clone(),
+            target: current,
+        });
         self.break_step();
-        Some(next)
+        Some(step)
     }
 
     fn break_step(&mut self) {
@@ -125,22 +201,27 @@ impl History {
         };
     }
 
-    fn push(&mut self, before: Snapshot) {
-        self.push_undo(before);
+    fn push(&mut self, label: Label, before: Snapshot) {
+        self.push_undo(Step {
+            label,
+            target: before,
+        });
         self.redo.clear();
     }
 
-    fn push_undo(&mut self, snapshot: Snapshot) {
+    fn push_undo(&mut self, step: Step) {
         if self.undo.len() >= DEPTH {
             self.undo.pop_front();
         }
-        self.undo.push_back(snapshot);
+        self.undo.push_back(step);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PREAMP: Edit = Edit::Dial(Dial::Preamp);
 
     fn snap(preamp_db: f64) -> Snapshot {
         Snapshot {
@@ -156,7 +237,7 @@ mod tests {
     }
 
     fn undo_all(history: &mut History) -> Vec<f64> {
-        std::iter::from_fn(|| history.undo(snap(99.0)).map(|s| s.preamp_db)).collect()
+        std::iter::from_fn(|| history.undo(snap(99.0)).map(|s| s.target.preamp_db)).collect()
     }
 
     #[test]
@@ -164,7 +245,7 @@ mod tests {
         let t0 = Instant::now();
         let mut h = History::default();
         for (i, ms) in [0, 300, 600, 1000].into_iter().enumerate() {
-            h.record(t0 + Duration::from_millis(ms), || snap(i as f64));
+            h.record(t0 + Duration::from_millis(ms), PREAMP, || snap(i as f64));
         }
         // 300 and 600 merge into the first; 1000 is exactly 400 ms after 600.
         assert_eq!(undo_all(&mut h), [3.0, 0.0]);
@@ -174,13 +255,13 @@ mod tests {
     fn a_gesture_is_one_step_however_long_it_takes() {
         let t0 = Instant::now();
         let mut h = History::default();
-        h.record(t0, || snap(0.0));
+        h.record(t0, PREAMP, || snap(0.0));
         h.begin_gesture();
         for i in 1..5 {
-            h.record(t0 + Duration::from_secs(i), || snap(i as f64));
+            h.record(t0 + Duration::from_secs(i), PREAMP, || snap(i as f64));
         }
         h.end_gesture(None);
-        h.record(t0 + Duration::from_secs(4), || snap(5.0));
+        h.record(t0 + Duration::from_secs(4), PREAMP, || snap(5.0));
         assert_eq!(undo_all(&mut h), [5.0, 1.0, 0.0]);
     }
 
@@ -191,7 +272,7 @@ mod tests {
         let mut gesture = |edits: &[(u64, f64)]| {
             h.begin_gesture();
             for (ms, before) in edits {
-                h.record(t0 + Duration::from_millis(*ms), || snap(*before));
+                h.record(t0 + Duration::from_millis(*ms), PREAMP, || snap(*before));
             }
             h.end_gesture(None);
         };
@@ -215,12 +296,12 @@ mod tests {
     fn undo_then_redo_walks_back_and_forth_and_an_edit_clears_redo() {
         let t0 = Instant::now();
         let mut h = History::default();
-        h.record(t0, || snap(1.0));
-        assert_eq!(h.undo(snap(2.0)), Some(snap(1.0)));
-        assert_eq!(h.redo(snap(1.0)), Some(snap(2.0)));
-        assert_eq!(h.undo(snap(2.0)), Some(snap(1.0)));
+        h.record(t0, PREAMP, || snap(1.0));
+        assert_eq!(h.undo(snap(2.0)).map(|s| s.target), Some(snap(1.0)));
+        assert_eq!(h.redo(snap(1.0)).map(|s| s.target), Some(snap(2.0)));
+        assert_eq!(h.undo(snap(2.0)).map(|s| s.target), Some(snap(1.0)));
         assert!(h.can_redo());
-        h.record(t0, || snap(1.0));
+        h.record(t0, PREAMP, || snap(1.0));
         assert!(!h.can_redo());
         assert_eq!(h.redo(snap(0.0)), None);
     }
@@ -230,9 +311,9 @@ mod tests {
         let t0 = Instant::now();
         let mut h = History::default();
         h.begin_gesture();
-        h.record(t0, || snap(1.0));
+        h.record(t0, PREAMP, || snap(1.0));
         h.undo(snap(2.0));
-        h.record(t0, || snap(3.0));
+        h.record(t0, PREAMP, || snap(3.0));
         assert_eq!(undo_all(&mut h), [3.0]);
     }
 

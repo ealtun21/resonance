@@ -426,6 +426,72 @@ fn a_gesture_that_ends_where_it_began_leaves_no_step() {
 }
 
 #[test]
+fn undo_and_redo_say_what_they_changed() {
+    type Act = fn(&mut Model);
+    let acts: [(Act, &str); 14] = [
+        (|m| m.set_preamp(-2.0), "preamp"),
+        (|m| m.set_power(Switch::Off), "power"),
+        (|m| m.set_dither(Some(16)), "dither"),
+        (|m| m.set_phase(Phase::Linear), "phase mode"),
+        (|m| m.set_band_gain(2, -7.0), "band 3"),
+        (|m| m.set_band_type(2, BandType::Notch), "band 3 type"),
+        (
+            |m| m.set_band_dynamics(1, Some(BandDynamics::DEFAULT)),
+            "band 2 dynamics",
+        ),
+        (|m| m.remove_band(0), "removed band 1"),
+        (
+            |m| m.set_effect_intensity(FxEffectId::Bass, -0.5),
+            "Bass effect",
+        ),
+        (|m| m.load_convolution("/x.wav".into()), "impulse response"),
+        (|m| m.apply_eq(-4.0, Vec::new()), "Auto-EQ"),
+        (Model::reset_effects, "effects reset"),
+        (
+            |m| assert_eq!(m.load_profile("Late Night"), Action::Started),
+            "loaded profile Late Night",
+        ),
+        (
+            |m| {
+                m.fake_slot(SlotContent::Stored);
+                assert_eq!(m.switch_slot(AbSlot::B), Action::Started);
+            },
+            "A/B switch",
+        ),
+    ];
+    for (act, label) in acts {
+        let mut rig = Rig::new();
+        rig.stored[1] = Some(DaemonState {
+            preamp_db: -11.0,
+            ..demo::state()
+        });
+        act(&mut rig.model);
+        let runs = rig.requests();
+        for request in runs {
+            if let Request::Run { op, revision } = request {
+                let result = rig.run(&op);
+                rig.daemon(DaemonEvent::OpDone {
+                    op,
+                    revision,
+                    result,
+                });
+            }
+        }
+        rig.model.undo();
+        assert_eq!(rig.text(), format!("Undone: {label}"));
+        rig.model.redo();
+        assert_eq!(rig.text(), format!("Redone: {label}"));
+    }
+
+    // Made by another client, and from a file.
+    let mut rig = Rig::new();
+    rig.daemon.current_preset = Some("/home/me/Pop.toml".into());
+    rig.poll();
+    rig.model.undo();
+    assert_eq!(rig.text(), "Undone: loaded profile Pop.toml");
+}
+
+#[test]
 fn plain_sends_are_neither_undoable_nor_unsaved() {
     let mut rig = Rig::new();
     rig.model.set_output("bluez.hd660s".into());

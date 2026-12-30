@@ -33,12 +33,13 @@ use resonance_ipc::{AbSlot, Command, DaemonState, Meters};
 use service::{ServiceAction, ServiceEvent, ServiceRequest, ServiceSnapshot};
 use startup::RunMode;
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
-use undo::{History, Snapshot};
-use worker::{DaemonEvent, Flushed, Op, Request};
+use undo::{Edit, History, Label, Snapshot, Step};
+use worker::{CommandError, DaemonEvent, Flushed, Op, OpOutput, Request};
 
 const STATUS_TTL: Duration = Duration::from_secs(4);
 const CLIP_HOLD: Duration = Duration::from_millis(250);
@@ -421,7 +422,11 @@ impl Model {
                 op,
                 revision,
                 result,
-            } => self.on_op_done(op, revision, result),
+            } => {
+                self.history.announce(step_label(&op, &result));
+                self.on_op_done(op, revision, result);
+                self.history.announce(None);
+            }
         }
     }
 
@@ -442,7 +447,10 @@ impl Model {
         self.frame_print = print;
 
         self.overlay.settle(&raw);
-        self.follow_preset(raw.current_preset.clone());
+        let preset = raw.current_preset.clone();
+        self.history.announce(preset.as_deref().map(loaded_label));
+        self.follow_preset(preset);
+        self.history.announce(None);
         if let Connection::Connected(live) = &mut self.connection {
             live.raw = raw;
         } else {
@@ -670,8 +678,8 @@ impl Model {
     }
 
     /// Send a chain edit: one undo step (merged with its neighbours), unsaved.
-    pub(crate) fn edit(&mut self, cmd: Command) {
-        self.edit_with(cmd, []);
+    pub(crate) fn edit(&mut self, edit: Edit, cmd: Command) {
+        self.edit_with(edit, cmd, []);
     }
 
     fn send_with(&mut self, cmd: Command, expected: impl IntoIterator<Item = Pending>) {
@@ -681,12 +689,12 @@ impl Model {
         }
     }
 
-    fn edit_with(&mut self, cmd: Command, expected: impl IntoIterator<Item = Pending>) {
+    fn edit_with(&mut self, edit: Edit, cmd: Command, expected: impl IntoIterator<Item = Pending>) {
         if !self.check_editable() {
             return;
         }
         if let Some(before) = self.shown() {
-            self.history.record(self.now(), || before);
+            self.history.record(self.now(), edit, || before);
         }
         self.touch();
         self.send_with(cmd, expected);
@@ -712,29 +720,30 @@ impl Model {
     pub(crate) fn undo(&mut self) {
         if self.check_editable()
             && let Some(current) = self.shown()
-            && let Some(target) = self.history.undo(current)
+            && let Some(Step { label, target }) = self.history.undo(current)
         {
             self.apply_snapshot(target);
-            self.say("Undone");
+            self.say(format!("Undone: {label}"));
         }
     }
 
     pub(crate) fn redo(&mut self) {
         if self.check_editable()
             && let Some(current) = self.shown()
-            && let Some(target) = self.history.redo(current)
+            && let Some(Step { label, target }) = self.history.redo(current)
         {
             self.apply_snapshot(target);
-            self.say("Redone");
+            self.say(format!("Redone: {label}"));
         }
     }
 
     /// Replace the chain as one undo step of its own.
-    pub(crate) fn restore(&mut self, target: Snapshot) {
+    pub(crate) fn restore(&mut self, label: Label, target: Snapshot) {
         if self.check_editable()
             && let Some(current) = self.shown()
             && current != target
         {
+            self.history.announce(Some(label));
             self.history.record_alone(current);
             self.apply_snapshot(target);
         }
@@ -894,6 +903,40 @@ impl Model {
         let revision = self.revision;
         self.request(Request::Run { op, revision });
         Action::Started
+    }
+}
+
+fn loaded_label(name: &str) -> Label {
+    // A preset file goes by its whole path.
+    let name = Path::new(name)
+        .file_name()
+        .map_or(name.into(), OsStr::to_string_lossy);
+    format!("loaded profile {name}").into()
+}
+
+/// What the undo step of an operation is called, if it makes one.
+fn step_label(op: &Op, result: &Result<OpOutput, CommandError>) -> Option<Label> {
+    match (op, result) {
+        (Op::Import { .. }, Ok(OpOutput::Imported(name))) => Some(loaded_label(name)),
+        (
+            Op::Load { name, .. }
+            | Op::MapDevice { profile: name, .. }
+            | Op::Import { path: name, .. }
+            | Op::LoadFile { path: name, .. },
+            _,
+        ) => Some(loaded_label(name)),
+        (Op::RecallSlot { .. }, _) => Some("A/B switch".into()),
+        (
+            Op::Save { .. }
+            | Op::Rename { .. }
+            | Op::Duplicate { .. }
+            | Op::Delete { .. }
+            | Op::ExportLive { .. }
+            | Op::ExportSaved { .. }
+            | Op::ExportApo { .. }
+            | Op::StoreSlot { .. },
+            _,
+        ) => None,
     }
 }
 
