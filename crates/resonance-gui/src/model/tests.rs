@@ -635,6 +635,9 @@ fn an_ab_recall_is_undoable_only_when_it_worked() {
     assert_eq!(rig.model.recall_slot(AbSlot::A), Action::Started);
     rig.finish(Ok(OpOutput::Done));
     assert!(rig.model.can_undo() && rig.model.is_dirty());
+    assert_eq!(rig.model.active_slot(), Some(AbSlot::A));
+    rig.model.set_preamp(-3.0);
+    assert_eq!(rig.model.active_slot(), None);
     rig.daemon(DaemonEvent::Reconnecting);
     assert!(!rig.model.has_slot(AbSlot::A));
 }

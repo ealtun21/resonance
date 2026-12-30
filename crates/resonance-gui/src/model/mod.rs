@@ -126,6 +126,16 @@ enum SeenPreset {
 struct Slots {
     a: bool,
     b: bool,
+    /// The slot stored or recalled last, and the edit count at that moment.
+    last: Option<(AbSlot, u64)>,
+}
+
+impl Slots {
+    const EMPTY: Self = Self {
+        a: false,
+        b: false,
+        last: None,
+    };
 }
 
 pub(crate) struct Model {
@@ -229,7 +239,7 @@ impl Model {
             seen_preset: SeenPreset::NotYet,
             current: None,
             profile_events: Vec::new(),
-            slots: Slots { a: false, b: false },
+            slots: Slots::EMPTY,
             service: None,
             service_busy: None,
             tray: TrayConfig::default(),
@@ -330,7 +340,7 @@ impl Model {
                         other => other,
                     };
                 // The slots live in the daemon's memory.
-                self.slots = Slots { a: false, b: false };
+                self.slots = Slots::EMPTY;
                 self.changes |= Changes::CONNECTION;
             }
             DaemonEvent::Disconnected => {
@@ -484,6 +494,14 @@ impl Model {
             AbSlot::A => self.slots.a,
             AbSlot::B => self.slots.b,
         }
+    }
+
+    /// The slot whose sound is playing: stored or recalled last, with no edit since.
+    pub(crate) fn active_slot(&self) -> Option<AbSlot> {
+        self.slots
+            .last
+            .filter(|(_, revision)| *revision == self.revision)
+            .map(|(slot, _)| slot)
     }
 
     // ── Status line ──────────────────────────────────────────────────────────
