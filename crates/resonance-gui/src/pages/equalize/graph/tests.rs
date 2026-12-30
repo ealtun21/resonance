@@ -876,6 +876,25 @@ fn the_legend_stays_inside_a_low_plot(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn the_bounds_go_with_the_target(cx: &mut TestAppContext) {
+    let mut session = Session::sample();
+    session.reference_mut().apply_demo();
+    let bench = bench(cx, session);
+    let shown = |bench: &Bench| bench.plot.read_with(bench.cx, Plot::shows_bounds);
+    assert!(shown(&bench));
+    for key in [SeriesKey::Target, SeriesKey::Bounds] {
+        for visible in [false, true] {
+            bench.cx.update(|_, cx| {
+                bench
+                    .app
+                    .update(cx, |session| session.reference_mut().toggle_series(key));
+            });
+            assert_eq!(shown(&bench), visible, "{key:?}");
+        }
+    }
+}
+
 #[test]
 fn the_hint_line_tells_how_to_add_a_band() {
     assert!(HINT.starts_with("Double-click to add a band"));

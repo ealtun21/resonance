@@ -887,6 +887,13 @@ impl Plot {
         }
     }
 
+    /// The bounds are drawn around the target, so they go with it.
+    fn shows_bounds(&self, cx: &App) -> bool {
+        [SeriesKey::Target, SeriesKey::Bounds]
+            .into_iter()
+            .all(|key| !self.is_hidden(Line::Series(key), cx))
+    }
+
     fn toggle(&mut self, line: Line, cx: &mut Context<Self>) {
         match line {
             Line::Eq => {
@@ -1253,7 +1260,7 @@ impl Plot {
 
     fn paint_curves(&self, t: &Tokens, window: &mut Window, cx: &App) {
         if let Some(ribbon) = &self.drawn.ribbon
-            && !self.is_hidden(Line::Series(SeriesKey::Bounds), cx)
+            && self.shows_bounds(cx)
         {
             window.paint_path(ribbon.clone(), t.accent_tint(Tint::Bounds));
         }
