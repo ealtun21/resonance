@@ -1,39 +1,306 @@
-//! The help dialog: every shortcut and graph gesture. Placeholder until the `setup` package lands.
+//! The help dialog: every shortcut and graph gesture.
 
-use gpui::{App, AppContext, Context, IntoElement, Render, Window, div, prelude::*};
+use gpui::{
+    App, AppContext, Context, FocusHandle, Global, IntoElement, KeyBinding, KeyDownEvent, Render,
+    ScrollHandle, SharedString, Window, actions, div, point, prelude::*,
+};
 
 use crate::app::AppHandle;
-use crate::icons::Icon;
-use crate::kit::{Dialog, DialogAction, EmptyState, dialog};
-use crate::model::prefs::UiMode;
+use crate::kit::{Dialog, DialogAction, Kicker, ScrollArea, dialog};
+use crate::theme::{ActiveTheme, TextRole, TextStyleExt};
+
+actions!(help, [CloseHelp]);
+
+/// Set once the help keys are bound.
+struct Bound;
+
+impl Global for Bound {}
+
+const CTRL: &str = if cfg!(target_os = "macos") {
+    "Cmd"
+} else {
+    "Ctrl"
+};
+
+/// The keys or gestures that do one thing (`a+b` is held together), and what they do.
+type Row = (&'static [&'static str], &'static str);
+
+const KEYBOARD: &[Row] = &[
+    (&["Mod+Z"], "undo"),
+    (&["Mod+Y", "Mod+Shift+Z"], "redo"),
+    (&["Mod+S"], "save the profile"),
+    (&["Mod+1…5"], "Equalize, Effects, Mixer, Presets, Setup"),
+    (&["F1", "?"], "toggle this help"),
+    (&["Esc"], "close this help"),
+    (&["Tab", "Shift+Tab"], "next or previous control"),
+    (&["Enter", "Space"], "press the focused control"),
+    (&["Hold Space"], "on Presets: hear the saved profile (B)"),
+];
+
+const VALUES: &[Row] = &[
+    (&["Drag"], "change a slider or number"),
+    (&["Scroll wheel", "Arrows"], "one step"),
+    (&["Shift+Scroll wheel", "Shift+Arrows"], "fine step"),
+    (&["Double-click"], "reset a slider; type into a number"),
+    (&["Enter"], "type into the focused number"),
+    (&["Esc"], "drop what was typed"),
+];
+
+const NODES: &[Row] = &[
+    (&["Left-drag node"], "move band (frequency + gain)"),
+    (&["Right-drag node"], "adjust Q (drag up = narrower)"),
+    (&["Double-left-click"], "add a peaking band there"),
+    (
+        &["Double-right-click node"],
+        "pin frequency; again to release",
+    ),
+    (
+        &["Shift+double-right-click node"],
+        "pin gain; again to release",
+    ),
+];
+
+const ZOOM: &[Row] = &[
+    (&["Scroll wheel"], "zoom x-axis around the pointer"),
+    (&["Shift+left-drag"], "box-select a frequency range to zoom"),
+    (&["Click “reset ⟲”"], "restore the full 20 Hz–20 kHz view"),
+];
+
+const REFERENCE: &[(&str, &str)] = &[
+    (
+        "Reference",
+        "overlay a target + a headphone measurement on the graph",
+    ),
+    (
+        "Target",
+        "pick a target to EQ toward (Diffuse Field / Harman / PEQdB); load a measurement via \
+         Browse to compare against it",
+    ),
+    (
+        "Raw / Normalize",
+        "after a measurement loads: Raw shows the un-EQ'd curve; Normalize flattens the target \
+         to 0 so you EQ the result straight",
+    ),
+    (
+        "Auto-EQ",
+        "fit EQ bands (peqdb AutoEQ) so the measurement matches the target",
+    ),
+    (
+        "Bounds",
+        "shade the listener-preference tolerance band around the target (tight mids, wider \
+         bass/treble); keep the result inside it",
+    ),
+    (
+        "Customize",
+        "tilt + bass + ear-gain + treble on top of any target; Save stores it",
+    ),
+    (
+        "Browse",
+        "download a headphone/IEM measurement from squig.link",
+    ),
+];
 
 /// Open the help dialog.
 pub(crate) fn open(app: &AppHandle, window: &mut Window, cx: &mut App) {
+    if !cx.has_global::<Bound>() {
+        cx.set_global(Bound);
+        // Deeper than the app's own F1 and ?, so here they close instead of opening again.
+        cx.bind_keys([
+            KeyBinding::new("f1", CloseHelp, Some("Help")),
+            KeyBinding::new("?", CloseHelp, Some("Help")),
+        ]);
+    }
     let content = cx.new(|cx| Help::new(app.clone(), window, cx));
-    let dialog = Dialog::new("Help")
+    let focus = content.read(cx).focus.clone();
+    let dialog = Dialog::new("Controls & shortcuts")
+        .width(cx.theme().size.help_w)
         .content(content)
         .action(DialogAction::cancel("Close"));
     dialog::open(dialog, window, cx);
+    window.focus(&focus, cx);
 }
 
 pub(crate) struct Help {
-    app: AppHandle,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
 }
 
 impl Help {
-    pub(crate) fn new(app: AppHandle, _window: &mut Window, _cx: &mut Context<Self>) -> Self {
-        Self { app }
+    pub(crate) fn new(_app: AppHandle, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+        }
     }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let line = window.line_height() * 2.0;
+        let page = self.scroll.bounds().size.height * 0.9;
+        let down = match event.keystroke.key.as_str() {
+            "down" => line,
+            "up" => -line,
+            "pagedown" => page,
+            "pageup" => -page,
+            _ => return,
+        };
+        cx.stop_propagation();
+        let at = self.scroll.offset();
+        let lowest = -self.scroll.max_offset().y;
+        let y = (at.y - down).max(lowest).min(gpui::px(0.0));
+        self.scroll.set_offset(point(at.x, y));
+        cx.notify();
+    }
+}
+
+/// One key cap or gesture.
+fn cap(text: SharedString, cx: &App) -> gpui::Div {
+    let t = cx.theme();
+    div()
+        .flex_none()
+        .px(t.space.s6)
+        .py(t.space.s2)
+        .rounded(t.radius.field)
+        .border(t.size.border)
+        .border_color(t.border_strong)
+        .bg(t.surface)
+        .text_spec(t.role(TextRole::MonoSmall))
+        .whitespace_nowrap()
+        .child(text)
+}
+
+fn keys(title: &'static str, rows: &[Row], cx: &App) -> gpui::Div {
+    let t = cx.theme();
+    group(title, cx).children(rows.iter().map(|(choices, what)| {
+        let mut caps = div()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .items_center()
+            .gap(t.space.s4);
+        for (n, chord) in choices.iter().enumerate() {
+            if n > 0 {
+                caps = caps.child(div().text_spec(t.role(TextRole::Caption)).child("or"));
+            }
+            for key in chord.split('+').filter(|key| !key.is_empty()) {
+                caps = caps.child(cap(key.replace("Mod", CTRL).into(), cx));
+            }
+        }
+        line(cx)
+            .justify_between()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_spec(t.role(TextRole::Help))
+                    .child(*what),
+            )
+            .child(caps)
+    }))
+}
+
+fn group(title: &'static str, cx: &App) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(cx.theme().space.s2)
+        .child(div().pb(cx.theme().space.s6).child(Kicker::new(title)))
+}
+
+fn line(cx: &App) -> gpui::Div {
+    let t = cx.theme();
+    div()
+        .flex()
+        .items_center()
+        .gap(t.space.s12)
+        .py(t.space.s4)
+        .border_b(t.size.border)
+        .border_color(t.divider)
 }
 
 impl Render for Help {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mode = match self.app.read(cx).mode() {
-            UiMode::Simple => "Simple mode",
-            UiMode::Advanced => "Advanced mode",
+        let t = cx.theme();
+        let column = || {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(t.size.tooltip_max_w)
+                .gap(t.space.s16)
         };
+        let reference =
+            group("Reference curves", cx).children(REFERENCE.iter().map(|(name, what)| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .py(t.space.s4)
+                    .border_b(t.size.border)
+                    .border_color(t.divider)
+                    .child(div().text_spec(t.role(TextRole::RowTitle)).child(*name))
+                    .child(div().text_spec(t.role(TextRole::Help)).child(*what))
+            }));
+        let columns = div()
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .gap(t.space.page)
+            .pr(t.space.s12)
+            .child(column().child(keys("Keyboard", KEYBOARD, cx)).child(keys(
+                "Sliders and numbers",
+                VALUES,
+                cx,
+            )))
+            .child(
+                column()
+                    .child(keys("EQ graph — nodes", NODES, cx))
+                    .child(keys("EQ graph — zoom", ZOOM, cx))
+                    .child(reference),
+            );
         div()
+            .track_focus(&self.focus)
+            .key_context("Help")
+            .on_action(|_: &CloseHelp, window, cx| dialog::close(window, cx))
+            .on_key_down(cx.listener(Self::key_down))
             .debug_selector(|| "dialog-help".into())
-            .child(EmptyState::new(Icon::Question, "Help").hint(format!("Not built yet · {mode}")))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(
+                ScrollArea::new("help-scroll")
+                    .track(&self.scroll)
+                    .flex_1()
+                    .min_h_0()
+                    .child(columns),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::session::Session;
+    use crate::testing::{self, shown};
+    use gpui::TestAppContext;
+
+    struct Page;
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui::Empty
+        }
+    }
+
+    #[gpui::test]
+    fn escape_and_the_help_keys_close_it(cx: &mut TestAppContext) {
+        let (app, _page, cx) = testing::open(cx, Session::sample(), |_, _, _| Page);
+        for key in ["escape", "f1", "?"] {
+            cx.update(|window, cx| open(&app, window, cx));
+            cx.run_until_parked();
+            assert!(shown(cx, "dialog-help"), "not open before {key}");
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert!(!shown(cx, "dialog-help"), "{key} did not close it");
+        }
     }
 }
