@@ -444,12 +444,12 @@ impl Model {
                 self.end_gesture();
                 self.changes |= Changes::CONNECTION;
             }
+            DaemonEvent::Restarted => self.forget_sounds(),
             DaemonEvent::Disconnected => {
                 self.connection = Connection::Disconnected;
                 self.overlay.clear();
                 // The next daemon may play something else altogether.
-                self.history = History::default();
-                self.slots = Slots::UNKNOWN;
+                self.forget_sounds();
                 self.frame = MeterFrame::default();
                 self.frame_print = None;
                 self.clip_until = None;
@@ -489,6 +489,13 @@ impl Model {
                 self.history.announce(None);
             }
         }
+    }
+
+    /// What the user could go back to belongs to a daemon that is gone.
+    fn forget_sounds(&mut self) {
+        self.history = History::default();
+        self.slots = Slots::UNKNOWN;
+        self.changes |= Changes::STATE;
     }
 
     fn on_state(&mut self, mut raw: DaemonState) {

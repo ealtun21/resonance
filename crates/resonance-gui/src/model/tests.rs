@@ -314,6 +314,15 @@ fn the_undo_history_ends_with_the_daemon_but_outlives_a_stall() {
     rig.daemon(DaemonEvent::Disconnected);
     rig.poll();
     assert!(!rig.model.can_undo() && !rig.model.can_redo());
+
+    // A restart too quick to be reported as a loss shows the sound all the way.
+    rig.model.set_preamp(-1.0);
+    rig.serve();
+    rig.daemon(DaemonEvent::Reconnecting);
+    rig.daemon(DaemonEvent::Restarted);
+    assert!(rig.model.state().is_some());
+    rig.poll();
+    assert!(!rig.model.can_undo());
 }
 
 #[test]
