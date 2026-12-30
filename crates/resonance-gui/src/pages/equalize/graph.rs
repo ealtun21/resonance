@@ -788,6 +788,8 @@ struct Plot {
     gesture: Gesture,
     /// The bands as the running drag last saw them, to find its own after a change.
     dragged_among: Vec<BandState>,
+    /// Whether the first press of the current run of clicks was on the bare plot.
+    clicks_began_here: bool,
     hover: Option<usize>,
     eq_hidden: bool,
     /// The model changed since `curves` was computed.
@@ -834,6 +836,7 @@ impl Plot {
             held_peak: None,
             gesture: Gesture::Idle,
             dragged_among: Vec::new(),
+            clicks_began_here: false,
             hover: None,
             eq_hidden: false,
             stale: true,
@@ -913,6 +916,10 @@ impl Plot {
 
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.gesture != Gesture::Idle || !self.is_laid_out() {
+            return;
+        }
+        // The control that took the first click may be gone by the second.
+        if event.click_count > 1 && !self.clicks_began_here {
             return;
         }
         window.focus(&self.focus, cx);
@@ -1586,6 +1593,11 @@ fn listen(plot: &Entity<Plot>, hitbox: &Hitbox, window: &mut Window) {
     window.on_mouse_event({
         let (plot, hitbox) = (plot.clone(), hitbox.clone());
         move |event: &MouseDownEvent, phase, window, cx| {
+            // In the capture phase, which also shows the presses the controls keep.
+            if phase == DispatchPhase::Capture && event.click_count == 1 {
+                let here = hitbox.is_hovered(window);
+                plot.update(cx, |this, _| this.clicks_began_here = here);
+            }
             if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
                 plot.update(cx, |this, cx| this.press(event, window, cx));
             }

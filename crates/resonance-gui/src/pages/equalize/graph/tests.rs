@@ -809,3 +809,20 @@ fn a_drag_stays_on_its_band_and_ends_with_it(cx: &mut TestAppContext) {
     assert_eq!(bands[0], before[1]);
     assert_eq!(bands[1..], before[3..]);
 }
+
+#[gpui::test]
+fn a_double_click_that_starts_on_a_control_adds_no_band(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, Session::sample());
+    let before = bench.bands();
+    let middle = bench.frame().at((log_freq(1000.0), 0.0));
+    bench.wheel(middle, 3.0);
+    let reset = bounds(bench.cx, "graph-zoom-reset").center();
+    bench.double_click(reset, MouseButton::Left, Modifiers::none());
+    assert_eq!(bench.view(), ViewRange::FULL);
+    assert!(!shown(bench.cx, "graph-zoom"));
+    assert_eq!(bench.bands(), before);
+
+    // On the bare plot the same spot takes one.
+    bench.double_click(reset, MouseButton::Left, Modifiers::none());
+    assert_eq!(bench.bands().len(), before.len() + 1);
+}
