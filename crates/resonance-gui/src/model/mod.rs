@@ -203,6 +203,8 @@ pub(crate) struct Model {
     lock: Option<AxisLock>,
     history: History,
     dirty: bool,
+    /// Whether `dirty` waits for a comparison with the saved file.
+    unsure: bool,
     /// Counts edits, so a save only clears `dirty` if nothing changed meanwhile.
     revision: u64,
 
@@ -287,6 +289,7 @@ impl Model {
             lock: None,
             history: History::default(),
             dirty: false,
+            unsure: false,
             revision: 0,
             dialog: None,
             picked: None,
@@ -405,6 +408,7 @@ impl Model {
                 if let Some(saved) = saved {
                     self.saved = saved;
                 }
+                self.compare_with_saved();
                 self.changes |= Changes::PROFILES;
             }
             DaemonEvent::Mappings(mappings) => {
@@ -445,7 +449,9 @@ impl Model {
         self.frame_print = print;
 
         self.overlay.settle(&raw);
+        let starts_anew = self.starts_anew(&raw);
         self.follow_daemon(&raw);
+        self.unsure |= starts_anew;
         if let Connection::Connected(live) = &mut self.connection {
             live.raw = raw;
         } else {
@@ -465,6 +471,7 @@ impl Model {
             }
         }
         self.refresh_view();
+        self.compare_with_saved();
     }
 
     /// Rebuild the shown state from the last snapshot and the pending edits.

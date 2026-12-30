@@ -708,6 +708,7 @@ impl Model {
     fn now_playing(&mut self, name: String) {
         self.loads += 1;
         self.load = self.loads;
+        self.unsure = false;
         self.current = Some(name.clone());
         let load = self.load;
         self.emit(ProfileEvent::Activated { name, load });
@@ -770,17 +771,34 @@ impl Model {
                 raw.active_output != live.raw.active_output
                     && raw.mapped_profile.as_ref() == Some(&name)
             }
-            // A stall changes nothing, a restart does. The last edit may have been lost.
-            Connection::Reconnecting(live) => {
-                self.is_other_profile(&name)
-                    && [&live.raw, &live.view]
-                        .into_iter()
-                        .all(|had| ProfileSummary::from(had) != ProfileSummary::from(raw))
+            Connection::Reconnecting(_) | Connection::Disconnected | Connection::Connecting => {
+                self.starts_anew(raw) && self.is_other_profile(&name)
             }
-            Connection::Disconnected => self.is_other_profile(&name),
-            Connection::Connecting => false,
         };
         loaded.then_some(name)
+    }
+
+    /// Whether this first snapshot of a connection is not where the last one ended.
+    pub(super) fn starts_anew(&self, raw: &DaemonState) -> bool {
+        match &self.connection {
+            Connection::Connected(_) => false,
+            // A stall changes nothing, a restart does. The last edit may have been lost.
+            Connection::Reconnecting(live) => [&live.raw, &live.view]
+                .into_iter()
+                .all(|had| ProfileSummary::from(had) != ProfileSummary::from(raw)),
+            Connection::Disconnected | Connection::Connecting => true,
+        }
+    }
+
+    /// What played before the connection is unsaved if it differs from the profile's file.
+    pub(super) fn compare_with_saved(&mut self) {
+        if self.unsure
+            && let Some(changes) = self.recent_changes()
+        {
+            self.unsure = false;
+            self.dirty = !changes.is_empty();
+            self.changes |= Changes::STATE;
+        }
     }
 
     /// Not so after a rename: the daemon goes on using the old name.

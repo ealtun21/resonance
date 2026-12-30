@@ -629,6 +629,37 @@ fn the_overwrite_check_uses_the_name_the_daemon_would_write() {
 }
 
 #[test]
+fn edits_from_before_the_gui_started_are_unsaved() {
+    let start = |db: f64| {
+        let mut rig = Rig::offline();
+        rig.daemon.preamp_db += db;
+        rig.poll();
+        // The files come a little later than the first state.
+        assert!(!rig.model.is_dirty());
+        let changes = rig.daemon(DaemonEvent::Profiles {
+            names: demo::profiles(),
+            saved: Some(demo::saved()),
+        });
+        assert!(changes.contains(Changes::STATE) || db == 0.0);
+        rig
+    };
+    assert!(!start(0.0).model.is_dirty());
+    let mut rig = start(2.0);
+    assert!(rig.model.is_dirty());
+    assert!(matches!(rig.model.request_quit(), QuitDecision::Ask { .. }));
+
+    // A restarted daemon plays the saved sound again.
+    rig.daemon(DaemonEvent::Disconnected);
+    rig.daemon = demo::state();
+    rig.poll();
+    assert!(!rig.model.is_dirty());
+    // Later changes made elsewhere are not the user's edits.
+    rig.daemon.preamp_db += 1.0;
+    rig.poll();
+    assert!(!rig.model.is_dirty());
+}
+
+#[test]
 fn quitting_asks_only_with_unsaved_edits_and_before_overwriting() {
     let mut rig = Rig::new();
     assert_eq!(rig.model.request_quit(), QuitDecision::Close);
