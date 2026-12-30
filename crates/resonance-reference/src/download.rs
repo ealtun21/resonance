@@ -17,9 +17,8 @@ use std::sync::mpsc::{Receiver, Sender};
 
 /// UI-framework-agnostic "wake the event loop" callback. The downloader runs on
 /// a background thread and calls this whenever it emits a [`DlEvent`], so an
-/// event-driven client (the egui GUI) repaints promptly; a polling client (the
-/// TUI) passes a no-op. Replaces the former hard dependency on
-/// `egui::Context::request_repaint`.
+/// event-driven client (the GUI) redraws promptly; a polling client (the TUI)
+/// passes a no-op.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 const SITES_URL: &str = "https://squig.link/squigsites.json";
