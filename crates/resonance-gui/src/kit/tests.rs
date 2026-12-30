@@ -2027,3 +2027,38 @@ fn an_open_popover_follows_its_trigger_and_hears_every_click(cx: &mut TestAppCon
     click(cx, "trigger");
     assert!(shown(cx), "the next click was lost");
 }
+
+#[gpui::test]
+fn tab_scrolls_to_the_list_row_it_lands_on(cx: &mut TestAppContext) {
+    let (_host, cx) = host(
+        cx,
+        |_, _| (),
+        |(), _, _| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(marked(
+                    "area",
+                    ScrollArea::new("area")
+                        .w(px(300.0))
+                        .h(px(100.0))
+                        .children((0..10_usize).map(|index| {
+                            div()
+                                .debug_selector(move || format!("row-{index}"))
+                                .child(ListRow::new(index, "A profile").on_click(|_, _, _| {}))
+                        })),
+                ))
+                .into_any_element()
+        },
+    );
+    let view = bounds(cx, "area");
+    assert!(bounds(cx, "row-7").top() > view.bottom());
+    (0..8).for_each(|_| cx.simulate_keystrokes("tab"));
+    cx.run_until_parked();
+    let row = bounds(cx, "row-7");
+    assert!(
+        row.top() >= view.top() && row.bottom() <= view.bottom(),
+        "{row:?}"
+    );
+}

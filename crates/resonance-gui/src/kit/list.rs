@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::scroll::{Bar, ScrollbarState, keep_wheel, scrollbar};
-use super::{Handler, IconButton, OnClick, focus_handle, focus_visible};
+use super::{Handler, IconButton, OnClick, focus_handle, focus_visible, reveal};
 use crate::icons::{Icon, icon};
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint};
 
@@ -187,7 +187,8 @@ impl RenderOnce for ListRow {
                         .bottom(t.size.border)
                         .rounded(t.radius.small)
                         .border(t.size.focus_ring)
-                        .border_color(t.focus_ring),
+                        .border_color(t.focus_ring)
+                        .child(reveal(&focus)),
                 )
             })
             .children(self.icon.map(|glyph| {
