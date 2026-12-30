@@ -81,7 +81,7 @@ throwaway overlay yourself with a QMP socket (`quickemu --vm X.conf --display no
 
 - **See and click:** `windows/vmdesk.py SOCK shot out.png | click X Y [right|double] | type TEXT |
   key ctrl-alt-delete`. It talks QMP `screendump` / `input-send-event`, i.e. emulated *hardware*
-  input, which reaches winit/egui windows where `SendInput` from a scheduled task does not. Wizard
+  input, which reaches the GUI windows where `SendInput` from a scheduled task does not. Wizard
   pages, tray icons and their menus, the GUI and message boxes were all driven this way.
 - **Start a program in the desktop session from ssh:** ssh lands in session 0. Use a one-shot task
   that runs as the logged-on user, elevated, only while logged on:

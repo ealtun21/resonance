@@ -73,7 +73,7 @@ What each piece needed, and what works (all measured on macOS 15.8.1, quickemu, 
   `reset` to get back to the image's grant.
 - **Tray**: the menu opens on a *right* click on the menu-bar icon (left click launches the GUI), then the
   items are plain clicks (Power, Daemon > Start / Stop / Restart worked end to end).
-- **Not drivable**: the egui GUI. The guest has no Metal adapter, so `resonance-gui` exits at start with
+- **Not drivable**: the GUI. The guest has no Metal adapter, so `resonance-gui` exits at start with
   `RequestAdapterError(NotFound)`; the tray's "Open UI" cannot be exercised either. The TUI was not driven.
 
 `lifecycle/lifecycle.sh BUNDLE [UPGRADE_BUNDLE]` is the matrix `vmctl.sh lifecycle` runs: install, launchd agent,

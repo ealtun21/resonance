@@ -5,5 +5,5 @@ curl.exe -sL -o C:\rustup-init.exe https://static.rust-lang.org/rustup/dist/x86_
 "downloaded" | Out-File C:\tools.log
 Start-Process -Wait C:\vs_BuildTools.exe -ArgumentList '--quiet','--wait','--norestart','--nocache','--add','Microsoft.VisualStudio.Workload.VCTools','--includeRecommended'
 "vs done $LASTEXITCODE" | Out-File C:\tools.log -Append
-Start-Process -Wait C:\rustup-init.exe -ArgumentList '-y','--default-toolchain','1.99.0','--profile','minimal'
+Start-Process -Wait C:\rustup-init.exe -ArgumentList '-y','--default-toolchain','1.100.0','--profile','minimal'
 "rust done" | Out-File C:\tools.log -Append

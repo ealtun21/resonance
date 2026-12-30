@@ -23,7 +23,8 @@ resonance-autoeq = { path = "../resonance-autoeq" }
 # UI framework. Pinned exactly: gpui is pre-1.0 and its minor releases break API.
 # Linux needs only the two display-server features (text is cosmic-text, drawing is wgpu).
 gpui = { version = "=0.3.0", default-features = false, features = ["wayland", "x11"] }
-gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
+# `font-kit` is the macOS text system: without it gpui draws no text there.
+gpui_platform = { version = "=0.3.0", features = ["wayland", "x11", "font-kit"] }
 # Worker thread -> UI channel (gpui re-exports none), gpui's log output, text input cursor movement.
 async-channel = "2"
 log = "0.4"

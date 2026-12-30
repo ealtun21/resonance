@@ -9,7 +9,7 @@
 
 SOCK is the unix socket passed to qemu as `-qmp unix:SOCK,server,nowait`. QMP absolute
 events are normalised to 0..32767, so coordinates are scaled by the screenshot size.
-This is real (emulated-hardware) input, so it reaches winit/egui windows where
+This is real (emulated-hardware) input, so it reaches the GUI windows where
 SendInput from a scheduled task does not.
 """
 import json, os, socket, subprocess, sys, tempfile, time
