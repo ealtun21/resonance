@@ -127,7 +127,7 @@ const SIZES: [(ControlSize, &str); 5] = [
 ];
 
 /// Parses `WxH`, as given in `RESONANCE_WINDOW_SIZE`.
-fn parse_size(text: &str) -> Option<Size<Pixels>> {
+pub(crate) fn parse_size(text: &str) -> Option<Size<Pixels>> {
     let (width, height) = text.split_once('x')?;
     let side = |text: &str| {
         let side = text.trim().parse::<u16>().ok()?;
