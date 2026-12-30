@@ -14,7 +14,7 @@ use crate::dialogs::customize::Customizer;
 use crate::icons::Icon;
 use crate::kit::{
     Align, Button, Dialog, DialogAction, IconButton, Kicker, Menu, MenuItem, Pill, Popover,
-    PopoverState, Select, SelectItem, SelectStyle, TextInput, TextInputState, dialog,
+    PopoverState, Select, SelectItem, SelectStyle, TextInput, TextInputState, dialog, with_tooltip,
 };
 use crate::model::browser::Purpose;
 use crate::model::event::Changes;
@@ -269,12 +269,15 @@ impl ReferenceBar {
                 });
             }
         });
-        div()
+        // The button cuts a long name off.
+        let full = reference.target_label().to_string();
+        let target = div()
+            .id("ref-target")
             .flex()
             .min_w_0()
             .debug_selector(|| "ref-target".into())
-            .child(select)
-            .into_any_element()
+            .child(select);
+        with_tooltip(target, Some(full.into()), cx).into_any_element()
     }
 
     fn measurement(&self, cx: &App) -> AnyElement {
