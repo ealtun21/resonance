@@ -695,8 +695,8 @@ impl Model {
         self.history.begin_gesture();
     }
 
-    pub(crate) const fn end_gesture(&mut self) {
-        self.history.end_gesture();
+    pub(crate) fn end_gesture(&mut self) {
+        self.history.end_gesture(self.shown().as_ref());
     }
 
     pub(crate) fn can_undo(&self) -> bool {

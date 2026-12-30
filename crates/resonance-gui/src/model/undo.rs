@@ -65,8 +65,16 @@ impl History {
         self.grouping = Grouping::GestureOpen;
     }
 
-    /// The next edit always starts a new step.
-    pub(crate) const fn end_gesture(&mut self) {
+    /// The next edit always starts a new step. `shown` is the state the gesture led to:
+    /// when that is where its step began, the step is dropped.
+    pub(crate) fn end_gesture(&mut self, shown: Option<&Snapshot>) {
+        if matches!(self.grouping, Grouping::GestureRecorded)
+            && shown.is_some()
+            && self.undo.back() == shown
+        {
+            self.undo.pop_back();
+            self.single_edit = None;
+        }
         self.grouping = Grouping::Timed { last_edit: None };
     }
 
@@ -171,7 +179,7 @@ mod tests {
         for i in 1..5 {
             h.record(t0 + Duration::from_secs(i), || snap(i as f64));
         }
-        h.end_gesture();
+        h.end_gesture(None);
         h.record(t0 + Duration::from_secs(4), || snap(5.0));
         assert_eq!(undo_all(&mut h), [5.0, 1.0, 0.0]);
     }
@@ -185,7 +193,7 @@ mod tests {
             for (ms, before) in edits {
                 h.record(t0 + Duration::from_millis(*ms), || snap(*before));
             }
-            h.end_gesture();
+            h.end_gesture(None);
         };
         for notch in [(0, 0.0), (100, 1.0), (450, 2.0), (900, 3.0)] {
             gesture(&[notch]);
@@ -199,7 +207,7 @@ mod tests {
     fn a_gesture_without_edits_leaves_no_step() {
         let mut h = History::default();
         h.begin_gesture();
-        h.end_gesture();
+        h.end_gesture(None);
         assert!(!h.can_undo());
     }
 

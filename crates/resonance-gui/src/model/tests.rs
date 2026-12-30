@@ -378,6 +378,37 @@ fn undo_and_redo_send_the_whole_chain_and_mark_it_unsaved() {
 }
 
 #[test]
+fn a_gesture_that_ends_where_it_began_leaves_no_step() {
+    let mut rig = Rig::new();
+    let start = rig.preamp();
+    rig.model.set_dither(Some(16));
+    rig.wait(1000);
+    // A press on the track jumps, the second press of the double click resets.
+    for db in [start - 5.0, start] {
+        rig.model.begin_gesture();
+        rig.model.set_preamp(db);
+        rig.model.end_gesture();
+        rig.wait(100);
+    }
+    // The next notch is a step of its own, not part of the one that is gone.
+    rig.model.begin_gesture();
+    rig.model.set_preamp(start + 1.0);
+    rig.model.end_gesture();
+    rig.model.undo();
+    assert!(near(rig.preamp(), start));
+    assert_eq!(rig.model.state().unwrap().dither_bits, Some(16));
+
+    // Out and back in one drag.
+    rig.model.begin_gesture();
+    rig.model.set_preamp(start - 5.0);
+    rig.model.set_preamp(start);
+    rig.model.end_gesture();
+    rig.model.undo();
+    assert_eq!(rig.model.state().unwrap().dither_bits, None);
+    assert!(!rig.model.can_undo());
+}
+
+#[test]
 fn plain_sends_are_neither_undoable_nor_unsaved() {
     let mut rig = Rig::new();
     rig.model.set_output("bluez.hd660s".into());
