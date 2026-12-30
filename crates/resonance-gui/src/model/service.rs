@@ -1,15 +1,21 @@
 //! Worker thread for the daemon service and the tray, whose calls can take seconds.
 
 use super::event::AppEvent;
+use super::profiles::with_causes;
 use super::worker::Flushed;
 use async_channel::Sender;
 use resonance_ipc::service;
 use resonance_ipc::tray::{TrayConfig, autostart, control};
 use std::io;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::Duration;
+use std::process::{Child, ExitStatus};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
-const POLL_INTERVAL: Duration = Duration::from_millis(1500);
+/// Every poll starts several `systemctl` processes.
+const POLL_INTERVAL: Duration = Duration::from_secs(5);
+/// A tray that cannot run is gone within this time.
+const TRAY_START_WAIT: Duration = Duration::from_secs(1);
+const TRAY_STOP_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ServiceAction {
@@ -50,19 +56,91 @@ impl ServiceAction {
             Self::Restart => "Could not restart the daemon",
             Self::EnableAutostart | Self::DisableAutostart => "Could not change daemon autostart",
             Self::Install => "Could not install the daemon service",
-            Self::StartTray => "Could not start the tray",
+            Self::StartTray => "The tray could not start",
             Self::StopTray => "Could not stop the tray",
             Self::EnableTrayAutostart | Self::DisableTrayAutostart => {
                 "Could not change tray autostart"
             }
         }
     }
+
+    /// Whether it is about the tray, not the daemon.
+    pub(crate) const fn is_tray(self) -> bool {
+        match self {
+            Self::StartTray
+            | Self::StopTray
+            | Self::EnableTrayAutostart
+            | Self::DisableTrayAutostart => true,
+            Self::Start
+            | Self::Stop
+            | Self::Restart
+            | Self::EnableAutostart
+            | Self::DisableAutostart
+            | Self::Install => false,
+        }
+    }
+}
+
+/// A daemon or tray action that did not work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ServiceFailure {
+    pub(crate) action: ServiceAction,
+    /// Why, in plain words.
+    reason: String,
+    /// What the service manager said, if `reason` leaves that out.
+    pub(crate) detail: Option<String>,
+}
+
+impl ServiceFailure {
+    pub(super) fn of_action(action: ServiceAction, error: &io::Error) -> Self {
+        let text = with_causes(error);
+        // The daemon's actions pass on the output of `systemctl` or its like.
+        let (reason, detail) = if action.is_tray() {
+            (text, None)
+        } else {
+            let reason = "the system's service manager reported a problem";
+            (reason.to_owned(), Some(text))
+        };
+        Self {
+            action,
+            reason,
+            detail,
+        }
+    }
+
+    /// The start the app makes at launch words its own errors.
+    pub(super) fn at_launch(error: &io::Error) -> Self {
+        Self {
+            action: ServiceAction::Start,
+            reason: with_causes(error),
+            detail: None,
+        }
+    }
+
+    /// One sentence for the user.
+    pub(crate) fn text(&self) -> String {
+        format!("{}: {}", self.action.failed_text(), self.reason)
+    }
+
+    /// With everything that is known, for the log.
+    pub(super) fn full_text(&self) -> String {
+        let why = self.detail.as_ref().unwrap_or(&self.reason);
+        format!("{}: {why}", self.action.failed_text())
+    }
+}
+
+/// Whether something on screen shows the status of the services.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Watch {
+    On,
+    Off,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ServiceRequest {
     Run(ServiceAction),
     SaveTray(TrayConfig),
+    Watch(Watch),
     /// Everything queued before this has been dealt with.
     Flush(Flushed),
 }
@@ -99,6 +177,54 @@ pub(crate) trait Backend {
     fn save_tray(&mut self, config: &TrayConfig) -> io::Result<()>;
 }
 
+#[derive(Debug, thiserror::Error)]
+enum TrayError {
+    #[error("it closed again right after it was started")]
+    Closed,
+    #[error("it does not react")]
+    KeepsRunning,
+}
+
+/// Start the tray unless it runs, and see whether it stays.
+pub(super) fn start_tray() -> io::Result<()> {
+    match control::spawn()? {
+        // Closing is fine when another one was faster.
+        Some(tray) => match closed_within(tray, TRAY_START_WAIT)? {
+            Some(status) if !control::is_running() => {
+                eprintln!("GUI: the tray closed right after its start ({status})");
+                Err(io::Error::other(TrayError::Closed))
+            }
+            Some(_) | None => Ok(()),
+        },
+        None => Ok(()),
+    }
+}
+
+/// How `child` ended, if it did within `wait`. It is collected whenever it ends: until then
+/// its process id would look alive.
+fn closed_within(mut child: Child, wait: Duration) -> io::Result<Option<ExitStatus>> {
+    let (ended, end) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("resonance-tray-reaper".into())
+        .spawn(move || {
+            // Nobody listens any more once the start counted as good.
+            let _late = ended.send(child.wait());
+        })?;
+    end.recv_timeout(wait).ok().transpose()
+}
+
+fn stop_tray() -> io::Result<()> {
+    control::stop()?;
+    let asked = Instant::now();
+    while control::is_running() {
+        if asked.elapsed() >= TRAY_STOP_WAIT {
+            return Err(io::Error::other(TrayError::KeepsRunning));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
 struct System;
 
 impl Backend for System {
@@ -110,8 +236,8 @@ impl Backend for System {
             ServiceAction::EnableAutostart => service::enable(),
             ServiceAction::DisableAutostart => service::disable(),
             ServiceAction::Install => service::install(),
-            ServiceAction::StartTray => control::start(),
-            ServiceAction::StopTray => control::stop().map(drop),
+            ServiceAction::StartTray => start_tray(),
+            ServiceAction::StopTray => stop_tray(),
             ServiceAction::EnableTrayAutostart => autostart::enable(),
             ServiceAction::DisableTrayAutostart => autostart::disable(),
         }
@@ -150,23 +276,43 @@ fn run(
     poll: Duration,
 ) {
     let mut last = None;
+    let mut watch = Watch::Off;
+    let mut look = true;
     loop {
-        let snapshot = backend.snapshot();
-        if last != Some(snapshot) {
-            last = Some(snapshot);
-            if emit(events, ServiceEvent::Status(snapshot)).is_err() {
-                return;
+        if std::mem::take(&mut look) {
+            let snapshot = backend.snapshot();
+            if last != Some(snapshot) {
+                last = Some(snapshot);
+                if emit(events, ServiceEvent::Status(snapshot)).is_err() {
+                    return;
+                }
             }
         }
-        let event = match requests.recv_timeout(poll) {
-            Ok(ServiceRequest::Run(action)) => Some(ServiceEvent::Finished {
-                action,
-                result: backend.run(action),
-            }),
+        let request = match watch {
+            Watch::On => requests.recv_timeout(poll),
+            Watch::Off => requests.recv().map_err(RecvTimeoutError::from),
+        };
+        let event = match request {
+            Ok(ServiceRequest::Run(action)) => {
+                look = true;
+                Some(ServiceEvent::Finished {
+                    action,
+                    result: backend.run(action),
+                })
+            }
+            Ok(ServiceRequest::Watch(wanted)) => {
+                watch = wanted;
+                look = wanted == Watch::On;
+                None
+            }
             Ok(ServiceRequest::SaveTray(config)) => {
                 Some(ServiceEvent::TraySaved(backend.save_tray(&config)))
             }
-            Ok(ServiceRequest::Flush(_)) | Err(RecvTimeoutError::Timeout) => None,
+            Ok(ServiceRequest::Flush(_)) => None,
+            Err(RecvTimeoutError::Timeout) => {
+                look = true;
+                None
+            }
             Err(RecvTimeoutError::Disconnected) => return,
         };
         if let Some(event) = event
@@ -189,10 +335,13 @@ fn emit(events: &Sender<AppEvent>, event: ServiceEvent) -> Result<(), Closed> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
+    use std::cell::Cell;
+    use std::rc::Rc;
 
-    pub(super) struct Fake {
+    #[derive(Default)]
+    struct Fake {
         active: bool,
+        looks: Rc<Cell<usize>>,
     }
 
     impl Backend for Fake {
@@ -206,6 +355,7 @@ mod tests {
         }
 
         fn snapshot(&mut self) -> ServiceSnapshot {
+            self.looks.set(self.looks.get() + 1);
             ServiceSnapshot {
                 daemon: ServiceManager::Available(service::Status {
                     installed: true,
@@ -236,7 +386,7 @@ mod tests {
             tx.send(request).unwrap();
         }
         drop(tx);
-        run(Fake { active: false }, &rx, &events_tx, Duration::ZERO);
+        run(Fake::default(), &rx, &events_tx, Duration::ZERO);
         let seen: Vec<String> = std::iter::from_fn(|| events.try_recv().ok())
             .map(|event| match event {
                 AppEvent::Service(ServiceEvent::Status(s)) => match s.daemon {
@@ -261,6 +411,78 @@ mod tests {
                 "Stop false",
                 "read-only"
             ]
+        );
+    }
+
+    #[test]
+    fn the_services_are_polled_only_while_somebody_watches() {
+        let looks_for = |requests: &[ServiceRequest]| {
+            let (tx, rx) = mpsc::channel();
+            let (events, _seen) = async_channel::unbounded();
+            for request in requests {
+                tx.send(request.clone()).unwrap();
+            }
+            let fake = Fake::default();
+            let looks = fake.looks.clone();
+            // The requests end while the thread waits, which ends the thread.
+            let end = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                drop(tx);
+            });
+            run(fake, &rx, &events, Duration::from_millis(5));
+            end.join().unwrap();
+            looks.get()
+        };
+        let (on, off) = (
+            ServiceRequest::Watch(Watch::On),
+            ServiceRequest::Watch(Watch::Off),
+        );
+        assert_eq!(looks_for(&[]), 1);
+        assert!(looks_for(std::slice::from_ref(&on)) > 3);
+        assert_eq!(looks_for(&[on, off]), 2);
+        assert_eq!(looks_for(&[ServiceRequest::Run(ServiceAction::Start)]), 2);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_that_dies_early_is_noticed_and_collected() {
+        let start = |script: &str| {
+            let child = std::process::Command::new("sh")
+                .args(["-c", script])
+                .spawn()
+                .unwrap();
+            let process = std::path::PathBuf::from(format!("/proc/{}", child.id()));
+            (child, process)
+        };
+        let (child, process) = start("exit 3");
+        let status = closed_within(child, Duration::from_secs(5)).unwrap();
+        assert_eq!(status.and_then(|s| s.code()), Some(3));
+        assert!(!process.exists(), "it is still there as a zombie");
+
+        let (child, process) = start("sleep 0.3");
+        assert_eq!(
+            closed_within(child, Duration::from_millis(20)).unwrap(),
+            None
+        );
+        assert!(process.exists());
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(!process.exists(), "nobody collected it when it ended later");
+    }
+
+    #[test]
+    fn service_errors_are_one_plain_sentence() {
+        let raw = "systemctl start: Failed to connect to bus:\nNo medium found\nhint";
+        let failure = ServiceFailure::of_action(ServiceAction::Start, &io::Error::other(raw));
+        assert_eq!(
+            failure.text(),
+            "Could not start the daemon: the system's service manager reported a problem"
+        );
+        assert_eq!(failure.detail.as_deref(), Some(raw));
+        assert!(failure.full_text().ends_with(raw));
+        let closed = io::Error::other(TrayError::Closed);
+        assert_eq!(
+            ServiceFailure::of_action(ServiceAction::StartTray, &closed).text(),
+            "The tray could not start: it closed again right after it was started"
         );
     }
 }

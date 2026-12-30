@@ -5,7 +5,7 @@ use resonance_ipc::service;
 
 use super::Shell;
 use crate::icons::Icon;
-use crate::kit::{Button, Checkbox, EmptyState};
+use crate::kit::{self, Button, Checkbox, EmptyState};
 use crate::model::service::{ServiceAction, ServiceManager};
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt};
 
@@ -19,14 +19,16 @@ impl Shell {
         let t = cx.theme();
         let model = self.app.model(cx);
         let busy = model.service_busy();
-        let error = model.start_error().map(|error| {
-            div()
+        let error = model.start_failure().map(|failure| {
+            let error = div()
+                .id("start-error")
                 .debug_selector(|| "start-error".into())
                 .max_w(t.size.toast_w)
                 .text_spec(t.role(TextRole::Help))
                 .text_color(t.cut)
                 .text_center()
-                .child(format!("{}: {error}", ServiceAction::Start.failed_text()))
+                .child(failure.text());
+            kit::with_tooltip(error, failure.detail.clone().map(Into::into), cx)
         });
         // Not asked yet counts as there: the button then says what is wrong.
         let (hint, autostart) = match model.service().map(|service| service.daemon) {

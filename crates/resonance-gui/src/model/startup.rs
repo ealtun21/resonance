@@ -2,7 +2,9 @@
 
 use resonance_ipc::singleton::{self, InstanceGuard};
 use resonance_ipc::tray::{TrayConfig, control};
-use resonance_ipc::{paths, service, transport};
+use resonance_ipc::{paths, service as daemon_service, transport};
+
+use super::service;
 use std::ffi::OsStr;
 use std::io;
 use std::path::PathBuf;
@@ -129,11 +131,11 @@ impl DaemonStart {
 }
 
 fn start_daemon() -> io::Result<()> {
-    match DaemonStart::decide(transport::is_reachable(), service::manager_available) {
+    match DaemonStart::decide(transport::is_reachable(), daemon_service::manager_available) {
         DaemonStart::AlreadyRunning => Ok(()),
         // No direct spawn after a successful start: it would take the pidfile and
         // lock the service manager's own daemon out.
-        DaemonStart::ServiceManager => match service::start() {
+        DaemonStart::ServiceManager => match daemon_service::start() {
             Ok(()) if transport::is_reachable() => Ok(()),
             Ok(()) => Err(StartError::ServiceSilent.into()),
             Err(e) => {
@@ -147,14 +149,14 @@ fn start_daemon() -> io::Result<()> {
 
 fn start_tray() {
     if TrayConfig::load().start_tray_with_gui
-        && let Err(e) = control::start()
+        && let Err(e) = service::start_tray()
     {
         eprintln!("GUI: could not start the tray: {e}");
     }
 }
 
 fn spawn_daemon() -> io::Result<()> {
-    let daemon = service::daemon_bin();
+    let daemon = daemon_service::daemon_bin();
     let log_path = paths::daemon_log_path();
     eprintln!(
         "GUI: spawning {} (logs → {})",

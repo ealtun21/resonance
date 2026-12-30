@@ -774,6 +774,14 @@ impl Session {
             .collect()
     }
 
+    /// What the service thread was asked since the last call.
+    pub(crate) fn sent_to_services(&mut self) -> Vec<super::service::ServiceRequest> {
+        let workers = self.workers.iter();
+        workers
+            .flat_map(|workers| workers.service.try_iter())
+            .collect()
+    }
+
     /// The daemon answers with `state`.
     pub(crate) fn connect(&mut self, state: resonance_ipc::DaemonState) {
         let event = super::worker::DaemonEvent::State(Box::new(state));

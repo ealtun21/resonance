@@ -1134,7 +1134,11 @@ fn one_service_action_runs_at_a_time() {
     };
     rig.model.apply_event(AppEvent::Service(done));
     assert_eq!(rig.model.service_busy(), None);
-    assert_eq!(rig.text(), "Could not restart the daemon: boom");
+    let failure = rig.model.service_failure().unwrap();
+    assert_eq!(failure.detail.as_deref(), Some("boom"));
+    assert_eq!(rig.text(), failure.text());
+    rig.model.run_service(ServiceAction::Restart);
+    assert_eq!(rig.model.service_failure(), None);
 }
 
 #[test]
@@ -1145,9 +1149,10 @@ fn a_failed_start_is_remembered_until_the_daemon_answers() {
         result: Err(io::Error::other("no bus")),
     };
     rig.model.apply_event(AppEvent::Service(failed));
-    assert_eq!(rig.model.start_error(), Some("no bus"));
+    let detail = |rig: &Rig| rig.model.start_failure().and_then(|f| f.detail.clone());
+    assert_eq!(detail(&rig).as_deref(), Some("no bus"));
     rig.poll();
-    assert_eq!(rig.model.start_error(), None);
+    assert_eq!(rig.model.start_failure(), None);
 }
 
 #[test]
