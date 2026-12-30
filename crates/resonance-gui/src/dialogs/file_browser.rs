@@ -172,9 +172,14 @@ impl FileBrowser {
         let cwd = dialog.browser.cwd().to_owned();
         let search = SharedString::from(dialog.browser.search().to_owned());
         let filename = SharedString::from(dialog.filename.clone());
-        if self.cwd != cwd {
-            let shown = shown_path(&cwd);
-            self.path.update(cx, |path, cx| path.set_text(shown, cx));
+        let moved = self.cwd != cwd;
+        // A typed path that led nowhere gives way to the folder on screen.
+        let rejected = dialog.browser.error().is_some()
+            && !self.path.read(cx).focus_handle().is_focused(window);
+        if moved || rejected {
+            refill(&self.path, &shown_path(&cwd).into(), cx);
+        }
+        if moved {
             self.cwd = cwd;
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
@@ -900,6 +905,30 @@ mod tests {
         cx.run_until_parked();
         assert!(!testing::shown(cx, "dialog-file-browser"));
         assert!(cx.read(|cx| app.model(cx).dialog().is_none()));
+    }
+
+    #[gpui::test]
+    fn a_bad_typed_path_gives_way_to_the_folder(cx: &mut TestAppContext) {
+        let dir = folder();
+        let (app, _page, cx) = testing::open(cx, Session::sample(), Setup::new);
+        let browser = cx.update(|window, cx| {
+            app.update(cx, |session| {
+                session.open_files_at(Purpose::LoadPreset, dir.path());
+            });
+            cx.new(|cx| FileBrowser::new(app.clone(), Purpose::LoadPreset, window, cx))
+        });
+        work(&app, cx);
+        cx.update(|_, cx| {
+            browser.update(cx, |browser, cx| {
+                browser
+                    .path
+                    .update(cx, |path, cx| path.set_text("/no/such/folder", cx));
+                browser.change(cx, |dialog| dialog.browser.go_to_typed("/no/such/folder"));
+            });
+        });
+        work(&app, cx);
+        let text = cx.read(|cx| browser.read(cx).path.read(cx).text());
+        assert_eq!(text, shown_path(dir.path()));
     }
 
     #[gpui::test]
