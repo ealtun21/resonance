@@ -550,6 +550,13 @@ impl Model {
         }
     }
 
+    /// For tests of views: what the other slot holds.
+    #[cfg(test)]
+    pub(crate) const fn fake_slot(&mut self, content: SlotContent) {
+        self.slots
+            .set(library::other_slot(self.edited_slot()), content);
+    }
+
     /// The slot the edits belong to.
     pub(crate) const fn edited_slot(&self) -> AbSlot {
         self.prefs.edited_slot

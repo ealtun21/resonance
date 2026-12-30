@@ -1319,4 +1319,25 @@ mod tests {
             Some("B is empty: store a sound in it first")
         );
     }
+
+    /// Both pages build their A/B controls from these.
+    #[gpui::test]
+    fn the_slot_controls_follow_the_slots(cx: &mut TestAppContext) {
+        let (app, _page, cx) = testing::open(cx, Session::sample(), Presets::new);
+        let hint = |cx: &mut VisualTestContext| cx.read(|cx| slot_controls(&app, None, cx).hint);
+        assert_eq!(
+            hint(cx),
+            "B is empty · store the current sound there to compare"
+        );
+        let fill = |to, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| app.update(cx, |session| session.model.fake_slot(to)));
+        };
+        fill(SlotContent::Unknown, cx);
+        assert_eq!(
+            hint(cx),
+            "A = current edits · B may hold a sound from before"
+        );
+        fill(SlotContent::Stored, cx);
+        assert_eq!(hint(cx), "A = current edits · B = stored sound");
+    }
 }
