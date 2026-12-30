@@ -2592,3 +2592,52 @@ fn two_quick_clicks_answer_one_dialog(cx: &mut TestAppContext) {
         cx.simulate_keystrokes("escape");
     }
 }
+
+#[gpui::test]
+fn a_dialog_action_waits_until_its_condition_is_met(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, cx| cx.new(DialogLayer::new),
+        |layer, _, _| div().size_full().child(layer.clone()).into_any_element(),
+    );
+    let saved = Rc::new(Cell::new(0));
+    let name = cx.update(|window, cx| {
+        let name = cx.new(|cx| TextInputState::new(window, cx));
+        let (typed, saved) = (name.clone(), saved.clone());
+        let save = DialogAction::confirm("Save")
+            .disabled_when(move |cx| typed.read(cx).text().is_empty())
+            .on_click(move |_, _| saved.set(saved.get() + 1));
+        dialog::open(Dialog::new("Save?").action(save), window, cx);
+        name
+    });
+    let open = |cx: &mut VisualTestContext| {
+        host.read_with(cx, |host, cx| host.state.read(cx).open_dialogs())
+    };
+    press(cx, "enter");
+    assert_eq!((open(cx), saved.get()), (1, 0));
+    // Nor is it a stop for Tab.
+    cx.simulate_keystrokes("tab");
+    press(cx, "enter");
+    assert_eq!((open(cx), saved.get()), (1, 0));
+
+    cx.update(|_, cx| name.update(cx, |name, cx| name.set_text("Evening".to_owned(), cx)));
+    cx.run_until_parked();
+    press(cx, "enter");
+    assert_eq!((open(cx), saved.get()), (0, 1));
+}
+
+#[gpui::test]
+fn clearing_the_errors_leaves_the_other_toasts(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, cx| cx.new(DialogLayer::new),
+        |layer, _, _| div().size_full().child(layer.clone()).into_any_element(),
+    );
+    cx.update(|_, cx| {
+        dialog::toast("Profile exported", ToastTone::Info, cx);
+        dialog::toast("Enter a profile name", ToastTone::Error, cx);
+        dialog::clear_error_toasts(cx);
+    });
+    let left = host.read_with(cx, |host, cx| host.state.read(cx).toasts());
+    assert_eq!(left, 1);
+}

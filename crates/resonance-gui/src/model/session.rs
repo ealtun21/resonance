@@ -860,6 +860,30 @@ impl Session {
             .collect()
     }
 
+    /// The saves sent to the daemon since the last call, each with its revision.
+    pub(crate) fn sent_saves(&mut self) -> Vec<(super::worker::Op, u64)> {
+        use super::worker::{Op, Request};
+        let workers = self.workers.iter();
+        workers
+            .flat_map(|workers| workers.requests.try_iter())
+            .filter_map(|request| match request {
+                Request::Run {
+                    op: op @ Op::Save { .. },
+                    revision,
+                } => Some((op, revision)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// What the service thread was asked since the last call.
+    pub(crate) fn sent_to_services(&mut self) -> Vec<super::service::ServiceRequest> {
+        let workers = self.workers.iter();
+        workers
+            .flat_map(|workers| workers.service.try_iter())
+            .collect()
+    }
+
     /// The daemon answers with `state`.
     pub(crate) fn connect(&mut self, state: resonance_ipc::DaemonState) {
         let event = super::worker::DaemonEvent::State(Box::new(state));

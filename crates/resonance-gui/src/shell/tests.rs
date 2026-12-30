@@ -18,7 +18,7 @@ use crate::model::event::AppEvent;
 use crate::model::prefs::{Page, UiMode, WindowSize};
 use crate::model::service::{ServiceAction, ServiceEvent};
 use crate::model::session::Session;
-use crate::model::worker::DaemonEvent;
+use crate::model::worker::{DaemonEvent, OpOutput};
 use crate::testing::{self, bounds, click, press, shown};
 use crate::theme::ActiveTheme;
 
@@ -610,4 +610,90 @@ fn a_held_enter_never_answers_the_dialog_it_opened(cx: &mut TestAppContext) {
         prefer_character_input: false,
     });
     assert_eq!((dialogs(cx), saved.get()), (1, 1));
+}
+
+#[gpui::test]
+fn a_sound_from_before_the_start_is_saved_over_the_profile_only_when_asked(
+    cx: &mut TestAppContext,
+) {
+    let (app, shell, cx) = shell(cx, Session::offline());
+    let feed = |cx: &mut VisualTestContext, event: DaemonEvent| {
+        cx.update(|_, cx| app.update(cx, |s| s.apply_event(AppEvent::Daemon(event))));
+        cx.run_until_parked();
+    };
+    let mut state = demo::state();
+    state.preamp_db = -3.0;
+    feed(cx, DaemonEvent::State(Box::new(state)));
+    let profiles = DaemonEvent::Profiles {
+        names: demo::profiles(),
+        saved: Some(demo::saved()),
+    };
+    feed(cx, profiles);
+    let save = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes(with_modifier!("s"));
+        cx.run_until_parked();
+        let saves = cx.update(|_, cx| app.update(cx, Session::sent_saves));
+        let dialogs = cx.read(|cx| shell.read(cx).dialogs.read(cx).open_dialogs());
+        (saves.len(), dialogs)
+    };
+    assert_eq!(save(cx), (0, 1));
+    // Enter is no yes.
+    press(cx, "enter");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(save(cx), (0, 1));
+    cx.simulate_keystrokes("tab tab");
+    press(cx, "enter");
+    cx.run_until_parked();
+    let mut sent = cx.update(|_, cx| app.update(cx, Session::sent_saves));
+    let (op, revision) = sent.pop().expect("saved on yes");
+    let result = Ok(OpOutput::Done);
+    feed(
+        cx,
+        DaemonEvent::OpDone {
+            op,
+            revision,
+            result,
+        },
+    );
+    assert_eq!(
+        save(cx),
+        (1, 0),
+        "saved once, it is the profile's own sound"
+    );
+}
+
+#[gpui::test]
+fn save_and_quit_waits_for_a_name(cx: &mut TestAppContext) {
+    let (app, _shell, cx) = shell(cx, Session::sample());
+    let said = |cx: &mut VisualTestContext| {
+        cx.read(|cx| app.model(cx).status().map(|status| status.text.clone()))
+    };
+    click(cx, "power");
+    assert!(!cx.simulate_close());
+    cx.simulate_keystrokes("backspace");
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert!(shown(cx, "profile-name"));
+    assert_eq!(said(cx), None, "it asked the model without a name");
+    cx.simulate_input("Evening");
+    press(cx, "enter");
+    cx.run_until_parked();
+    // The sample session refuses, which shows that the model was asked.
+    assert_eq!(
+        said(cx).as_deref(),
+        Some("Demo mode: nothing is saved or loaded")
+    );
+}
+
+#[gpui::test]
+fn a_newer_result_takes_the_error_toast_away(cx: &mut TestAppContext) {
+    let (app, shell, cx) = shell(cx, Session::sample());
+    let toasts =
+        |cx: &mut VisualTestContext| cx.read(|cx| shell.read(cx).dialogs.read(cx).toasts());
+    cx.update(|_, cx| app.update(cx, |s| s.model.say_error("Enter a profile name")));
+    cx.run_until_parked();
+    assert_eq!(toasts(cx), 1);
+    cx.update(|_, cx| app.update(cx, |s| s.model.say("Saved 'Evening'")));
+    cx.run_until_parked();
+    assert_eq!(toasts(cx), 0);
 }

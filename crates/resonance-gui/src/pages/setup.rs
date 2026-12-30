@@ -1,13 +1,14 @@
 //! The Setup page: appearance, EQ phase, advanced features, daemon, tray and engine.
 
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, Render, SharedString,
     Window, div, prelude::*,
 };
-use resonance_ipc::DaemonState;
 use resonance_ipc::tray::{LeftClick, RECENT_MAX};
+use resonance_ipc::{DaemonState, service};
 
 use crate::app::AppHandle;
 use crate::icons::Icon;
@@ -20,13 +21,15 @@ use crate::model::format;
 use crate::model::labels::{self, AdvancedFeature};
 use crate::model::prefs::{Page, Prefs, UiMode, Zoom, ZoomStep};
 use crate::model::profiles::Phase;
-use crate::model::service::{ServiceAction, ServiceManager, ServiceSnapshot};
+use crate::model::service::{
+    ServiceAction, ServiceFailure, ServiceManager, ServiceSnapshot, Watch,
+};
 use crate::theme::{self, ActiveTheme, TextRole, TextStyleExt, Theme};
 
 const WIKI: &str = "https://github.com/ealtun21/resonance/wiki";
 const ROADMAP: &str = "https://github.com/ealtun21/resonance/blob/master/docs/ROADMAP.md";
-const NO_MANAGER: &str =
-    "systemctl --user is not available — start the daemon by running `resonanced`";
+/// The DSP load changes with every meter frame, and each new figure redraws the window.
+const LOAD_INTERVAL: Duration = Duration::from_secs(1);
 const NO_PHASE: &str = "Connect the daemon to change the EQ phase mode.";
 
 const FEATURES: [(AdvancedFeature, &str); 5] = [
@@ -68,21 +71,6 @@ fn linear_latency_ms(state: &DaemonState) -> f64 {
     format::frames_to_ms(frames, rate)
 }
 
-const fn is_tray_action(action: ServiceAction) -> bool {
-    match action {
-        ServiceAction::StartTray
-        | ServiceAction::StopTray
-        | ServiceAction::EnableTrayAutostart
-        | ServiceAction::DisableTrayAutostart => true,
-        ServiceAction::Start
-        | ServiceAction::Stop
-        | ServiceAction::Restart
-        | ServiceAction::EnableAutostart
-        | ServiceAction::DisableAutostart
-        | ServiceAction::Install => false,
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Lamp {
     On,
@@ -96,7 +84,7 @@ fn daemon_line(
     connected: bool,
     busy: Option<ServiceAction>,
 ) -> (Lamp, String) {
-    match busy.filter(|action| !is_tray_action(*action)) {
+    match busy.filter(|action| !action.is_tray()) {
         Some(ServiceAction::Start) => return (Lamp::Busy, "Daemon starting…".into()),
         Some(_) => return (Lamp::Busy, "Daemon working…".into()),
         None => {}
@@ -122,6 +110,7 @@ fn daemon_line(
 struct Load {
     app: AppHandle,
     shown: String,
+    updated: Option<Instant>,
 }
 
 impl Render for Load {
@@ -152,11 +141,21 @@ impl Setup {
         );
         // tray.toml can be changed by others: read it again each time the page is opened.
         let mut shown = app.read(cx).page() == Page::Setup;
+        if shown {
+            app.update(cx, |s| s.model.watch_services(Watch::On));
+        }
         app.subscribe_in(window, cx, move |this, changes, _, cx| {
             if changes.contains(Changes::PREFS) {
                 let now = this.app.read(cx).page() == Page::Setup;
-                if now && !shown {
-                    this.app.update(cx, |s| s.model.reload_tray());
+                if now != shown {
+                    this.app.update(cx, |s| {
+                        if now {
+                            s.model.reload_tray();
+                            s.model.watch_services(Watch::On);
+                        } else {
+                            s.model.watch_services(Watch::Off);
+                        }
+                    });
                 }
                 shown = now;
             }
@@ -164,6 +163,10 @@ impl Setup {
         .detach();
         let load = cx.new(|cx| {
             cx.observe(app.meters(), |this: &mut Load, meters, cx| {
+                if this.updated.is_some_and(|at| at.elapsed() < LOAD_INTERVAL) {
+                    return;
+                }
+                this.updated = Some(Instant::now());
                 let load = meters.read(cx).frame.meters.dsp_load;
                 let text = format::load(load).trim_start().to_owned();
                 if text != this.shown {
@@ -175,6 +178,7 @@ impl Setup {
             Load {
                 app: app.clone(),
                 shown: String::new(),
+                updated: None,
             }
         });
         Self {
@@ -394,7 +398,11 @@ impl Setup {
                 busy.is_some(),
             ))
             .child(self.service_button("daemon-stop", "Stop", ServiceAction::Stop, busy.is_some()));
-        let card = card("Daemon", cx).child(status).child(buttons);
+        let failure = model.service_failure().filter(|f| !f.action.is_tray());
+        let card = card("Daemon", cx)
+            .child(status)
+            .child(buttons)
+            .children(failure.map(|failure| failure_line(failure, cx)));
         match manager {
             Some(ServiceManager::Available(state)) => {
                 let app = self.app.clone();
@@ -417,7 +425,9 @@ impl Setup {
                     cx,
                 ))
             }
-            Some(ServiceManager::Missing) => card.child(note(NO_MANAGER, cx)),
+            Some(ServiceManager::Missing) => {
+                card.child(note(service::manager_unavailable_message(), cx))
+            }
             None => card,
         }
     }
@@ -430,7 +440,7 @@ impl Setup {
         let tray = model.service().map(|s| s.tray);
         let running = tray.is_some_and(|s| s.running);
         let (lamp, text) = match (busy, tray) {
-            (Some(action), _) if is_tray_action(action) => (Lamp::Busy, "Tray working…"),
+            (Some(action), _) if action.is_tray() => (Lamp::Busy, "Tray working…"),
             (_, None) => (Lamp::Busy, "Checking the tray…"),
             (_, Some(_)) if running => (Lamp::On, "Tray running"),
             (_, Some(_)) => (Lamp::Off, "Tray stopped"),
@@ -544,6 +554,12 @@ impl Setup {
 
         card("Tray", cx)
             .child(head)
+            .children(
+                model
+                    .service_failure()
+                    .filter(|f| f.action.is_tray())
+                    .map(|failure| failure_line(failure, cx)),
+            )
             .child(at_login)
             .child(kit::with_tooltip(
                 with_gui,
@@ -665,6 +681,15 @@ fn note(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
         .child(text.into())
 }
 
+/// Why the last action did not work; what the system said is in the tooltip.
+fn failure_line(failure: &ServiceFailure, cx: &App) -> gpui::Stateful<gpui::Div> {
+    let line = note(failure.text(), cx)
+        .id("service-failure")
+        .debug_selector(|| "service-failure".into())
+        .text_color(cx.theme().cut);
+    kit::with_tooltip(line, failure.detail.clone().map(Into::into), cx)
+}
+
 fn status_line(lamp: Lamp, text: String, cx: &App) -> gpui::Div {
     let t = cx.theme();
     let color = match lamp {
@@ -768,6 +793,8 @@ impl Render for Setup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::event::AppEvent;
+    use crate::model::service::{ServiceEvent, ServiceRequest};
     use crate::model::session::Session;
     use crate::testing::{self, click, shown};
     use gpui::TestAppContext;
@@ -820,6 +847,36 @@ mod tests {
         cx.run_until_parked();
         assert!(!shown(cx, "feature-slope"));
         assert!(shown(cx, "linear-phase"));
+    }
+
+    #[gpui::test]
+    fn the_services_are_watched_only_while_the_page_is_open(cx: &mut TestAppContext) {
+        let (app, _page, cx) = testing::open(cx, Session::offline(), Setup::new);
+        let mut asked = |page| {
+            cx.update(|_, cx| app.update(cx, |s| s.go_to(page)));
+            cx.run_until_parked();
+            cx.update(|_, cx| app.update(cx, Session::sent_to_services))
+        };
+        assert_eq!(asked(Page::Mixer), []);
+        assert_eq!(asked(Page::Setup), [ServiceRequest::Watch(Watch::On)]);
+        assert_eq!(asked(Page::Setup), []);
+        assert_eq!(asked(Page::Equalize), [ServiceRequest::Watch(Watch::Off)]);
+        assert_eq!(asked(Page::Mixer), []);
+    }
+
+    #[gpui::test]
+    fn a_failed_action_stays_on_the_page_until_the_next_one(cx: &mut TestAppContext) {
+        let (app, _page, cx) = testing::open(cx, Session::offline(), Setup::new);
+        let failed = ServiceEvent::Finished {
+            action: ServiceAction::Restart,
+            result: Err(std::io::Error::other("systemctl restart: no bus")),
+        };
+        cx.update(|_, cx| app.update(cx, |s| s.apply_event(AppEvent::Service(failed))));
+        cx.run_until_parked();
+        assert!(shown(cx, "service-failure"));
+        click(cx, "daemon-restart");
+        cx.run_until_parked();
+        assert!(!shown(cx, "service-failure"));
     }
 
     #[test]

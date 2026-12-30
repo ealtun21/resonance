@@ -3,7 +3,7 @@
 use crate::singleton;
 use crate::tray::{self, Ui};
 use std::io;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 pub const TRAY_INSTANCE: &str = "resonance-tray";
 pub const GUI_INSTANCE: &str = "resonance-gui";
@@ -29,6 +29,10 @@ pub fn status() -> TrayStatus {
 }
 
 fn spawn_detached(cmd: &mut Command) -> io::Result<()> {
+    spawn_child(cmd).map(drop)
+}
+
+fn spawn_child(cmd: &mut Command) -> io::Result<Child> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -47,7 +51,7 @@ fn spawn_detached(cmd: &mut Command) -> io::Result<()> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
     }
-    cmd.spawn().map(|_| ())
+    cmd.spawn()
 }
 
 /// Spawn the tray if it is not already running. Idempotent.
@@ -55,10 +59,19 @@ fn spawn_detached(cmd: &mut Command) -> io::Result<()> {
 /// # Errors
 /// Returns an error if the tray binary cannot be spawned.
 pub fn start() -> io::Result<()> {
+    spawn().map(drop)
+}
+
+/// Like [`start`], for a caller that outlives the tray: it gets the child, if one
+/// was started, and must wait for it, or the tray stays a zombie once it ends.
+///
+/// # Errors
+/// Returns an error if the tray binary cannot be spawned.
+pub fn spawn() -> io::Result<Option<Child>> {
     if is_running() {
-        return Ok(());
+        return Ok(None);
     }
-    spawn_detached(&mut Command::new(tray::tray_bin()))
+    spawn_child(&mut Command::new(tray::tray_bin())).map(Some)
 }
 
 /// Stop a running tray. `Ok(false)` if none was running.

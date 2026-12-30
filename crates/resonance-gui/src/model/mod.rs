@@ -30,7 +30,7 @@ use prefs::Prefs;
 use profiles::{IrRef, Phase, SavedProfile, with_causes};
 use resonance_ipc::tray::TrayConfig;
 use resonance_ipc::{AbSlot, Command, DaemonState, Meters};
-use service::{ServiceAction, ServiceEvent, ServiceRequest, ServiceSnapshot};
+use service::{ServiceAction, ServiceEvent, ServiceFailure, ServiceRequest, ServiceSnapshot};
 use startup::RunMode;
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -195,8 +195,8 @@ pub(crate) struct Model {
 
     service: Option<ServiceSnapshot>,
     service_busy: Option<ServiceAction>,
-    /// Why the daemon did not start, until it does.
-    start_error: Option<String>,
+    /// The last daemon or tray action that failed, until the next one.
+    service_failure: Option<ServiceFailure>,
     tray: TrayConfig,
     /// Tray settings the service thread has not written yet.
     tray_saves: usize,
@@ -207,6 +207,10 @@ pub(crate) struct Model {
     dirty: bool,
     /// Whether `dirty` waits for a comparison with the saved file.
     unsure: bool,
+    /// The load whose profile only the daemon names, while the sound differs from its file. The
+    /// daemon hears of no save under a new name and of no undo past a load, so that profile
+    /// may be the wrong one to save over.
+    doubtful: Option<u64>,
     /// Counts edits, so a save only clears `dirty` if nothing changed meanwhile.
     revision: u64,
 
@@ -286,13 +290,14 @@ impl Model {
             hold: Hold::Free,
             service: None,
             service_busy: None,
-            start_error: None,
+            service_failure: None,
             tray: TrayConfig::default(),
             tray_saves: 0,
             selected: 0,
             lock: None,
             history: History::default(),
             dirty: false,
+            doubtful: None,
             unsure: false,
             revision: 0,
             dialog: None,
@@ -479,7 +484,9 @@ impl Model {
                 raw,
                 print: None,
             }));
-            self.start_error = None;
+            if self.start_failure().is_some() {
+                self.service_failure = None;
+            }
             self.changes |= Changes::CONNECTION;
             self.request(Request::RefreshPresets);
             // Which sound plays after the loss is anyone's guess.
@@ -521,12 +528,9 @@ impl Model {
                 if self.service_busy == Some(action) {
                     self.service_busy = None;
                 }
-                if action == ServiceAction::Start {
-                    self.start_error = result.as_ref().err().map(|e| with_causes(e));
-                }
                 match result {
                     Ok(()) => self.say(action.done_text()),
-                    Err(e) => self.fail(action.failed_text(), &e),
+                    Err(e) => self.service_failed(ServiceFailure::of_action(action, &e)),
                 }
             }
             // Silent when it worked: nobody asked, and it may have been running already.
@@ -534,9 +538,8 @@ impl Model {
                 if self.service_busy == Some(ServiceAction::Start) {
                     self.service_busy = None;
                 }
-                self.start_error = result.as_ref().err().map(|e| with_causes(e));
                 if let Err(e) = result {
-                    self.fail(ServiceAction::Start.failed_text(), &e);
+                    self.service_failed(ServiceFailure::at_launch(&e));
                 }
             }
             ServiceEvent::TraySaved(result) => {
@@ -547,6 +550,12 @@ impl Model {
             }
         }
         self.changes |= Changes::SERVICE;
+    }
+
+    fn service_failed(&mut self, failure: ServiceFailure) {
+        eprintln!("GUI: {}", failure.full_text());
+        self.say_error(failure.text());
+        self.service_failure = Some(failure);
     }
 
     // ── Read access ──────────────────────────────────────────────────────────
@@ -574,9 +583,15 @@ impl Model {
         self.service.as_ref()
     }
 
+    /// The last daemon or tray action, if it failed.
+    pub(crate) const fn service_failure(&self) -> Option<&ServiceFailure> {
+        self.service_failure.as_ref()
+    }
+
     /// Why the last attempt to start the daemon failed, until it runs.
-    pub(crate) fn start_error(&self) -> Option<&str> {
-        self.start_error.as_deref()
+    pub(crate) fn start_failure(&self) -> Option<&ServiceFailure> {
+        self.service_failure()
+            .filter(|failure| failure.action == ServiceAction::Start)
     }
 
     /// The daemon or tray action still running.
@@ -594,6 +609,11 @@ impl Model {
 
     pub(crate) const fn is_dirty(&self) -> bool {
         self.dirty
+    }
+
+    /// Whether the sound is known to belong to the current profile.
+    pub(crate) fn trusts_profile(&self) -> bool {
+        self.doubtful != Some(self.load)
     }
 
     pub(crate) const fn slot_content(&self, slot: AbSlot) -> SlotContent {

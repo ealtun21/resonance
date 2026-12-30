@@ -16,15 +16,17 @@ mod shell;
 mod testing;
 mod theme;
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext, Bounds, Pixels, Size, TitlebarOptions, WindowBounds, WindowDecorations,
-    WindowOptions, px, size,
+    App, AppContext, Bounds, KeyBinding, Menu, MenuItem, Pixels, Size, TitlebarOptions,
+    WindowBounds, WindowDecorations, WindowOptions, actions, px, size,
 };
 
 use app::AppHandle;
@@ -49,6 +51,8 @@ const OPEN_NAMES: &str = "settings, help, manage, browse, customize, load-preset
                           load-measurement, import-target, export, confirm";
 /// How often the window looks for a second launch asking it to come forward.
 const RAISE_POLL: Duration = Duration::from_millis(250);
+
+actions!(resonance, [Quit]);
 
 fn main() -> ExitCode {
     // First, and without the UI framework: the packaging scripts call it where there
@@ -81,9 +85,11 @@ fn main() -> ExitCode {
         },
     };
     let single = instance.is_some();
-    run(move |cx| open_app(startup, single, cx));
+    let exit = Rc::new(Cell::new(ExitCode::SUCCESS));
+    let outcome = exit.clone();
+    run(move |cx| open_app(startup, single, outcome, cx));
     drop(instance);
-    ExitCode::SUCCESS
+    exit.get()
 }
 
 /// `--dump-iconset <dir>`: write the icon files a macOS or Windows package is built from.
@@ -114,7 +120,31 @@ fn run(open: impl FnOnce(&mut App) + 'static) {
         });
 }
 
-fn open_app(mut startup: Startup, single: bool, cx: &mut App) {
+/// The menu at the top of a Mac's screen. Quitting asks about unsaved changes, as the close
+/// button does.
+fn app_menu(cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| {
+        // The window is busy while it dispatches the key.
+        cx.defer(|cx| {
+            let Some(window) = cx.windows().first().copied() else {
+                cx.quit();
+                return;
+            };
+            // Closed in between is as good.
+            let _closed = window.update(cx, |_, window, cx| {
+                window.dispatch_action(Box::new(kit::chrome::CloseWindow), cx);
+            });
+        });
+    });
+    cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+    cx.set_menus([Menu::new("Resonance").items([MenuItem::action("Quit Resonance", Quit)])]);
+}
+
+/// `exit` is what the program ends with once the window is gone, or never came.
+fn open_app(mut startup: Startup, single: bool, exit: Rc<Cell<ExitCode>>, cx: &mut App) {
+    if cfg!(target_os = "macos") {
+        app_menu(cx);
+    }
     let opened = std::env::var(OPEN_ENV)
         .ok()
         .and_then(|name| opened(&name, &mut startup));
@@ -125,8 +155,14 @@ fn open_app(mut startup: Startup, single: bool, cx: &mut App) {
     let size = forced_size
         .or_else(|| remembered_size(app.model(cx).prefs()))
         .unwrap_or(DEFAULT_SIZE);
+    let bounds = Bounds::centered(None, size, cx);
+    let maximized = forced_size.is_none() && app.model(cx).prefs().maximized;
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size, cx))),
+        window_bounds: Some(if maximized {
+            WindowBounds::Maximized(bounds)
+        } else {
+            WindowBounds::Windowed(bounds)
+        }),
         titlebar: Some(TitlebarOptions {
             title: Some("Resonance".into()),
             // macOS draws its traffic lights on our bar. Windows keeps its own title
@@ -161,9 +197,15 @@ fn open_app(mut startup: Startup, single: bool, cx: &mut App) {
     })
     .detach();
     cx.spawn(async move |cx| {
-        let Ok(window) = window.await else {
-            eprintln!("GUI: the window could not be opened");
-            return;
+        let window = match window.await {
+            Ok(window) => window,
+            Err(error) => {
+                let why = format!("{error:#}").replace('\n', " ");
+                eprintln!("GUI: the window could not be opened: {why}");
+                exit.set(ExitCode::FAILURE);
+                cx.update(|cx| cx.quit());
+                return;
+            }
         };
         if !single {
             // Without the instance lock nobody is told to raise this window.
@@ -212,6 +254,30 @@ fn opened(name: &str, startup: &mut Startup) -> Option<Opened> {
 mod tests {
     use super::*;
     use crate::model::prefs::WindowSize;
+    use crate::model::session::Session;
+
+    #[gpui::test]
+    fn quitting_from_the_menu_asks_about_unsaved_changes(cx: &mut gpui::TestAppContext) {
+        let app = testing::app(cx, Session::sample());
+        cx.update(app_menu);
+        let (_shell, cx) = cx.add_window_view(|window, cx| Shell::new(app.clone(), window, cx));
+        cx.run_until_parked();
+        testing::click(cx, "power");
+        cx.simulate_keystrokes("cmd-q");
+        cx.run_until_parked();
+        assert!(testing::shown(cx, "profile-name"));
+        assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
+        cx.simulate_keystrokes("escape");
+
+        testing::click(cx, "power");
+        cx.update(|_, cx| app.update(cx, |session| session.model.undo()));
+        cx.update(|_, cx| cx.dispatch_action(&Quit));
+        cx.run_until_parked();
+        assert!(
+            testing::shown(cx, "profile-name"),
+            "undone is still unsaved"
+        );
+    }
 
     #[test]
     fn a_remembered_size_never_goes_below_the_minimum() {

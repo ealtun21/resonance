@@ -4,7 +4,7 @@ use super::labels::{self, AdvancedFeature, DevicePresence};
 use super::pending::Pending;
 use super::prefs::UiMode;
 use super::profiles::{IrRef, Phase};
-use super::service::{ServiceAction, ServiceManager, ServiceRequest};
+use super::service::{ServiceAction, ServiceManager, ServiceRequest, Watch};
 use super::undo::{Dial, Edit, Snapshot};
 use super::worker::{Op, Request};
 use super::{Changes, Model, Source};
@@ -677,8 +677,16 @@ impl Model {
             return;
         }
         self.service_busy = Some(action);
+        self.service_failure = None;
         self.changes |= Changes::SERVICE;
         self.request_service(ServiceRequest::Run(action));
+    }
+
+    /// Keep the daemon's and the tray's status fresh while something shows it.
+    pub(crate) fn watch_services(&mut self, watch: Watch) {
+        if self.source == Source::Daemon {
+            self.request_service(ServiceRequest::Watch(watch));
+        }
     }
 
     /// The app is starting the daemon itself: no service action until it says how it went.
