@@ -171,6 +171,9 @@ pub(crate) struct Sizes {
     pub(crate) icon_nav: Pixels,
     pub(crate) icon_empty: Pixels,
     pub(crate) dialog_w: Pixels,
+    /// Dialogs that hold a long list, and the most height that list view takes.
+    pub(crate) dialog_wide_w: Pixels,
+    pub(crate) dialog_tall_h: Pixels,
     pub(crate) toast_w: Pixels,
     pub(crate) tooltip_max_w: Pixels,
     /// Narrowest a menu or dropdown list gets.
@@ -492,6 +495,8 @@ const SIZES: Sizes = Sizes {
     icon_nav: px(19.0),
     icon_empty: px(28.0),
     dialog_w: px(420.0),
+    dialog_wide_w: px(640.0),
+    dialog_tall_h: px(560.0),
     toast_w: px(320.0),
     tooltip_max_w: px(280.0),
     menu_min_w: px(168.0),

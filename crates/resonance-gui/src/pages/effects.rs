@@ -128,7 +128,7 @@ impl Effects {
         let app = self.app.clone();
         let reset = Button::new("reset-effects", "Reset all")
             .icon(Icon::ArrowCounterClockwise)
-            .rounded()
+            .pill()
             .tooltip("Turn every effect off and back to 0%")
             .when(state.effects == EffectsState::default(), Button::disabled)
             .on_click(move |_, _, cx| app.update(cx, |session| session.model.reset_effects()));
@@ -164,7 +164,7 @@ impl Effects {
             div().debug_selector(|| "compare".into()).child(
                 Button::new("compare-button", label)
                     .icon(Icon::ArrowsLeftRight)
-                    .rounded(),
+                    .pill(),
             ),
         )
         .align(Align::End)

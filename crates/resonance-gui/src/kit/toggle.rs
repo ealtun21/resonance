@@ -22,6 +22,7 @@ pub(crate) struct Pill {
     on: bool,
     size: ControlSize,
     icon: Option<Icon>,
+    trailing: Option<Icon>,
     swatch: Option<Hsla>,
     disabled: bool,
     tooltip: Option<SharedString>,
@@ -36,6 +37,7 @@ impl Pill {
             on,
             size: ControlSize::H28,
             icon: None,
+            trailing: None,
             swatch: None,
             disabled: false,
             tooltip: None,
@@ -53,6 +55,13 @@ impl Pill {
     #[must_use]
     pub(crate) const fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// An icon after the label: a caret when the pill opens something.
+    #[must_use]
+    pub(crate) const fn trailing_icon(mut self, icon: Icon) -> Self {
+        self.trailing = Some(icon);
         self
     }
 
@@ -140,7 +149,8 @@ impl RenderOnce for Pill {
                     .bg(color)
             }))
             .children(self.icon.map(|glyph| icon(glyph).size(t.size.icon_sm)))
-            .child(self.label);
+            .child(self.label)
+            .children(self.trailing.map(|glyph| icon(glyph).size(t.size.icon_xs)));
         let control = if self.disabled {
             control.opacity(t.disabled_opacity)
         } else {
