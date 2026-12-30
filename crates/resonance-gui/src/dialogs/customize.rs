@@ -12,8 +12,8 @@ use crate::app::AppHandle;
 use crate::curve::{CurvePoint, ViewRange};
 use crate::icons::Icon;
 use crate::kit::{
-    Button, Dialog, DialogAction, Fill, MiniPlot, NumberField, Series, Sign, Slider, TextInput,
-    TextInputState, ValueRange, dialog, format_number,
+    Button, Dialog, DialogAction, Fill, MiniPlot, NumberField, ScrollArea, Series, Sign, Slider,
+    TextInput, TextInputState, ValueRange, dialog, format_number,
 };
 use crate::model::browser::Purpose;
 use crate::model::event::Changes;
@@ -259,11 +259,14 @@ impl Render for Customizer {
                 .tooltip("Delete (user curve) or hide (built-in) the selected target")
                 .on_click(cx.listener(|this, _, window, cx| this.remove(window, cx)))
         });
-        div()
+        let content = div()
             .debug_selector(|| "dialog-customize".into())
             .flex()
             .flex_col()
             .gap(t.space.s12)
+            .p(t.size.focus_ring + t.size.focus_offset)
+            // The scrollbar gets its own lane.
+            .pr(t.space.s10)
             .child(div().text_spec(t.role(TextRole::Help)).child(hint))
             .child(self.preview(cx))
             .child(div().flex().flex_col().gap(t.space.s6).children(sliders))
@@ -288,7 +291,11 @@ impl Render for Customizer {
                     .gap(t.space.s8)
                     .child(import)
                     .children(remove),
-            )
+            );
+        // Scrolls where the window is lower than the content.
+        ScrollArea::new("customizer-scroll")
+            .min_h_0()
+            .child(content)
     }
 }
 

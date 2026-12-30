@@ -441,6 +441,7 @@ impl ReferenceBar {
                         div()
                             .flex()
                             .flex_col()
+                            .min_h_0()
                             .gap(t.space.s8)
                             .w(t.size.dialog_w)
                             .p(t.space.s14)
