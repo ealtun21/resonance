@@ -1,4 +1,5 @@
 mod icons;
+mod kit;
 mod theme;
 
 use gpui::{App, Context, Window, WindowOptions, div, prelude::*};
@@ -34,6 +35,7 @@ fn main() {
             if let Err(error) = theme::init(Theme::default(), cx) {
                 eprintln!("resonance-gui: loading the embedded fonts failed: {error:#}");
             }
+            kit::init(cx);
             cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Placeholder))
                 .detach_and_log_err(cx);
         });

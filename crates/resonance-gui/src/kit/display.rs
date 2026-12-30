@@ -1,0 +1,815 @@
+//! Things that show and group: tag, kicker, card, divider, badge, chip, meter, progress
+//! bar, spinner, empty state, form row and field.
+
+use gpui::{
+    Animation, AnimationExt, AnyElement, App, ClickEvent, Div, ElementId, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement,
+    StyleRefinement, Styled, Transformation, Window, div, linear_color_stop, linear_gradient,
+    percentage, prelude::FluentBuilder, svg,
+};
+
+use super::{OnClick, focus_handle, focus_ring};
+use crate::icons::{Icon, icon};
+use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint};
+
+/// What a status tag says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum TagTone {
+    #[default]
+    Neutral,
+    /// Active, connected, on.
+    Boost,
+    Accent,
+    /// Needs attention.
+    Warn,
+}
+
+/// A small rounded status label: "active", "idle", "mapped to 1 device".
+#[derive(IntoElement)]
+pub(crate) struct Tag {
+    label: SharedString,
+    tone: TagTone,
+}
+
+impl Tag {
+    pub(crate) fn new(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            tone: TagTone::default(),
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn tone(mut self, tone: TagTone) -> Self {
+        self.tone = tone;
+        self
+    }
+}
+
+impl RenderOnce for Tag {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.theme();
+        let (text, border) = match self.tone {
+            TagTone::Neutral => (t.text_muted, t.border),
+            TagTone::Boost => (t.boost, Tint::TagBorder.of(t.boost)),
+            TagTone::Accent => (t.accent, Tint::TagBorder.of(t.accent)),
+            TagTone::Warn => (t.warn, Tint::TagBorder.of(t.warn)),
+        };
+        div()
+            .flex_none()
+            .px(t.space.s8)
+            .py(t.size.border)
+            .rounded(t.radius.card)
+            .border(t.size.border)
+            .border_color(border)
+            .text_spec(t.role(TextRole::Tag))
+            .text_color(text)
+            .whitespace_nowrap()
+            .child(self.label)
+    }
+}
+
+/// Width of a word space, as a fraction of the font size.
+const WORD_SPACE_EM: f32 = 0.3;
+
+/// The uppercase, letter-spaced section label, with an optional quiet note after it.
+#[derive(IntoElement)]
+pub(crate) struct Kicker {
+    label: SharedString,
+    note: Option<SharedString>,
+}
+
+impl Kicker {
+    /// `label` is shown in capitals whatever its case.
+    pub(crate) fn new(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            note: None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn note(mut self, note: impl Into<SharedString>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+}
+
+impl RenderOnce for Kicker {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.theme();
+        let spec = t.role(TextRole::Kicker);
+        // gpui has no letter spacing: lay the letters out one by one with a gap.
+        let words = self.label.to_uppercase();
+        let words = words.split_whitespace().map(|word| {
+            div().flex().gap(spec.tracking).children(
+                word.chars()
+                    .map(|letter| SharedString::from(letter.to_string())),
+            )
+        });
+        div()
+            .flex()
+            .flex_none()
+            .items_baseline()
+            .gap(t.space.s8)
+            .child(
+                div()
+                    .id("kicker")
+                    .flex()
+                    .gap(spec.size * WORD_SPACE_EM + spec.tracking)
+                    .text_spec(spec)
+                    .whitespace_nowrap()
+                    .role(Role::Label)
+                    .aria_label(self.label.clone())
+                    .children(words),
+            )
+            .children(self.note.map(|note| {
+                div()
+                    .text_spec(t.role(TextRole::Caption))
+                    .whitespace_nowrap()
+                    .child(note)
+            }))
+    }
+}
+
+/// A card: fill, 1 px border, radius 10, an optional head and a body.
+///
+/// Children go into the body. It is a styled element: size it with the usual methods.
+#[derive(IntoElement)]
+pub(crate) struct Card {
+    base: Div,
+    kicker: Option<Kicker>,
+    title: Option<SharedString>,
+    head_right: Vec<AnyElement>,
+    tall: bool,
+    flush: bool,
+    children: Vec<AnyElement>,
+}
+
+impl Card {
+    pub(crate) fn new() -> Self {
+        Self {
+            base: div(),
+            kicker: None,
+            title: None,
+            head_right: Vec::new(),
+            tall: false,
+            flush: false,
+            children: Vec::new(),
+        }
+    }
+
+    /// Adds the head with a kicker at its left.
+    #[must_use]
+    pub(crate) fn kicker(mut self, kicker: Kicker) -> Self {
+        self.kicker = Some(kicker);
+        self
+    }
+
+    /// Adds the head with a plain title at its left instead of a kicker.
+    #[must_use]
+    pub(crate) fn title(mut self, title: impl Into<SharedString>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Adds an element to the right side of the head.
+    #[must_use]
+    pub(crate) fn head_right(mut self, element: impl IntoElement) -> Self {
+        self.head_right.push(element.into_any_element());
+        self
+    }
+
+    /// The 44 px head of the graph card.
+    #[must_use]
+    pub(crate) const fn tall_head(mut self) -> Self {
+        self.tall = true;
+        self
+    }
+
+    /// No body padding: for lists whose rows reach the card edge.
+    #[must_use]
+    pub(crate) const fn flush(mut self) -> Self {
+        self.flush = true;
+        self
+    }
+}
+
+impl Default for Card {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Styled for Card {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.base.style()
+    }
+}
+
+impl ParentElement for Card {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for Card {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.theme();
+        let has_head = self.kicker.is_some() || self.title.is_some() || !self.head_right.is_empty();
+        let head = has_head.then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_between()
+                .gap(t.space.s8)
+                .h(if self.tall {
+                    t.height.head_tall
+                } else {
+                    t.height.head
+                })
+                .px(if self.tall {
+                    t.space.s14
+                } else {
+                    t.space.card_x
+                })
+                .border_b(t.size.border)
+                .border_color(t.border)
+                .children(self.kicker)
+                .children(self.title.map(|title| {
+                    div()
+                        .text_spec(t.role(TextRole::CardTitle))
+                        .whitespace_nowrap()
+                        .child(title)
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t.space.s8)
+                        .children(self.head_right),
+                )
+        });
+        self.base
+            .flex()
+            .flex_col()
+            .bg(t.card)
+            .border(t.size.border)
+            .border_color(t.border)
+            .rounded(t.radius.card)
+            .children(head)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .when(!self.flush, |body| {
+                        body.px(t.space.card_x).py(t.space.card_y)
+                    })
+                    .children(self.children),
+            )
+    }
+}
+
+/// A 1 px line between things.
+#[derive(IntoElement)]
+pub(crate) struct Divider {
+    vertical: bool,
+    length: Option<Pixels>,
+}
+
+impl Divider {
+    /// A full-width line between stacked things.
+    pub(crate) const fn horizontal() -> Self {
+        Self {
+            vertical: false,
+            length: None,
+        }
+    }
+
+    /// A 24 px tall line between inline controls.
+    pub(crate) const fn vertical() -> Self {
+        Self {
+            vertical: true,
+            length: None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn length(mut self, length: Pixels) -> Self {
+        self.length = Some(length);
+        self
+    }
+}
+
+impl RenderOnce for Divider {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.theme();
+        let line = div().flex_none().bg(t.border);
+        if self.vertical {
+            line.w(t.size.border)
+                .h(self.length.unwrap_or(t.size.divider))
+        } else {
+            line.h(t.size.border).map(|line| match self.length {
+                Some(length) => line.w(length),
+                None => line.w_full(),
+            })
+        }
+    }
+}
+
+/// The 26 px accent square with the selected band's number.
+#[derive(IntoElement)]
+pub(crate) struct Badge {
+    label: SharedString,
+}
+
+impl Badge {
+    pub(crate) fn new(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+        }
+    }
+}
+
+impl RenderOnce for Badge {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.theme();
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(t.size.badge)
+            .rounded(t.radius.field)
+            .bg(t.accent)
+            .text_spec(t.role(TextRole::Badge))
+            .child(self.label)
+    }
+}
+
+/// A band chip: index, label and a signed value.
+#[derive(IntoElement)]
+pub(crate) struct Chip {
+    id: ElementId,
+    label: SharedString,
+    index: Option<SharedString>,
+    value: Option<(SharedString, Hsla)>,
+    selected: bool,
+    disabled: bool,
+    on_click: Option<OnClick>,
+}
+
+impl Chip {
+    pub(crate) fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            index: None,
+            value: None,
+            selected: false,
+            disabled: false,
+            on_click: None,
+        }
+    }
+
+    /// The dim number before the label.
+    #[must_use]
+    pub(crate) fn index(mut self, index: usize) -> Self {
+        self.index = Some(index.to_string().into());
+        self
+    }
+
+    /// The value after the label, in `color` (use `Tokens::sign_color` for gains).
+    #[must_use]
+    pub(crate) fn value(mut self, text: impl Into<SharedString>, color: Hsla) -> Self {
+        self.value = Some((text.into(), color));
+        self
+    }
+
+    #[must_use]
+    pub(crate) const fn selected(mut self) -> Self {
+        self.selected = true;
+        self
+    }
+
+    #[must_use]
+    pub(crate) const fn disabled(mut self) -> Self {
+        self.disabled = true;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for Chip {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = focus_handle(&self.id, window, cx);
+        let t = cx.theme();
+        let (border, fill, text) = if self.selected {
+            (t.accent, t.accent_tint(Tint::Active), t.text)
+        } else {
+            (t.border, t.card, t.neutral.s300)
+        };
+        let hover_border = if self.selected {
+            t.accent
+        } else {
+            t.accent_ramp.s700
+        };
+        let radius = t.radius.control;
+        let mono = t.role(TextRole::MonoControl);
+        let control = div()
+            .id(self.id)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(t.space.s7)
+            .h(t.height.input)
+            .px(t.space.s11)
+            .rounded(radius)
+            .border(t.size.border)
+            .border_color(border)
+            .bg(fill)
+            .text_spec(mono)
+            .text_color(text)
+            .whitespace_nowrap()
+            .role(Role::Button)
+            .aria_label(self.label.clone())
+            .aria_selected(self.selected)
+            .children(self.index.map(|index| {
+                div()
+                    .text_size(t.role(TextRole::MonoMeter).size)
+                    .opacity(0.7)
+                    .child(index)
+            }))
+            .child(self.label)
+            .children(
+                self.value
+                    .map(|(value, color)| div().text_color(color).child(value)),
+            );
+        if self.disabled {
+            control.opacity(t.disabled_opacity)
+        } else {
+            control
+                .track_focus(&focus)
+                .cursor_pointer()
+                .hover(|s| s.border_color(hover_border))
+                .when_some(self.on_click, |control, handler| control.on_click(handler))
+                .children(focus_ring(&focus, radius, window, cx))
+        }
+    }
+}
+
+/// A 5 px level bar with the accent gradient and an optional peak-hold tick.
+#[derive(IntoElement)]
+pub(crate) struct Meter {
+    base: Div,
+    level: f32,
+    peak: Option<f32>,
+}
+
+impl Meter {
+    /// `level` is 0..=1 of the bar's length.
+    pub(crate) fn new(level: f32) -> Self {
+        Self {
+            base: div(),
+            level,
+            peak: None,
+        }
+    }
+
+    /// Where the held peak sits, 0..=1.
+    #[must_use]
+    pub(crate) const fn peak(mut self, peak: f32) -> Self {
+        self.peak = Some(peak);
+        self
+    }
+}
+
+impl Styled for Meter {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.base.style()
+    }
+}
+
+impl RenderOnce for Meter {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.theme();
+        let level = self.level.clamp(0.0, 1.0);
+        self.base
+            .relative()
+            .h(t.size.meter)
+            .rounded(t.radius.meter)
+            .bg(t.border)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .w(gpui::relative(level))
+                    .rounded(t.radius.meter)
+                    .bg(linear_gradient(
+                        90.0,
+                        linear_color_stop(t.accent_ramp.s700, 0.0),
+                        linear_color_stop(t.accent, 1.0),
+                    )),
+            )
+            .children(self.peak.map(|peak| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(gpui::relative(peak.clamp(0.0, 1.0)))
+                    .w(t.space.s2)
+                    .ml(-t.space.s2)
+                    .rounded(t.radius.track)
+                    .bg(t.accent_ramp.s200)
+            }))
+    }
+}
+
+/// A 4 px progress bar.
+#[derive(IntoElement)]
+pub(crate) struct ProgressBar {
+    base: Div,
+    fraction: f32,
+}
+
+impl ProgressBar {
+    /// `fraction` is 0..=1.
+    pub(crate) fn new(fraction: f32) -> Self {
+        Self {
+            base: div(),
+            fraction,
+        }
+    }
+}
+
+impl Styled for ProgressBar {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.base.style()
+    }
+}
+
+impl RenderOnce for ProgressBar {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.theme();
+        let fraction = self.fraction.clamp(0.0, 1.0);
+        self.base
+            .id("progress")
+            .relative()
+            .h(t.size.progress)
+            .rounded(t.radius.track)
+            .bg(t.border)
+            .role(Role::ProgressIndicator)
+            .aria_numeric_value(f64::from(fraction))
+            .aria_min_numeric_value(0.0)
+            .aria_max_numeric_value(1.0)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .w(gpui::relative(fraction))
+                    .rounded(t.radius.track)
+                    .bg(t.accent),
+            )
+    }
+}
+
+/// A turning ring for work in progress. Stands still when the system asks for less motion.
+#[derive(IntoElement)]
+pub(crate) struct Spinner {
+    size: Option<Pixels>,
+}
+
+impl Spinner {
+    pub(crate) const fn new() -> Self {
+        Self { size: None }
+    }
+
+    #[must_use]
+    pub(crate) const fn size(mut self, size: Pixels) -> Self {
+        self.size = Some(size);
+        self
+    }
+}
+
+impl Default for Spinner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RenderOnce for Spinner {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.theme();
+        svg()
+            .path(Icon::CircleNotch.path())
+            .flex_none()
+            .size(self.size.unwrap_or(t.size.icon_md))
+            .text_color(t.accent)
+            .with_animation(
+                "spin",
+                Animation::new(t.motion.spinner_turn).repeat(),
+                |ring, turn| ring.with_transformation(Transformation::rotate(percentage(turn))),
+            )
+    }
+}
+
+/// What a list or page shows when it has nothing: an icon, a line, a hint, an action.
+#[derive(IntoElement)]
+pub(crate) struct EmptyState {
+    icon: Icon,
+    title: SharedString,
+    hint: Option<SharedString>,
+    action: Option<AnyElement>,
+}
+
+impl EmptyState {
+    pub(crate) fn new(icon: Icon, title: impl Into<SharedString>) -> Self {
+        Self {
+            icon,
+            title: title.into(),
+            hint: None,
+            action: None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn hint(mut self, hint: impl Into<SharedString>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn action(mut self, action: impl IntoElement) -> Self {
+        self.action = Some(action.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for EmptyState {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.theme();
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(t.space.s6)
+            .p(t.space.page)
+            .child(
+                icon(self.icon)
+                    .size(t.size.icon_empty)
+                    .color(t.neutral.s600),
+            )
+            .child(
+                div()
+                    .mt(t.space.s4)
+                    .text_spec(t.role(TextRole::RowTitle))
+                    .text_color(t.neutral.s200)
+                    .child(self.title),
+            )
+            .children(self.hint.map(|hint| {
+                div()
+                    .max_w(t.size.toast_w)
+                    .text_spec(t.role(TextRole::Help))
+                    .text_center()
+                    .child(hint)
+            }))
+            .children(self.action.map(|action| div().mt(t.space.s8).child(action)))
+    }
+}
+
+/// A settings row: label (and help) at the left, the control at the right.
+#[derive(IntoElement)]
+pub(crate) struct FormRow {
+    label: SharedString,
+    help: Option<SharedString>,
+    children: Vec<AnyElement>,
+}
+
+impl FormRow {
+    pub(crate) fn new(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            help: None,
+            children: Vec::new(),
+        }
+    }
+
+    /// A quiet line under the label.
+    #[must_use]
+    pub(crate) fn help(mut self, help: impl Into<SharedString>) -> Self {
+        self.help = Some(help.into());
+        self
+    }
+}
+
+impl ParentElement for FormRow {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for FormRow {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.theme();
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(t.space.s16)
+            .min_h(t.height.input)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_spec(t.role(TextRole::RowTitle))
+                            .child(self.label),
+                    )
+                    .children(
+                        self.help
+                            .map(|help| div().text_spec(t.role(TextRole::Help)).child(help)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(t.space.s8)
+                    .children(self.children),
+            )
+    }
+}
+
+/// A small label with its control: beside it, or above it when stacked.
+#[derive(IntoElement)]
+pub(crate) struct Field {
+    label: SharedString,
+    stacked: bool,
+    children: Vec<AnyElement>,
+}
+
+impl Field {
+    pub(crate) fn new(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            stacked: false,
+            children: Vec::new(),
+        }
+    }
+
+    /// Puts the label above the control.
+    #[must_use]
+    pub(crate) const fn stacked(mut self) -> Self {
+        self.stacked = true;
+        self
+    }
+}
+
+impl ParentElement for Field {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for Field {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.theme();
+        let label = div()
+            .text_spec(t.role(TextRole::Caption))
+            .text_color(t.neutral.s400)
+            .whitespace_nowrap()
+            .child(self.label);
+        div()
+            .flex()
+            .map(|field| {
+                if self.stacked {
+                    field.flex_col().gap(t.space.s5)
+                } else {
+                    field.flex_none().items_center().gap(t.space.s6)
+                }
+            })
+            .child(label)
+            .children(self.children)
+    }
+}

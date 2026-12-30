@@ -1,0 +1,383 @@
+//! Rows: the list row, the accordion, and the virtualised list for long lists.
+
+use std::ops::Range;
+
+use gpui::{
+    AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder, uniform_list,
+};
+
+use super::scroll::{Bar, ScrollbarState, scrollbar};
+use super::{Handler, IconButton, OnClick, focus_handle, focus_visible};
+use crate::icons::{Icon, icon};
+use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint};
+
+/// A row of a list in a card: icon, title and meta line, a trailing slot, and actions
+/// that appear when the row is hovered or holds keyboard focus.
+#[derive(IntoElement)]
+pub(crate) struct ListRow {
+    id: ElementId,
+    title: SharedString,
+    meta: Option<SharedString>,
+    icon: Option<Icon>,
+    active: bool,
+    muted: bool,
+    last: bool,
+    trailing: Vec<AnyElement>,
+    actions: Vec<AnyElement>,
+    on_click: Option<OnClick>,
+}
+
+impl ListRow {
+    pub(crate) fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            meta: None,
+            icon: None,
+            active: false,
+            muted: false,
+            last: false,
+            trailing: Vec::new(),
+            actions: Vec::new(),
+            on_click: None,
+        }
+    }
+
+    /// The quiet line under the title.
+    #[must_use]
+    pub(crate) fn meta(mut self, meta: impl Into<SharedString>) -> Self {
+        self.meta = Some(meta.into());
+        self
+    }
+
+    #[must_use]
+    pub(crate) const fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// The current item: accent rail, tinted fill, accent icon.
+    #[must_use]
+    pub(crate) const fn active(mut self) -> Self {
+        self.active = true;
+        self
+    }
+
+    /// Greyed title: the thing is muted or switched off.
+    #[must_use]
+    pub(crate) const fn muted(mut self) -> Self {
+        self.muted = true;
+        self
+    }
+
+    /// No line under the row: it is the last one of its card.
+    #[must_use]
+    pub(crate) const fn last(mut self) -> Self {
+        self.last = true;
+        self
+    }
+
+    /// Adds an element that is always shown at the right: a tag, a slider, a toggle.
+    #[must_use]
+    pub(crate) fn trailing(mut self, element: impl IntoElement) -> Self {
+        self.trailing.push(element.into_any_element());
+        self
+    }
+
+    /// Adds an action that shows while the row is hovered or focused. Its width is
+    /// reserved, so nothing moves when it appears.
+    #[must_use]
+    pub(crate) fn action(mut self, element: impl IntoElement) -> Self {
+        self.actions.push(element.into_any_element());
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Box::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for ListRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = focus_handle(&self.id, window, cx);
+        // Tracks whether focus is on one of the actions, to keep them shown.
+        let actions_focus = window
+            .use_keyed_state(
+                ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "actions".into()),
+                cx,
+                |_, cx| cx.focus_handle(),
+            )
+            .read(cx)
+            .clone();
+        let t = cx.theme();
+        let group = SharedString::from(format!("row-{:?}", self.id));
+        let fill = t.accent_tint(Tint::Hover);
+        let clickable = self.on_click.is_some();
+        let revealed = focus.is_focused(window) || actions_focus.contains_focused(window, cx);
+        let title_color = match (self.muted, self.active) {
+            (true, _) => t.text_muted,
+            (false, true) => t.text,
+            (false, false) => t.neutral.s200,
+        };
+        let actions = (!self.actions.is_empty()).then(|| {
+            div()
+                .track_focus(&actions_focus)
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(t.space.s2)
+                .when(!revealed, |actions| {
+                    actions
+                        .opacity(0.0)
+                        .group_hover(group.clone(), |s| s.opacity(1.0))
+                })
+                .children(self.actions)
+        });
+        div()
+            .id(self.id)
+            .group(group.clone())
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(t.space.s11)
+            .pl(t.space.s14 - t.size.border)
+            .pr(t.space.s16)
+            .py(t.space.s9)
+            .when(!self.last, |row| {
+                row.border_b(t.size.border).border_color(t.border)
+            })
+            .when(self.active, |row| row.bg(fill))
+            .role(Role::ListItem)
+            .aria_label(self.title.clone())
+            .aria_selected(self.active)
+            .when_some(self.on_click, |row, handler| {
+                row.track_focus(&focus)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(fill))
+                    .on_click(handler)
+            })
+            .when(self.active, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(t.size.rail_mark)
+                        .bg(t.accent),
+                )
+            })
+            .when(clickable && focus_visible(&focus, window), |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .top(t.size.border)
+                        .left(t.size.border)
+                        .right(t.size.border)
+                        .bottom(t.size.border)
+                        .rounded(t.radius.small)
+                        .border(t.size.focus_ring)
+                        .border_color(t.focus_ring),
+                )
+            })
+            .children(self.icon.map(|glyph| {
+                icon(glyph).size(t.size.icon_lg).color(if self.active {
+                    t.accent
+                } else {
+                    t.neutral.s500
+                })
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_spec(t.role(TextRole::RowTitle))
+                            .text_color(title_color)
+                            .child(self.title),
+                    )
+                    .children(self.meta.map(|meta| {
+                        div()
+                            .truncate()
+                            .text_spec(t.role(TextRole::RowMeta))
+                            .child(meta)
+                    })),
+            )
+            .children(self.trailing)
+            .children(actions)
+    }
+}
+
+/// A head row with a caret that shows or hides a body under it.
+#[derive(IntoElement)]
+pub(crate) struct Accordion {
+    id: ElementId,
+    expanded: bool,
+    label: SharedString,
+    head: Vec<AnyElement>,
+    children: Vec<AnyElement>,
+    on_toggle: Option<Handler<bool>>,
+}
+
+impl Accordion {
+    /// `label` names what the caret opens ("Fidelity details"), for its tooltip.
+    pub(crate) fn new(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        expanded: bool,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            expanded,
+            label: label.into(),
+            head: Vec::new(),
+            children: Vec::new(),
+            on_toggle: None,
+        }
+    }
+
+    /// Adds an element to the head row, before the caret.
+    #[must_use]
+    pub(crate) fn head(mut self, element: impl IntoElement) -> Self {
+        self.head.push(element.into_any_element());
+        self
+    }
+
+    /// Called with the new state when the caret is used.
+    #[must_use]
+    pub(crate) fn on_toggle(
+        mut self,
+        handler: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_toggle = Some(std::rc::Rc::new(handler));
+        self
+    }
+}
+
+impl ParentElement for Accordion {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for Accordion {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.theme();
+        let expanded = self.expanded;
+        let caret = IconButton::new(
+            "caret",
+            if expanded {
+                Icon::CaretUp
+            } else {
+                Icon::CaretDown
+            },
+            self.label,
+        )
+        .when_some(self.on_toggle, |caret, handler| {
+            caret.on_click(move |_, window, cx| handler(&!expanded, window, cx))
+        });
+        div()
+            .id(self.id)
+            .flex()
+            .flex_col()
+            .aria_expanded(expanded)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t.space.s12)
+                    .children(self.head)
+                    .child(caret),
+            )
+            .when(expanded, |accordion| accordion.children(self.children))
+    }
+}
+
+type RenderRows = Box<dyn Fn(Range<usize>, &mut Window, &mut App) -> Vec<AnyElement>>;
+
+/// A list that only builds the rows on screen: for hundreds of equal-height rows.
+///
+/// Give it a height (or let a flex parent size it).
+#[derive(IntoElement)]
+pub(crate) struct VirtualList {
+    base: Div,
+    id: ElementId,
+    count: usize,
+    rows: RenderRows,
+    handle: Option<UniformListScrollHandle>,
+}
+
+impl VirtualList {
+    /// `rows` builds the elements for a range of row indices; every row must have the
+    /// same height.
+    pub(crate) fn new<R: IntoElement>(
+        id: impl Into<ElementId>,
+        count: usize,
+        rows: impl Fn(Range<usize>, &mut Window, &mut App) -> Vec<R> + 'static,
+    ) -> Self {
+        Self {
+            base: div(),
+            id: id.into(),
+            count,
+            rows: Box::new(move |range, window, cx| {
+                rows(range, window, cx)
+                    .into_iter()
+                    .map(IntoElement::into_any_element)
+                    .collect()
+            }),
+            handle: None,
+        }
+    }
+
+    /// Uses the caller's scroll handle, to scroll to a row in code.
+    #[must_use]
+    pub(crate) fn track(mut self, handle: &UniformListScrollHandle) -> Self {
+        self.handle = Some(handle.clone());
+        self
+    }
+}
+
+impl Styled for VirtualList {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.base.style()
+    }
+}
+
+impl RenderOnce for VirtualList {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let own = window
+            .use_keyed_state(self.id.clone(), cx, |_, _| UniformListScrollHandle::new())
+            .read(cx)
+            .clone();
+        let bar = window.use_keyed_state(self.id.clone(), cx, |_, _| ScrollbarState::default());
+        let handle = self.handle.unwrap_or(own);
+        let base_handle = handle.0.borrow().base_handle.clone();
+        let group = SharedString::from(format!("list-{:?}", self.id));
+        self.base
+            .id(self.id)
+            .group(group.clone())
+            .relative()
+            .flex()
+            .flex_col()
+            .role(Role::List)
+            .child(
+                uniform_list("rows", self.count, self.rows)
+                    .flex_1()
+                    .min_h_0()
+                    .track_scroll(&handle),
+            )
+            .children(scrollbar(Bar::Vertical, &base_handle, &bar, group, cx))
+    }
+}

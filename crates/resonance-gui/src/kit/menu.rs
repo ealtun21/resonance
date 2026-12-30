@@ -1,0 +1,263 @@
+//! Menus: a list of actions that floats from a trigger or from a right click.
+
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window,
+    div, prelude::FluentBuilder,
+};
+
+use super::Callback;
+use super::popover::{Align, Popover, dismiss};
+use super::select::{ListKey, ListNav, Typing, find_typed, list_key, list_row};
+use crate::icons::{Icon, icon};
+use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint};
+
+/// One action of a [`Menu`].
+pub(crate) struct MenuItem {
+    label: SharedString,
+    icon: Option<Icon>,
+    danger: bool,
+    disabled: bool,
+    on_click: Option<Callback>,
+}
+
+impl MenuItem {
+    pub(crate) fn new(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            icon: None,
+            danger: false,
+            disabled: false,
+            on_click: None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// In the cut colour: delete, remove.
+    #[must_use]
+    pub(crate) const fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+
+    #[must_use]
+    pub(crate) const fn disabled(mut self) -> Self {
+        self.disabled = true;
+        self
+    }
+
+    /// Runs after the menu has closed.
+    #[must_use]
+    pub(crate) fn on_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+enum Entry {
+    Separator,
+    Item(usize, MenuItem),
+}
+
+/// A menu of actions on a trigger element: a "more" button, or with `.context()` any
+/// element that is right-clicked.
+///
+/// Up and Down move, Enter or Space runs the action, typing jumps to it, Escape closes.
+#[derive(IntoElement)]
+pub(crate) struct Menu {
+    base: Div,
+    id: ElementId,
+    trigger: AnyElement,
+    entries: Vec<Entry>,
+    count: usize,
+    align: Align,
+    context: bool,
+}
+
+impl Menu {
+    pub(crate) fn new(id: impl Into<ElementId>, trigger: impl IntoElement) -> Self {
+        Self {
+            base: div(),
+            id: id.into(),
+            trigger: trigger.into_any_element(),
+            entries: Vec::new(),
+            count: 0,
+            align: Align::Start,
+            context: false,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn item(mut self, item: MenuItem) -> Self {
+        self.entries.push(Entry::Item(self.count, item));
+        self.count += 1;
+        self
+    }
+
+    /// A thin line between groups of actions.
+    #[must_use]
+    pub(crate) fn separator(mut self) -> Self {
+        self.entries.push(Entry::Separator);
+        self
+    }
+
+    /// Which edge of the trigger the menu lines up with (`End` for a button at the right
+    /// of a row).
+    #[must_use]
+    pub(crate) const fn align(mut self, align: Align) -> Self {
+        self.align = align;
+        self
+    }
+
+    /// Opens on a right click, at the pointer.
+    #[must_use]
+    pub(crate) const fn context(mut self) -> Self {
+        self.context = true;
+        self
+    }
+}
+
+impl Styled for Menu {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.base.style()
+    }
+}
+
+impl RenderOnce for Menu {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let nav = window.use_keyed_state(self.id.clone(), cx, |_, _| ListNav::new());
+        let open = Popover::state(self.id.clone(), window, cx)
+            .read(cx)
+            .is_open();
+        if nav.update(cx, |nav, _| nav.just_opened(open)) {
+            nav.update(cx, |nav, _| nav.highlight = None);
+        }
+        let highlight = nav.read(cx).highlight;
+        // The rows that can run, in order, with what typing matches and what they do.
+        let actions: Rc<Vec<(usize, SharedString, Option<Callback>)>> = Rc::new(
+            self.entries
+                .iter()
+                .filter_map(|entry| match entry {
+                    Entry::Item(index, item) if !item.disabled => {
+                        Some((*index, item.label.clone(), item.on_click.clone()))
+                    }
+                    Entry::Item(..) | Entry::Separator => None,
+                })
+                .collect(),
+        );
+        let run = {
+            let actions = Rc::clone(&actions);
+            move |index: usize, window: &mut Window, cx: &mut App| {
+                dismiss(window, cx);
+                let action = actions.iter().find(|(row, ..)| *row == index);
+                if let Some((_, _, Some(action))) = action {
+                    action(window, cx);
+                }
+            }
+        };
+        let patience = cx.theme().motion.type_ahead;
+        let on_key = {
+            let (nav, run) = (nav.clone(), run.clone());
+            move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+                let order: Vec<usize> = actions.iter().map(|(index, ..)| *index).collect();
+                let highlight = nav.read(cx).highlight;
+                let Some(key) = list_key(&event.keystroke, &order, highlight, Typing::Jumps) else {
+                    return;
+                };
+                cx.stop_propagation();
+                let target = match key {
+                    ListKey::Choose => {
+                        if let Some(index) = highlight {
+                            run(index, window, cx);
+                        }
+                        return;
+                    }
+                    ListKey::Highlight(index) => Some(index),
+                    ListKey::Typed(typed) => nav.update(cx, |nav, _| {
+                        let typed = nav.type_ahead(&typed, patience);
+                        find_typed(
+                            actions
+                                .iter()
+                                .map(|(index, label, _)| (*index, label.as_ref())),
+                            typed,
+                        )
+                    }),
+                };
+                if let Some(index) = target {
+                    nav.update(cx, |nav, cx| {
+                        nav.highlight = Some(index);
+                        cx.notify();
+                    });
+                }
+            }
+        };
+        let entries = self.entries;
+        let content = move |_: &mut Window, cx: &mut App| {
+            let t = cx.theme();
+            let rows = entries.into_iter().map(|entry| match entry {
+                Entry::Separator => div()
+                    .flex_none()
+                    .h(t.size.border)
+                    .my(t.space.s4)
+                    .bg(t.border)
+                    .into_any_element(),
+                Entry::Item(index, item) => {
+                    let (text, glyph, tint) = if item.danger {
+                        (t.cut, t.cut, Tint::Active.of(t.cut))
+                    } else {
+                        (t.neutral.s200, t.neutral.s400, t.accent_tint(Tint::Active))
+                    };
+                    let row = list_row(("item", index), highlight == Some(index), tint, cx)
+                        .pr(t.space.s14)
+                        .text_color(text)
+                        .role(Role::MenuItem)
+                        .aria_label(item.label.clone())
+                        .children(
+                            item.icon
+                                .map(|icon_name| icon(icon_name).size(t.size.icon_md).color(glyph)),
+                        )
+                        .child(div().whitespace_nowrap().child(item.label));
+                    if item.disabled {
+                        return row.opacity(t.disabled_opacity).into_any_element();
+                    }
+                    let (nav, run) = (nav.clone(), run.clone());
+                    row.on_mouse_move(move |_, _, cx| {
+                        if nav.read(cx).highlight != Some(index) {
+                            nav.update(cx, |nav, cx| {
+                                nav.highlight = Some(index);
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .on_click(move |_, window, cx| run(index, window, cx))
+                    .into_any_element()
+                }
+            });
+            div()
+                .id("menu")
+                .flex()
+                .flex_col()
+                .min_w(t.size.menu_min_w)
+                .max_h(t.height.menu_max)
+                .p(t.space.s4)
+                .overflow_y_scroll()
+                .text_spec(t.role(TextRole::Control))
+                .role(Role::Menu)
+                .children(rows)
+        };
+        let mut popover = Popover::new(self.id, self.trigger)
+            .align(self.align)
+            .on_key(on_key)
+            .content(content)
+            .when(self.context, Popover::context);
+        *popover.style() = self.base.style().clone();
+        popover
+    }
+}

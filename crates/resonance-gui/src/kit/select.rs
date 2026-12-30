@@ -1,0 +1,730 @@
+//! The dropdown select, and the list navigation it shares with menus.
+
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    App, AppContext, Div, ElementId, Entity, InteractiveElement, IntoElement, KeyDownEvent,
+    Keystroke, ParentElement, Pixels, RenderOnce, Role, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
+};
+
+use super::popover::{Popover, dismiss};
+use super::{Handler, TextInput, TextInputState, focus_handle, focus_ring};
+use crate::icons::{Icon, icon};
+use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint};
+
+/// Keyboard position in an open list, kept while the list's owner is on screen.
+pub(super) struct ListNav {
+    pub(super) highlight: Option<usize>,
+    typed: String,
+    typed_at: Instant,
+    pub(super) scroll: ScrollHandle,
+    was_open: bool,
+}
+
+impl ListNav {
+    pub(super) fn new() -> Self {
+        Self {
+            highlight: None,
+            typed: String::new(),
+            typed_at: Instant::now(),
+            scroll: ScrollHandle::new(),
+            was_open: false,
+        }
+    }
+
+    /// Call on every render; `true` on the render the list opens in.
+    pub(super) fn just_opened(&mut self, open: bool) -> bool {
+        let opened = open && !self.was_open;
+        self.was_open = open;
+        if opened {
+            self.typed.clear();
+        }
+        opened
+    }
+
+    /// Adds a typed character and returns the text to look for. Typing pauses longer than
+    /// `patience` start over.
+    pub(super) fn type_ahead(&mut self, typed: &str, patience: Duration) -> &str {
+        if self.typed_at.elapsed() > patience {
+            self.typed.clear();
+        }
+        self.typed_at = Instant::now();
+        self.typed.push_str(&typed.to_lowercase());
+        &self.typed
+    }
+}
+
+/// What a key press does in an open list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ListKey {
+    /// Move the highlight to this row.
+    Highlight(usize),
+    /// Choose the highlighted row.
+    Choose,
+    /// A character to search the labels for.
+    Typed(String),
+}
+
+/// How typing is read while a list is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Typing {
+    /// Letters jump to the row that starts with them; Space chooses.
+    Jumps,
+    /// Letters go to the search field.
+    Searches,
+}
+
+/// Reads a key press against the rows that can be highlighted (`rows`, in display order)
+/// and the current highlight.
+pub(super) fn list_key(
+    keystroke: &Keystroke,
+    rows: &[usize],
+    highlight: Option<usize>,
+    typing: Typing,
+) -> Option<ListKey> {
+    let m = keystroke.modifiers;
+    if m.control || m.alt || m.platform {
+        return None;
+    }
+    let position = highlight.and_then(|row| rows.iter().position(|candidate| *candidate == row));
+    let at = |index: usize| rows.get(index).copied().map(ListKey::Highlight);
+    match keystroke.key.as_str() {
+        "down" => at(position.map_or(0, |p| (p + 1).min(rows.len().saturating_sub(1)))),
+        "up" => at(position.map_or(rows.len().saturating_sub(1), |p| p.saturating_sub(1))),
+        "home" | "pageup" => at(0),
+        "end" | "pagedown" => at(rows.len().saturating_sub(1)),
+        "enter" => Some(ListKey::Choose),
+        "space" if typing == Typing::Jumps => Some(ListKey::Choose),
+        _ if typing == Typing::Jumps => keystroke
+            .key_char
+            .clone()
+            .filter(|typed| typed.chars().all(|c| !c.is_control()) && !typed.is_empty())
+            .map(ListKey::Typed),
+        _ => None,
+    }
+}
+
+/// The first of `rows` whose label starts with `typed` (already lower case).
+pub(super) fn find_typed<'a>(
+    rows: impl IntoIterator<Item = (usize, &'a str)>,
+    typed: &str,
+) -> Option<usize> {
+    rows.into_iter()
+        .find(|(_, label)| label.to_lowercase().starts_with(typed))
+        .map(|(row, _)| row)
+}
+
+/// Whether `label` (or its second line) matches a search query.
+fn matches(query: &str, label: &str, meta: Option<&str>) -> bool {
+    let query = query.trim().to_lowercase();
+    query.is_empty()
+        || label.to_lowercase().contains(&query)
+        || meta.is_some_and(|meta| meta.to_lowercase().contains(&query))
+}
+
+/// The row of a floating list: highlight fill, pointer cursor, padding.
+pub(super) fn list_row(
+    id: impl Into<ElementId>,
+    highlighted: bool,
+    tint: gpui::Hsla,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = cx.theme();
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(t.space.s8)
+        .min_h(t.height.menu_row)
+        .px(t.space.s8)
+        .rounded(t.radius.readout)
+        .cursor_pointer()
+        .when(highlighted, |row| row.bg(tint))
+}
+
+/// One choice of a [`Select`].
+pub(crate) struct SelectItem {
+    label: SharedString,
+    meta: Option<SharedString>,
+    icon: Option<Icon>,
+    disabled: bool,
+}
+
+impl SelectItem {
+    pub(crate) fn new(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            meta: None,
+            icon: None,
+            disabled: false,
+        }
+    }
+
+    /// A quiet second line.
+    #[must_use]
+    pub(crate) fn meta(mut self, meta: impl Into<SharedString>) -> Self {
+        self.meta = Some(meta.into());
+        self
+    }
+
+    #[must_use]
+    pub(crate) const fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Shown, but cannot be chosen.
+    #[must_use]
+    pub(crate) const fn disabled(mut self) -> Self {
+        self.disabled = true;
+        self
+    }
+}
+
+enum Entry {
+    Header(SharedString),
+    Item(usize, SelectItem),
+}
+
+/// What the closed select looks like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SelectStyle {
+    /// 32 high, radius 8: the device selector.
+    #[default]
+    Field,
+    /// 28 high, fully rounded: dropdown pills in card heads.
+    Pill,
+    /// 28 high, accent outline, mono text: the band type box.
+    Mono,
+}
+
+struct SelectState {
+    nav: ListNav,
+    search: Option<Entity<TextInputState>>,
+}
+
+/// A dropdown: a trigger showing the current choice and a floating list of all of them.
+///
+/// Up and Down move, Enter chooses, typing jumps to a match (or filters, when
+/// searchable), Escape closes. Size it like any element; it hugs its text by default.
+#[derive(IntoElement)]
+pub(crate) struct Select {
+    base: Div,
+    id: ElementId,
+    selected: Option<usize>,
+    entries: Vec<Entry>,
+    count: usize,
+    placeholder: SharedString,
+    label: Option<SharedString>,
+    style: SelectStyle,
+    leading: Option<Icon>,
+    searchable: bool,
+    disabled: bool,
+    on_change: Option<Handler<usize>>,
+}
+
+impl Select {
+    /// `selected` is the index of the current item, counting items only.
+    pub(crate) fn new(id: impl Into<ElementId>, selected: Option<usize>) -> Self {
+        Self {
+            base: div(),
+            id: id.into(),
+            selected,
+            entries: Vec::new(),
+            count: 0,
+            placeholder: "Choose".into(),
+            label: None,
+            style: SelectStyle::default(),
+            leading: None,
+            searchable: false,
+            disabled: false,
+            on_change: None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn item(mut self, item: SelectItem) -> Self {
+        self.entries.push(Entry::Item(self.count, item));
+        self.count += 1;
+        self
+    }
+
+    /// Adds one plain item per label.
+    #[must_use]
+    pub(crate) fn items<L: Into<SharedString>>(self, labels: impl IntoIterator<Item = L>) -> Self {
+        labels
+            .into_iter()
+            .fold(self, |select, label| select.item(SelectItem::new(label)))
+    }
+
+    /// Starts a section: a small heading above the items that follow.
+    #[must_use]
+    pub(crate) fn section(mut self, title: impl Into<SharedString>) -> Self {
+        self.entries.push(Entry::Header(title.into()));
+        self
+    }
+
+    /// Shown in the trigger while nothing is selected.
+    #[must_use]
+    pub(crate) fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
+        self.placeholder = placeholder.into();
+        self
+    }
+
+    /// What is being chosen, for screen readers.
+    #[must_use]
+    pub(crate) fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    #[must_use]
+    pub(crate) const fn kind(mut self, style: SelectStyle) -> Self {
+        self.style = style;
+        self
+    }
+
+    /// An icon at the start of the trigger.
+    #[must_use]
+    pub(crate) const fn leading_icon(mut self, icon: Icon) -> Self {
+        self.leading = Some(icon);
+        self
+    }
+
+    /// Adds a search field above the list: for long lists.
+    #[must_use]
+    pub(crate) const fn searchable(mut self) -> Self {
+        self.searchable = true;
+        self
+    }
+
+    #[must_use]
+    pub(crate) const fn disabled(mut self) -> Self {
+        self.disabled = true;
+        self
+    }
+
+    /// Called with the index of the chosen item, counting items only.
+    #[must_use]
+    pub(crate) fn on_change(
+        mut self,
+        handler: impl Fn(&usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_change = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl Styled for Select {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.base.style()
+    }
+}
+
+/// The closed control.
+#[allow(clippy::too_many_arguments)]
+fn trigger(
+    style: SelectStyle,
+    text: SharedString,
+    chosen: bool,
+    leading: Option<Icon>,
+    open: bool,
+    radius: Pixels,
+    cx: &App,
+) -> Div {
+    let t = cx.theme();
+    let (height, pad, role, border, color, caret) = match style {
+        SelectStyle::Field => (
+            t.height.input + t.space.s2,
+            t.space.s10,
+            TextRole::Control,
+            t.border,
+            t.neutral.s200,
+            t.size.icon_xs + t.size.border,
+        ),
+        SelectStyle::Pill => (
+            t.size.icon_button,
+            t.space.s10,
+            TextRole::Control,
+            t.border,
+            t.neutral.s200,
+            t.size.icon_xs,
+        ),
+        SelectStyle::Mono => (
+            t.size.icon_button,
+            t.space.s9,
+            TextRole::MonoControl,
+            t.accent_ramp.s800,
+            t.accent_ramp.s200,
+            t.size.icon_xs,
+        ),
+    };
+    let hover = t.accent_ramp.s700;
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(t.space.s8)
+        .h(height)
+        .px(pad)
+        .rounded(radius)
+        .border(t.size.border)
+        .border_color(if open { t.accent } else { border })
+        .text_spec(t.role(role))
+        .text_color(if chosen { color } else { t.text_muted })
+        .when(!open, |trigger| trigger.hover(|s| s.border_color(hover)))
+        .children(leading.map(|glyph| icon(glyph).size(t.size.icon_md).color(t.neutral.s400)))
+        .child(div().flex_1().min_w_0().truncate().child(text))
+        .child(
+            icon(if open { Icon::CaretUp } else { Icon::CaretDown })
+                .size(caret)
+                .color(t.neutral.s500),
+        )
+}
+
+impl RenderOnce for Select {
+    #[allow(clippy::too_many_lines)]
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = focus_handle(&self.id, window, cx);
+        let searchable = self.searchable;
+        let state = window.use_keyed_state(self.id.clone(), cx, |window, cx| SelectState {
+            nav: ListNav::new(),
+            search: searchable.then(|| cx.new(|cx| TextInputState::new(window, cx))),
+        });
+        let popover = Popover::state(self.id.clone(), window, cx);
+        let open = popover.read(cx).is_open();
+        let selected = self.selected;
+        let search = state.read(cx).search.clone();
+        if state.update(cx, |state, _| state.nav.just_opened(open)) {
+            state.update(cx, |state, _| state.nav.highlight = selected);
+            if let Some(search) = &search {
+                search.update(cx, |search, cx| search.set_text("", cx));
+            }
+        }
+        let query = search
+            .as_ref()
+            .map_or_default(|search| search.read(cx).text());
+        let highlight = state.read(cx).nav.highlight;
+        let scroll = state.read(cx).nav.scroll.clone();
+        let t = cx.theme();
+        let radius = match self.style {
+            SelectStyle::Field => t.radius.control,
+            SelectStyle::Pill => t.size.icon_button / 2.0,
+            SelectStyle::Mono => t.radius.field,
+        };
+        let current = self.entries.iter().find_map(|entry| match entry {
+            Entry::Item(index, item) if Some(*index) == selected => Some(item.label.clone()),
+            Entry::Item(..) | Entry::Header(_) => None,
+        });
+        let chosen = current.is_some();
+        let shown = current.unwrap_or_else(|| self.placeholder.clone());
+        let closed = trigger(
+            self.style,
+            shown.clone(),
+            chosen,
+            self.leading,
+            open,
+            radius,
+            cx,
+        );
+        let control = div()
+            .id("trigger")
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .role(Role::ComboBox)
+            .aria_label(self.label.unwrap_or_else(|| self.placeholder.clone()))
+            .aria_value(shown)
+            .aria_expanded(open)
+            .child(closed);
+        if self.disabled {
+            return self
+                .base
+                .flex()
+                .child(control.opacity(t.disabled_opacity))
+                .into_any_element();
+        }
+        let control = control
+            .track_focus(&focus)
+            .cursor_pointer()
+            .children(focus_ring(&focus, radius, window, cx));
+
+        // Rows that can be highlighted, in display order, and what typing matches.
+        let visible = move |entry: &Entry| match entry {
+            Entry::Header(_) => true,
+            Entry::Item(_, item) => matches(&query, &item.label, item.meta.as_deref()),
+        };
+        let rows: Rc<Vec<(usize, usize, SharedString)>> = Rc::new(
+            self.entries
+                .iter()
+                .filter(|entry| visible(entry))
+                .enumerate()
+                .filter_map(|(child, entry)| match entry {
+                    Entry::Item(index, item) if !item.disabled => {
+                        Some((*index, child, item.label.clone()))
+                    }
+                    Entry::Item(..) | Entry::Header(_) => None,
+                })
+                .collect(),
+        );
+        let choose = {
+            let handler = self.on_change;
+            move |index: usize, window: &mut Window, cx: &mut App| {
+                dismiss(window, cx);
+                if let Some(handler) = &handler
+                    && Some(index) != selected
+                {
+                    handler(&index, window, cx);
+                }
+            }
+        };
+        let on_key = {
+            let (state, rows, choose) = (state.clone(), Rc::clone(&rows), choose.clone());
+            let patience = t.motion.type_ahead;
+            let typing = if searchable {
+                Typing::Searches
+            } else {
+                Typing::Jumps
+            };
+            move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+                let order: Vec<usize> = rows.iter().map(|(index, ..)| *index).collect();
+                let highlight = state.read(cx).nav.highlight;
+                let Some(key) = list_key(&event.keystroke, &order, highlight, typing) else {
+                    return;
+                };
+                cx.stop_propagation();
+                let target = match key {
+                    ListKey::Choose => {
+                        if let Some(index) = highlight.filter(|index| order.contains(index)) {
+                            choose(index, window, cx);
+                        }
+                        return;
+                    }
+                    ListKey::Highlight(index) => Some(index),
+                    ListKey::Typed(typed) => state.update(cx, |state, _| {
+                        let typed = state.nav.type_ahead(&typed, patience);
+                        find_typed(
+                            rows.iter()
+                                .map(|(index, _, label)| (*index, label.as_ref())),
+                            typed,
+                        )
+                    }),
+                };
+                let Some(index) = target else {
+                    return;
+                };
+                state.update(cx, |state, cx| {
+                    state.nav.highlight = Some(index);
+                    if let Some((_, child, _)) = rows.iter().find(|(row, ..)| *row == index) {
+                        state.nav.scroll.scroll_to_item(*child);
+                    }
+                    cx.notify();
+                });
+            }
+        };
+        let entries = self.entries;
+        let content = {
+            let state = state.clone();
+            let search = search.clone();
+            move |_: &mut Window, cx: &mut App| {
+                let t = cx.theme();
+                let tint = t.accent_tint(Tint::Active);
+                let none_match = rows.is_empty();
+                let list = entries
+                    .into_iter()
+                    .filter(|entry| visible(entry))
+                    .map(|entry| match entry {
+                        Entry::Header(title) => div()
+                            .flex_none()
+                            .px(t.space.s8)
+                            .pt(t.space.s8)
+                            .pb(t.space.s4)
+                            .text_spec(t.role(TextRole::Caption))
+                            .child(title)
+                            .into_any_element(),
+                        Entry::Item(index, item) => {
+                            let on = Some(index) == selected;
+                            let row = list_row(("item", index), highlight == Some(index), tint, cx)
+                                .role(Role::ListBoxOption)
+                                .aria_label(item.label.clone())
+                                .aria_selected(on)
+                                .children(item.icon.map(|glyph| {
+                                    icon(glyph).size(t.size.icon_md).color(t.neutral.s400)
+                                }))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .when(item.meta.is_some(), |text| text.py(t.space.s5))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_color(if on {
+                                                    t.text
+                                                } else {
+                                                    t.neutral.s200
+                                                })
+                                                .child(item.label),
+                                        )
+                                        .children(item.meta.map(|meta| {
+                                            div()
+                                                .truncate()
+                                                .text_spec(t.role(TextRole::RowMeta))
+                                                .child(meta)
+                                        })),
+                                )
+                                .children(on.then(|| {
+                                    icon(Icon::Check).size(t.size.icon_sm).color(t.accent)
+                                }));
+                            if item.disabled {
+                                return row.opacity(t.disabled_opacity).into_any_element();
+                            }
+                            let (state, choose) = (state.clone(), choose.clone());
+                            row.on_mouse_move(move |_, _, cx| {
+                                if state.read(cx).nav.highlight != Some(index) {
+                                    state.update(cx, |state, cx| {
+                                        state.nav.highlight = Some(index);
+                                        cx.notify();
+                                    });
+                                }
+                            })
+                            .on_click(move |_, window, cx| choose(index, window, cx))
+                            .into_any_element()
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                div()
+                    .flex()
+                    .flex_col()
+                    .text_spec(t.role(TextRole::Control))
+                    .children(search.map(|search| {
+                        div().flex_none().px(t.space.s4).pt(t.space.s4).child(
+                            TextInput::new(&search)
+                                .placeholder("Search")
+                                .leading_icon(Icon::MagnifyingGlass),
+                        )
+                    }))
+                    .child(
+                        div()
+                            .id("list")
+                            .flex()
+                            .flex_col()
+                            .max_h(t.height.menu_max)
+                            .p(t.space.s4)
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .role(Role::ListBox)
+                            .children(list)
+                            .when(none_match, |list| {
+                                list.child(
+                                    div()
+                                        .px(t.space.s8)
+                                        .py(t.space.s6)
+                                        .text_color(t.text_muted)
+                                        .child("Nothing matches"),
+                                )
+                            }),
+                    )
+            }
+        };
+        let search_focus = search.map(|search| search.read(cx).focus_handle().clone());
+        let mut popover = Popover::new(self.id, control)
+            .match_width()
+            .on_key(on_key)
+            .content(content)
+            .when_some(search_focus, Popover::initial_focus);
+        *popover.style() = self.base.style().clone();
+        popover.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::Modifiers;
+
+    use super::*;
+
+    fn key(key: &str, key_char: Option<&str>) -> Keystroke {
+        Keystroke {
+            modifiers: Modifiers::none(),
+            key: key.into(),
+            key_char: key_char.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn arrows_move_over_the_rows_that_can_be_chosen() {
+        // Row 1 is disabled, so the order skips it.
+        let rows = [0, 2, 3];
+        let press =
+            |name: &str, highlight| list_key(&key(name, None), &rows, highlight, Typing::Jumps);
+        assert_eq!(press("down", None), Some(ListKey::Highlight(0)));
+        assert_eq!(press("down", Some(0)), Some(ListKey::Highlight(2)));
+        assert_eq!(press("down", Some(3)), Some(ListKey::Highlight(3)));
+        assert_eq!(press("up", Some(2)), Some(ListKey::Highlight(0)));
+        assert_eq!(press("up", None), Some(ListKey::Highlight(3)));
+        assert_eq!(press("end", Some(0)), Some(ListKey::Highlight(3)));
+        assert_eq!(press("home", Some(3)), Some(ListKey::Highlight(0)));
+        assert_eq!(press("enter", Some(2)), Some(ListKey::Choose));
+        assert_eq!(press("down", Some(1)), Some(ListKey::Highlight(0)));
+        assert_eq!(list_key(&key("down", None), &[], None, Typing::Jumps), None);
+    }
+
+    #[test]
+    fn typing_jumps_or_searches() {
+        let rows = [0, 1];
+        let p = key("p", Some("p"));
+        assert_eq!(
+            list_key(&p, &rows, None, Typing::Jumps),
+            Some(ListKey::Typed("p".into()))
+        );
+        assert_eq!(list_key(&p, &rows, None, Typing::Searches), None);
+        let space = key("space", Some(" "));
+        assert_eq!(
+            list_key(&space, &rows, Some(1), Typing::Jumps),
+            Some(ListKey::Choose)
+        );
+        assert_eq!(list_key(&space, &rows, Some(1), Typing::Searches), None);
+        let with_control = Keystroke {
+            modifiers: Modifiers::control(),
+            ..key("p", Some("p"))
+        };
+        assert_eq!(list_key(&with_control, &rows, None, Typing::Jumps), None);
+        assert_eq!(list_key(&key("f5", None), &rows, None, Typing::Jumps), None);
+    }
+
+    #[test]
+    fn type_ahead_finds_by_prefix_and_starts_over_after_a_pause() {
+        let labels = [
+            (0, "Peaking"),
+            (1, "Low shelf"),
+            (2, "Low pass"),
+            (3, "High shelf"),
+        ];
+        assert_eq!(find_typed(labels, "l"), Some(1));
+        assert_eq!(find_typed(labels, "low p"), Some(2));
+        assert_eq!(find_typed(labels, "x"), None);
+        let mut nav = ListNav::new();
+        assert_eq!(nav.type_ahead("L", Duration::from_secs(60)), "l");
+        assert_eq!(nav.type_ahead("o", Duration::from_secs(60)), "lo");
+        assert_eq!(nav.type_ahead("h", Duration::ZERO), "h");
+        assert!(nav.just_opened(true));
+        assert!(!nav.just_opened(true));
+        assert_eq!(nav.type_ahead("p", Duration::from_secs(60)), "p");
+    }
+
+    #[test]
+    fn search_matches_either_line() {
+        assert!(matches("", "anything", None));
+        assert!(matches("  DAC ", "D1 24-bit DAC", None));
+        assert!(matches("usb", "D1 24-bit DAC", Some("USB · 96 kHz")));
+        assert!(!matches("hdmi", "D1 24-bit DAC", Some("USB · 96 kHz")));
+    }
+}
