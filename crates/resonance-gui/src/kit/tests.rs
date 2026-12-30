@@ -1821,3 +1821,72 @@ fn a_two_way_slider_holds_on_to_zero(cx: &mut TestAppContext) {
     assert!(close(value(cx), 0.0), "{}", value(cx));
     cx.simulate_mouse_up(near(2.0), MouseButton::Left, Modifiers::none());
 }
+
+/// Rows with a number each, one of them open in a field, as in the band editor.
+struct Rows {
+    selected: Option<usize>,
+    log: Rc<RefCell<Vec<String>>>,
+}
+
+#[gpui::test]
+fn a_typed_number_goes_to_its_row_before_the_press_selects_another(cx: &mut TestAppContext) {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let (host, cx) = host(
+        cx,
+        {
+            let log = log.clone();
+            move |_, _| Rows {
+                selected: Some(0),
+                log,
+            }
+        },
+        |state, _, cx| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .flex()
+                .gap(px(20.0))
+                .children(state.selected.map(|index| {
+                    let log = state.log.clone();
+                    marked(
+                        "field",
+                        NumberField::new(("field", index), 1.0, PERCENT).on_change(
+                            move |value, _, _| {
+                                log.borrow_mut().push(format!("row {index} = {value}"));
+                            },
+                        ),
+                    )
+                }))
+                .child(marked("other", div().size(px(30.0))).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|host, _, _, cx| {
+                        host.state.selected = Some(1);
+                        host.state.log.borrow_mut().push("select 1".to_owned());
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element()
+        },
+    );
+    let field = center(cx, "field");
+    double_click(cx, field);
+    cx.simulate_input("33");
+    click(cx, "other");
+    cx.run_until_parked();
+    assert_eq!(*log.borrow(), vec!["row 0 = 33", "select 1"]);
+
+    // Fields that were typed into are let go of when they leave the screen: the log is
+    // held by this test and the host only.
+    let field = center(cx, "field");
+    double_click(cx, field);
+    host.update(cx, |host, cx| {
+        host.state.selected = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_mouse_move(point(px(5.0), px(5.0)), None, Modifiers::none());
+    host.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(Rc::strong_count(&log), 2);
+}

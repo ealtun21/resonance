@@ -419,15 +419,16 @@ impl RenderOnce for NumberField {
             let parse = self.parse;
             // Shared by Enter and by losing focus (Tab, a click elsewhere).
             let commit = Rc::new({
-                let state = state.clone();
+                // Weak: the input keeps these handlers, and the state keeps the input.
+                let state = state.downgrade();
                 move |text: &str, window: &mut Window, cx: &mut App| {
-                    if !state.read(cx).editing {
+                    let was_editing = state.update(cx, |state, cx| {
+                        cx.notify();
+                        std::mem::take(&mut state.editing)
+                    });
+                    if !was_editing.unwrap_or(false) {
                         return;
                     }
-                    state.update(cx, |state, cx| {
-                        state.editing = false;
-                        cx.notify();
-                    });
                     let typed = match &parse {
                         Some(parse) => parse(text),
                         None => parse_number(text),
@@ -439,6 +440,7 @@ impl RenderOnce for NumberField {
             });
             let on_enter = Rc::clone(&commit);
             let (back, back_again) = (focus.clone(), focus.clone());
+            let state = state.downgrade();
             return field
                 .text_color(t.text)
                 // Keeps the box as wide as it was while the text is typed over it.
@@ -462,7 +464,8 @@ impl RenderOnce for NumberField {
                                 })
                                 .on_blur(move |text, window, cx| commit(text, window, cx))
                                 .on_cancel(move |window, cx| {
-                                    state.update(cx, |state, cx| {
+                                    // A field that left the screen has nothing to close.
+                                    let _gone = state.update(cx, |state, cx| {
                                         state.editing = false;
                                         cx.notify();
                                     });

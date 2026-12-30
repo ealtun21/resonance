@@ -219,6 +219,8 @@ pub(crate) struct TextInputState {
     blink_from: Instant,
     /// Set by the element on every render.
     handlers: Handlers,
+    /// Got focus, and the blur handler has not run for it yet.
+    entered: bool,
     _subscriptions: [Subscription; 2],
     _blink: Task<()>,
 }
@@ -258,6 +260,7 @@ impl TextInputState {
             select_on_focus: false,
             blink_from: Instant::now(),
             handlers: Handlers::default(),
+            entered: false,
             _subscriptions: subscriptions,
             _blink: blink,
         }
@@ -320,7 +323,14 @@ impl TextInputState {
             self.selected = 0..self.text.len();
             self.reversed = false;
         }
+        self.entered = true;
         self.touch(cx);
+    }
+
+    /// The blur handler and the text for it, once for each time the field had focus.
+    fn leave(&mut self) -> Option<(Handler<SharedString>, SharedString)> {
+        let handler = self.handlers.blur.clone()?;
+        std::mem::take(&mut self.entered).then(|| (handler, self.text.clone()))
     }
 
     fn blurred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -328,8 +338,7 @@ impl TextInputState {
         self.marked = None;
         self.selected = self.cursor()..self.cursor();
         self.scroll = Pixels::ZERO;
-        if let Some(handler) = self.handlers.blur.clone() {
-            let text = self.text.clone();
+        if let Some((handler, text)) = self.leave() {
             window.defer(cx, move |window, cx| handler(&text, window, cx));
         }
         cx.notify();
@@ -1106,8 +1115,12 @@ impl RenderOnce for TextInput {
             })
             // gpui keeps focus when empty space is clicked; a text field must let go of it.
             .on_mouse_down_out({
-                let focus = focus.clone();
+                let (state, focus) = (state.clone(), focus.clone());
                 move |_, window, cx| {
+                    // Before the press lands: it may replace the field.
+                    if let Some((handler, text)) = state.update(cx, |state, _| state.leave()) {
+                        handler(&text, window, cx);
+                    }
                     if focus.is_focused(window) {
                         window.blur(cx);
                     }
