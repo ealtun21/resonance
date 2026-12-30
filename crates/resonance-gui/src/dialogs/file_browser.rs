@@ -346,7 +346,63 @@ impl FileBrowser {
 
     // ── Rendering ────────────────────────────────────────────────────────────
 
-    fn render_places(&self, browser: &Browser, cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// The path field. At rest a long folder shows its end, which the field cannot do.
+    fn render_path(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let t = cx.theme();
+        let field = TextInput::new(&self.path)
+            .w_full()
+            .size(ControlSize::H28)
+            .label("Folder path")
+            .placeholder("type a path and press Enter")
+            .select_on_focus()
+            .on_submit(cx.listener(|this, text: &SharedString, window, cx| {
+                window.focus(&this.list_focus, cx);
+                this.change(cx, |dialog| dialog.browser.go_to_typed(text));
+            }))
+            .on_cancel({
+                let this = cx.weak_entity();
+                move |window, cx| {
+                    // Gone means the dialog closed in between.
+                    let _gone = this.update(cx, |this, cx| this.reset_path(window, cx));
+                }
+            });
+        let path = self.path.read(cx);
+        let resting = (!path.focus_handle().is_focused(window)).then(|| {
+            // Over the field's own text; it takes no clicks, so they reach the field.
+            div()
+                .absolute()
+                .top(t.size.border)
+                .bottom(t.size.border)
+                .left(t.space.s10 + t.size.border)
+                .right(t.space.s10 + t.size.border)
+                .flex()
+                .items_center()
+                .bg(t.well)
+                .child(
+                    div()
+                        .w_full()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis_start()
+                        .text_spec(t.role(TextRole::ControlLarge))
+                        .text_color(t.text)
+                        .child(path.text()),
+                )
+        });
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .child(field)
+            .children(resting)
+    }
+
+    fn render_places(
+        &self,
+        browser: &Browser,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let t = cx.theme();
         let library = Library::of(&self.purpose);
         let at_root = browser.cwd().parent().is_none();
@@ -381,25 +437,7 @@ impl FileBrowser {
                         });
                     })),
             )
-            .child(
-                TextInput::new(&self.path)
-                    .flex_1()
-                    .min_w_0()
-                    .size(ControlSize::H28)
-                    .label("Folder path")
-                    .placeholder("type a path and press Enter")
-                    .on_submit(cx.listener(|this, text: &SharedString, window, cx| {
-                        window.focus(&this.list_focus, cx);
-                        this.change(cx, |dialog| dialog.browser.go_to_typed(text));
-                    }))
-                    .on_cancel({
-                        let this = cx.weak_entity();
-                        move |window, cx| {
-                            // Gone means the dialog closed in between.
-                            let _gone = this.update(cx, |this, cx| this.reset_path(window, cx));
-                        }
-                    }),
-            )
+            .child(self.render_path(window, cx))
     }
 
     fn reset_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -798,7 +836,7 @@ impl Render for FileBrowser {
             return root;
         };
         let (browser, choice) = (&dialog.browser, dialog.choice());
-        root.child(self.render_places(browser, cx))
+        root.child(self.render_places(browser, window, cx))
             .child(self.render_filter(browser, cx))
             .child(
                 div()
