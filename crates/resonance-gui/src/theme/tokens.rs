@@ -133,6 +133,8 @@ pub(crate) struct Heights {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Sizes {
     pub(crate) icon_button: Pixels,
+    /// The 24 px stepper variant of the icon button.
+    pub(crate) icon_button_small: Pixels,
     pub(crate) badge: Pixels,
     pub(crate) checkbox: Pixels,
     pub(crate) toggle_w: Pixels,
@@ -157,6 +159,8 @@ pub(crate) struct Sizes {
     pub(crate) dot: Pixels,
     pub(crate) swatch: Pixels,
     pub(crate) border: Pixels,
+    /// Length of a vertical divider between inline controls.
+    pub(crate) divider: Pixels,
     pub(crate) focus_ring: Pixels,
     pub(crate) focus_offset: Pixels,
     /// Icon sizes used across the app.
@@ -165,9 +169,17 @@ pub(crate) struct Sizes {
     pub(crate) icon_md: Pixels,
     pub(crate) icon_lg: Pixels,
     pub(crate) icon_nav: Pixels,
+    pub(crate) icon_empty: Pixels,
     pub(crate) dialog_w: Pixels,
     pub(crate) toast_w: Pixels,
     pub(crate) tooltip_max_w: Pixels,
+    /// Narrowest a menu or dropdown list gets.
+    pub(crate) menu_min_w: Pixels,
+    /// Text caret width, and the shortest a scrollbar thumb gets.
+    pub(crate) caret: Pixels,
+    pub(crate) thumb_min: Pixels,
+    /// Pointer travel before a press on a number field counts as a drag.
+    pub(crate) drag_slop: Pixels,
 }
 
 /// Durations and the easing curve.
@@ -184,6 +196,64 @@ pub(crate) struct Motion {
     /// Type-ahead buffer lifetime in lists.
     pub(crate) type_ahead: Duration,
     pub(crate) ease: fn(f32) -> f32,
+}
+
+/// The five control heights of the mockup: 26, 28 (the default), 30, 32 and 34.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ControlSize {
+    H26,
+    #[default]
+    H28,
+    H30,
+    H32,
+    H34,
+}
+
+impl ControlSize {
+    pub(crate) const fn height(self) -> Pixels {
+        match self {
+            Self::H26 => px(26.0),
+            Self::H28 => px(28.0),
+            Self::H30 => px(30.0),
+            Self::H32 => px(32.0),
+            Self::H34 => px(34.0),
+        }
+    }
+
+    /// Horizontal padding of a text button of this height.
+    pub(crate) const fn pad_x(self) -> Pixels {
+        match self {
+            Self::H26 => px(11.0),
+            Self::H28 | Self::H30 => px(12.0),
+            Self::H32 => px(14.0),
+            Self::H34 => px(16.0),
+        }
+    }
+
+    /// 7 up to 28 high, 8 above.
+    pub(crate) const fn radius(self, radii: &Radii) -> Pixels {
+        match self {
+            Self::H26 | Self::H28 => radii.field,
+            Self::H30 | Self::H32 | Self::H34 => radii.control,
+        }
+    }
+
+    /// Horizontal padding of a pill of this height.
+    pub(crate) const fn pill_pad_x(self) -> Pixels {
+        match self {
+            Self::H28 => px(11.0),
+            Self::H26 => px(12.0),
+            Self::H30 | Self::H32 | Self::H34 => px(13.0),
+        }
+    }
+
+    /// 12 px text, 12.5 on the two tall sizes.
+    pub(crate) const fn text(self) -> TextRole {
+        match self {
+            Self::H26 | Self::H28 | Self::H30 => TextRole::Control,
+            Self::H32 | Self::H34 => TextRole::ControlLarge,
+        }
+    }
 }
 
 /// Which embedded face a role uses.
@@ -376,11 +446,12 @@ const HEIGHTS: Heights = Heights {
 
 const SIZES: Sizes = Sizes {
     icon_button: px(28.0),
+    icon_button_small: px(24.0),
     badge: px(26.0),
     checkbox: px(15.0),
     toggle_w: px(34.0),
     toggle_h: px(19.0),
-    toggle_knob: px(13.0),
+    toggle_knob: px(14.0),
     track_thin: px(3.0),
     track: px(4.0),
     knob_small: px(11.0),
@@ -397,6 +468,7 @@ const SIZES: Sizes = Sizes {
     dot: px(6.0),
     swatch: px(10.0),
     border: px(1.0),
+    divider: px(24.0),
     focus_ring: px(2.0),
     focus_offset: px(2.0),
     icon_xs: px(10.0),
@@ -404,9 +476,14 @@ const SIZES: Sizes = Sizes {
     icon_md: px(15.0),
     icon_lg: px(17.0),
     icon_nav: px(19.0),
+    icon_empty: px(28.0),
     dialog_w: px(420.0),
     toast_w: px(320.0),
     tooltip_max_w: px(280.0),
+    menu_min_w: px(168.0),
+    caret: px(1.5),
+    thumb_min: px(24.0),
+    drag_slop: px(3.0),
 };
 
 const MOTION: Motion = Motion {

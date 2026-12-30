@@ -23,7 +23,8 @@ pub(crate) use color::{
 };
 pub(crate) use palette::{Palette, Ramp, Scheme};
 pub(crate) use tokens::{
-    Family, Heights, Motion, Radii, Sizes, Space, TextRole, TextSpec, TextStyleExt, Tint, Tokens,
+    ControlSize, Family, Heights, Motion, Radii, Sizes, Space, TextRole, TextSpec, TextStyleExt,
+    Tint, Tokens,
 };
 
 /// A selectable look.
