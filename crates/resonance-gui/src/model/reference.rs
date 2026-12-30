@@ -659,6 +659,11 @@ impl ReferenceModel {
     // ── Measurement ────────────────────────────────────────────────────────
     // After `load_measurement` and `clear_measurement` the caller marks a loaded profile unsaved.
 
+    /// Whether a measurement is stored with this profile.
+    pub(crate) fn has_profile_measurement(&self, profile: &str) -> bool {
+        self.state.has_profile_measurement(profile)
+    }
+
     pub(crate) fn measurement_name(&self) -> Option<&str> {
         self.state
             .measurement
