@@ -555,6 +555,9 @@ const WARN: Srgb = Srgb::hex(0x00c9_a15c);
 /// Contrast a semantic text colour must reach before it is adjusted, and the target.
 const READABLE_FLOOR: f64 = 3.0;
 const READABLE_TARGET: f64 = 4.5;
+const WHITE: Srgb = Srgb::new(255, 255, 255);
+/// The switch knob is white; an accent paler than this contrast gets a dark one.
+const KNOB_FLOOR: f64 = 2.0;
 
 impl Tokens {
     /// Resolves a raw palette. Two things differ from the tables on purpose:
@@ -607,9 +610,13 @@ impl Tokens {
             cut: readable(palette.cut).into(),
             highlight: readable(palette.highlight).into(),
             warn: readable(WARN).into(),
-            focus_ring: accent,
+            focus_ring: readable(palette.accent).into(),
             on_accent: contrast_color(accent),
-            knob_on: Srgb::new(255, 255, 255).into(),
+            knob_on: if WHITE.contrast(palette.accent) < KNOB_FLOOR {
+                contrast_color(accent)
+            } else {
+                WHITE.into()
+            },
             radius: RADII,
             space: SPACE,
             height: HEIGHTS,
@@ -845,6 +852,36 @@ mod tests {
             assert!((alpha * 100.0 - percent as f32).abs() < 0.01, "{tint:?}");
         }
         assert_eq!(srgb(t.accent_tint(Tint::Active)), srgb(t.accent));
+    }
+
+    fn with_accent(accent: Srgb) -> Tokens {
+        Tokens::resolve(&Palette { accent, ..NOCTURNE })
+    }
+
+    #[test]
+    fn the_focus_ring_shows_with_every_accent() {
+        for (name, palette) in ALL {
+            let t = Tokens::resolve(&palette);
+            let ratio = srgb(t.focus_ring).contrast(srgb(t.card));
+            assert!(ratio >= READABLE_FLOOR, "{name}: {ratio:.2}");
+        }
+        let t = with_accent(Srgb::new(48, 0, 0));
+        assert!(srgb(t.focus_ring).contrast(srgb(t.card)) >= READABLE_FLOOR);
+        // An accent that shows is not touched.
+        assert_eq!(Tokens::default().focus_ring, Tokens::default().accent);
+    }
+
+    #[test]
+    fn the_switch_knob_stands_out_from_its_track() {
+        let white = Srgb::new(255, 255, 255);
+        for (name, palette) in ALL {
+            assert_eq!(srgb(Tokens::resolve(&palette).knob_on), white, "{name}");
+        }
+        for pale in [0x00ff_d0dc, 0x00cb_beff, 0x00ee_eeee] {
+            let t = with_accent(Srgb::hex(pale));
+            let ratio = srgb(t.knob_on).contrast(srgb(t.accent));
+            assert!(ratio >= READABLE_TARGET, "{pale:06x}: {ratio:.2}");
+        }
     }
 
     #[test]

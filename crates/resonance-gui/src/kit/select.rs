@@ -435,7 +435,15 @@ impl RenderOnce for Select {
         let selected = self.selected;
         let search = state.read(cx).search.clone();
         if state.update(cx, |state, _| state.nav.just_opened(open)) {
-            state.update(cx, |state, _| state.nav.highlight = selected);
+            let place = self.entries.iter().position(
+                |entry| matches!(entry, Entry::Item(index, _) if Some(*index) == selected),
+            );
+            state.update(cx, |state, _| {
+                state.nav.highlight = selected;
+                if let Some(place) = place {
+                    state.nav.scroll.scroll_to_item(place);
+                }
+            });
             if let Some(search) = &search {
                 search.update(cx, |search, cx| search.set_text("", cx));
             }

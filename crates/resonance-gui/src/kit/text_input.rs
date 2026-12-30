@@ -219,8 +219,11 @@ pub(crate) struct TextInputState {
     blink_from: Instant,
     /// Set by the element on every render.
     handlers: Handlers,
+    /// Got focus, and the blur handler has not run for it yet.
+    entered: bool,
     _subscriptions: [Subscription; 2],
-    _blink: Task<()>,
+    /// Redraws for the caret, while the field has focus.
+    blink: Option<Task<()>>,
 }
 
 impl TextInputState {
@@ -230,20 +233,6 @@ impl TextInputState {
             cx.on_focus(&focus, window, Self::focused),
             cx.on_blur(&focus, window, Self::blurred),
         ];
-        let interval = cx.theme().motion.caret_blink;
-        let blink = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(interval).await;
-                let alive = this.update(cx, |this, cx| {
-                    if this.blinking(cx) {
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
-        });
         Self {
             focus,
             text: SharedString::default(),
@@ -258,8 +247,9 @@ impl TextInputState {
             select_on_focus: false,
             blink_from: Instant::now(),
             handlers: Handlers::default(),
+            entered: false,
             _subscriptions: subscriptions,
-            _blink: blink,
+            blink: None,
         }
     }
 
@@ -320,16 +310,37 @@ impl TextInputState {
             self.selected = 0..self.text.len();
             self.reversed = false;
         }
+        self.entered = true;
+        let interval = cx.theme().motion.caret_blink;
+        self.blink = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(interval).await;
+                let alive = this.update(cx, |this, cx| {
+                    if this.blinking(cx) {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        }));
         self.touch(cx);
     }
 
+    /// The blur handler and the text for it, once for each time the field had focus.
+    fn leave(&mut self) -> Option<(Handler<SharedString>, SharedString)> {
+        let handler = self.handlers.blur.clone()?;
+        std::mem::take(&mut self.entered).then(|| (handler, self.text.clone()))
+    }
+
     fn blurred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.blink = None;
         self.selecting = false;
         self.marked = None;
         self.selected = self.cursor()..self.cursor();
         self.scroll = Pixels::ZERO;
-        if let Some(handler) = self.handlers.blur.clone() {
-            let text = self.text.clone();
+        if let Some((handler, text)) = self.leave() {
             window.defer(cx, move |window, cx| handler(&text, window, cx));
         }
         cx.notify();
@@ -1106,8 +1117,12 @@ impl RenderOnce for TextInput {
             })
             // gpui keeps focus when empty space is clicked; a text field must let go of it.
             .on_mouse_down_out({
-                let focus = focus.clone();
+                let (state, focus) = (state.clone(), focus.clone());
                 move |_, window, cx| {
+                    // Before the press lands: it may replace the field.
+                    if let Some((handler, text)) = state.update(cx, |state, _| state.leave()) {
+                        handler(&text, window, cx);
+                    }
                     if focus.is_focused(window) {
                         window.blur(cx);
                     }

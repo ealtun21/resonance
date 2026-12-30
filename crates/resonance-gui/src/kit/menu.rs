@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window,
-    div, prelude::FluentBuilder,
+    Point, RenderOnce, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
+    Window, div, prelude::FluentBuilder,
 };
 
 use super::Callback;
@@ -136,9 +136,21 @@ impl RenderOnce for Menu {
         let popover = window.use_keyed_state(self.id.clone(), cx, |_, cx| PopoverState::new(cx));
         let open = popover.read(cx).is_open();
         if nav.update(cx, |nav, _| nav.just_opened(open)) {
-            nav.update(cx, |nav, _| nav.highlight = None);
+            nav.update(cx, |nav, _| {
+                nav.highlight = None;
+                nav.scroll.set_offset(Point::default());
+            });
         }
         let highlight = nav.read(cx).highlight;
+        let scroll = nav.read(cx).scroll.clone();
+        // Where each item is among the rows; separators take a place too.
+        let places: Vec<usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| matches!(entry, Entry::Item(..)))
+            .map(|(place, _)| place)
+            .collect();
         // The rows that can run, in order, with what typing matches and what they do.
         let actions: Rc<Vec<(usize, SharedString, Option<Callback>)>> = Rc::new(
             self.entries
@@ -192,6 +204,9 @@ impl RenderOnce for Menu {
                 if let Some(index) = target {
                     nav.update(cx, |nav, cx| {
                         nav.highlight = Some(index);
+                        if let Some(place) = places.get(index) {
+                            nav.scroll.scroll_to_item(*place);
+                        }
                         cx.notify();
                     });
                 }
@@ -247,6 +262,7 @@ impl RenderOnce for Menu {
                 .max_h(t.height.menu_max)
                 .p(t.space.s4)
                 .overflow_y_scroll()
+                .track_scroll(&scroll)
                 .text_spec(t.role(TextRole::Control))
                 .role(Role::Menu)
                 .children(rows)

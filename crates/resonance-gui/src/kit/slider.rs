@@ -7,10 +7,11 @@
 
 use gpui::{
     AccessibleAction, App, Bounds, DispatchPhase, Div, ElementId, Entity, FocusHandle, Hitbox,
-    HitboxBehavior, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Orientation, ParentElement, Pixels, Point,
-    RenderOnce, Role, ScrollDelta, ScrollEvent, SharedString, Stateful, StatefulInteractiveElement,
-    StyleRefinement, Styled, Window, canvas, div, prelude::FluentBuilder, relative,
+    HitboxBehavior, HoverListenerMode, InteractiveElement, IntoElement, KeyDownEvent, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Orientation, ParentElement, Pixels,
+    Point, RenderOnce, Role, ScrollDelta, ScrollEvent, SharedString, Stateful,
+    StatefulInteractiveElement, StyleRefinement, Styled, Window, canvas, div,
+    prelude::FluentBuilder, relative,
 };
 
 use super::scroll::wheel_is_free;
@@ -35,6 +36,11 @@ impl Step {
     }
 }
 
+/// Whether a key press belongs to a shortcut and not to the focused control.
+pub(crate) const fn is_combination(modifiers: Modifiers) -> bool {
+    modifiers.control || modifiers.alt || modifiers.platform
+}
+
 /// Where a slider's fill starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Fill {
@@ -52,12 +58,18 @@ pub(crate) struct ValueRange {
     max: f64,
     step: f64,
     fine: f64,
+    /// Pixels to either side of the zero mark that count as zero while dragging.
+    zero_reach: f32,
 }
 
 /// Steps one Page Up or Page Down moves.
 const PAGE_STEPS: f64 = 10.0;
 /// Touchpad travel that counts as one wheel notch.
 const WHEEL_NOTCH: f32 = 30.0;
+/// Lines the platforms report for one wheel notch.
+const LINES_PER_NOTCH: f32 = 3.0;
+/// How close to the zero mark, in pixels, a two-way slider snaps to it.
+const ZERO_REACH: f32 = 3.0;
 
 /// Whether two values differ by more than rounding noise.
 pub(crate) fn differs(a: f64, b: f64) -> bool {
@@ -87,6 +99,24 @@ impl ValueRange {
             max,
             step,
             fine: step / 10.0,
+            zero_reach: 0.0,
+        }
+    }
+
+    /// Lets pointer input catch on zero when the fill starts there.
+    const fn catching_zero(mut self, fill: Fill) -> Self {
+        self.zero_reach = match fill {
+            Fill::FromMin => 0.0,
+            Fill::FromZero => ZERO_REACH,
+        };
+        self
+    }
+
+    /// `value`, or zero when it is within reach of the zero mark on a track `track` long.
+    fn catch_zero(self, value: f64, track: f32) -> f64 {
+        match self.zero_fraction() {
+            Some(zero) if (self.fraction(value) - zero).abs() * track <= self.zero_reach => 0.0,
+            Some(_) | None => value,
         }
     }
 
@@ -147,7 +177,8 @@ impl ValueRange {
         if track <= 0.0 {
             return self.clamp(origin);
         }
-        self.snap(origin + f64::from(travel / track) * self.span())
+        let value = self.snap(origin + f64::from(travel / track) * self.span());
+        self.catch_zero(value, track)
     }
 
     /// The value after dragging `travel` pixels from `origin` at `speed` units per pixel.
@@ -190,18 +221,21 @@ impl ValueRange {
     }
 }
 
-/// Whole notches in a wheel event; touchpad pixels add up in `carry` until they make one.
-pub(crate) fn wheel_steps(delta: ScrollDelta, carry: &mut f32) -> f64 {
-    match delta {
-        ScrollDelta::Lines(lines) if lines.y != 0.0 => f64::from(lines.y.signum()),
-        ScrollDelta::Lines(_) => 0.0,
-        ScrollDelta::Pixels(pixels) => {
-            *carry += pixels.y.as_f32();
-            let notches = (*carry / WHEEL_NOTCH).trunc();
-            *carry -= notches * WHEEL_NOTCH;
-            f64::from(notches)
+/// Whole notches in a wheel event; parts of one add up in `carry` (pixels) until they
+/// make one.
+pub(crate) fn wheel_steps(delta: ScrollDelta, step: Step, carry: &mut f32) -> f64 {
+    let (x, y) = match delta {
+        ScrollDelta::Lines(lines) => {
+            let pixels = WHEEL_NOTCH / LINES_PER_NOTCH;
+            (lines.x * pixels, lines.y * pixels)
         }
-    }
+        ScrollDelta::Pixels(pixels) => (pixels.x.as_f32(), pixels.y.as_f32()),
+    };
+    // Linux turns the wheel sideways while Shift is held.
+    *carry += if step == Step::Fine && y == 0.0 { x } else { y };
+    let notches = (*carry / WHEEL_NOTCH).trunc();
+    *carry -= notches * WHEEL_NOTCH;
+    f64::from(notches)
 }
 
 /// What a control keeps to answer the wheel.
@@ -210,13 +244,38 @@ pub(crate) struct Wheel {
     carry: f32,
     /// The pointer was moved onto the control, not the control scrolled under the pointer.
     pointed: bool,
+    /// Where the turns since the last draw brought the value; the drawn one lags behind.
+    ahead: Option<f64>,
 }
 
 impl Wheel {
-    /// Whole steps in a wheel event, or `None` when the event is the page's: the pointer
-    /// only rests here, or the wheel is busy scrolling (`free` is false).
-    pub(crate) fn steps(&mut self, delta: ScrollDelta, free: bool) -> Option<f64> {
-        (self.pointed && free).then(|| wheel_steps(delta, &mut self.carry))
+    /// The values a wheel event moves from and to, or `None` when the event is the page's:
+    /// the pointer only rests here, or the wheel is busy scrolling (`free` is false).
+    /// Needs a draw after it, which calls [`Self::drawn`].
+    pub(crate) fn turn(
+        &mut self,
+        event: &ScrollEvent,
+        free: bool,
+        range: ValueRange,
+        drawn: f64,
+    ) -> Option<(f64, f64)> {
+        if !(self.pointed && free) {
+            return None;
+        }
+        let from = self.ahead.unwrap_or(drawn);
+        let step = Step::for_modifiers(event.modifiers);
+        let steps = wheel_steps(event.delta, step, &mut self.carry);
+        if steps == 0.0 {
+            return Some((from, from));
+        }
+        let to = range.stepped(from, steps, step);
+        self.ahead = Some(to);
+        Some((from, to))
+    }
+
+    /// The control is drawn with the page's value again.
+    pub(crate) const fn drawn(&mut self) {
+        self.ahead = None;
     }
 
     pub(crate) const fn point(&mut self, pointed: bool) {
@@ -268,6 +327,9 @@ struct Drag {
     origin_value: f64,
     origin: Pixels,
     last: f64,
+    /// Another button was used meanwhile. Wayland then stops reporting the left one, so
+    /// only its release ends the drag.
+    chorded: bool,
 }
 
 #[derive(Default)]
@@ -335,7 +397,7 @@ fn pointer_layer(
                     let start = if grabbed || track <= Pixels::ZERO {
                         gesture.value
                     } else {
-                        range.at_fraction(at / track)
+                        range.catch_zero(range.at_fraction(at / track), track.as_f32())
                     };
                     gesture.begin(window, cx);
                     if differs(start, gesture.value) {
@@ -347,6 +409,7 @@ fn pointer_layer(
                             origin_value: start,
                             origin: at,
                             last: start,
+                            chorded: false,
                         });
                         cx.notify();
                     });
@@ -361,7 +424,7 @@ fn pointer_layer(
                     let Some(drag) = state.read(cx).drag else {
                         return;
                     };
-                    if event.pressed_button != Some(MouseButton::Left) {
+                    if event.pressed_button.is_none() && !drag.chorded {
                         // The release was lost (it happened outside the window).
                         state.update(cx, |state, cx| {
                             state.drag = None;
@@ -386,7 +449,15 @@ fn pointer_layer(
                 }
             });
             window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                if event.button != MouseButton::Left {
+                    state.update(cx, |state, _| {
+                        if let Some(drag) = &mut state.drag {
+                            drag.chorded = true;
+                        }
+                    });
                     return;
                 }
                 let drag = state.update(cx, |state, cx| {
@@ -401,6 +472,13 @@ fn pointer_layer(
     )
     .absolute()
     .size_full()
+}
+
+/// Ends the drag of a slider that was disabled under the pointer: its release is not heard.
+fn end_drag(state: &Entity<SliderState>, gesture: Gesture, window: &Window, cx: &mut App) {
+    if let Some(drag) = state.update(cx, |state, _| state.drag.take()) {
+        window.defer(cx, move |window, cx| gesture.end(drag.last, window, cx));
+    }
 }
 
 /// Adds what both sliders share to their root: focus, keys, wheel, accessibility.
@@ -440,6 +518,9 @@ fn slider_root(
         .on_key_down({
             let gesture = gesture.clone();
             move |event: &KeyDownEvent, window, cx| {
+                if is_combination(event.keystroke.modifiers) {
+                    return;
+                }
                 let step = Step::for_modifiers(event.keystroke.modifiers);
                 if let Some(next) = range.key_target(&event.keystroke.key, value, step) {
                     cx.stop_propagation();
@@ -451,6 +532,8 @@ fn slider_root(
             let state = state.clone();
             move |_, _, cx| state.update(cx, |state, _| state.wheel.point(true))
         })
+        // A key press must not take the wheel away from the control under the pointer.
+        .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
         .on_hover({
             let state = state.clone();
             move |hovered, _, cx| {
@@ -463,15 +546,19 @@ fn slider_root(
             let (state, gesture) = (state.clone(), gesture.clone());
             move |event: &ScrollEvent, window, cx| {
                 let free = wheel_is_free(cx);
-                let Some(steps) = state.update(cx, |state, _| state.wheel.steps(event.delta, free))
-                else {
+                let turn = state.update(cx, |state, cx| {
+                    let turn = state.wheel.turn(event, free, range, value);
+                    turn.inspect(|_| cx.notify())
+                });
+                let Some((from, to)) = turn else {
                     return;
                 };
                 cx.stop_propagation();
-                if steps != 0.0 {
-                    let step = Step::for_modifiers(event.modifiers);
-                    gesture.jump(range.stepped(value, steps, step), window, cx);
+                Gesture {
+                    value: from,
+                    ..gesture.clone()
                 }
+                .jump(to, window, cx);
             }
         })
 }
@@ -606,6 +693,7 @@ impl RenderOnce for Slider {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus = focus_handle(&self.id, window, cx);
         let state = window.use_keyed_state(self.id.clone(), cx, |_, _| SliderState::default());
+        state.update(cx, |state, _| state.wheel.drawn());
         let t = cx.theme();
         let (track, knob) = match self.style {
             SliderStyle::Glow => (t.size.track_thin, t.size.knob_small),
@@ -666,7 +754,9 @@ impl RenderOnce for Slider {
             .min_w(knob * 4.0)
             .child(rail);
         if self.disabled {
-            return root.opacity(t.disabled_opacity);
+            let root = root.opacity(t.disabled_opacity);
+            end_drag(&state, self.gesture, window, cx);
+            return root;
         }
         slider_root(
             root,
@@ -681,7 +771,7 @@ impl RenderOnce for Slider {
         .child(pointer_layer(
             Axis::Horizontal,
             knob,
-            self.range,
+            self.range.catching_zero(self.fill),
             self.default,
             focus,
             state,
@@ -785,6 +875,7 @@ impl RenderOnce for VSlider {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus = focus_handle(&self.id, window, cx);
         let state = window.use_keyed_state(self.id.clone(), cx, |_, _| SliderState::default());
+        state.update(cx, |state, _| state.wheel.drawn());
         let t = cx.theme();
         let (track, knob) = (t.size.vtrack_w, t.size.vknob);
         let at = self.range.fraction(self.value);
@@ -844,7 +935,9 @@ impl RenderOnce for VSlider {
             })
             .child(rail);
         if self.disabled {
-            return root.opacity(t.disabled_opacity);
+            let root = root.opacity(t.disabled_opacity);
+            end_drag(&state, self.gesture, window, cx);
+            return root;
         }
         slider_root(
             root,
@@ -859,7 +952,7 @@ impl RenderOnce for VSlider {
         .child(pointer_layer(
             Axis::Vertical,
             knob,
-            self.range,
+            self.range.catching_zero(Fill::FromZero),
             self.default,
             focus,
             state,
@@ -971,21 +1064,41 @@ mod tests {
     fn wheel_notches() {
         let mut carry = 0.0;
         assert_eq!(
-            wheel_steps(ScrollDelta::Lines(point(0.0, 3.0)), &mut carry),
+            wheel_steps(
+                ScrollDelta::Lines(point(0.0, 3.0)),
+                Step::Coarse,
+                &mut carry
+            ),
             1.0
         );
         assert_eq!(
-            wheel_steps(ScrollDelta::Lines(point(0.0, -0.5)), &mut carry),
-            -1.0
+            wheel_steps(
+                ScrollDelta::Lines(point(0.0, -6.0)),
+                Step::Coarse,
+                &mut carry
+            ),
+            -2.0
         );
+        let half = ScrollDelta::Lines(point(0.0, -1.5));
+        assert_eq!(wheel_steps(half, Step::Coarse, &mut carry), 0.0);
+        assert_eq!(wheel_steps(half, Step::Coarse, &mut carry), -1.0);
         assert_eq!(
-            wheel_steps(ScrollDelta::Lines(point(2.0, 0.0)), &mut carry),
+            wheel_steps(
+                ScrollDelta::Lines(point(2.0, 0.0)),
+                Step::Coarse,
+                &mut carry
+            ),
             0.0
         );
         let pixels = |y: f32| ScrollDelta::Pixels(point(px(0.0), px(y)));
-        assert_eq!(wheel_steps(pixels(20.0), &mut carry), 0.0);
-        assert_eq!(wheel_steps(pixels(20.0), &mut carry), 1.0);
-        assert_eq!(wheel_steps(pixels(-70.0), &mut carry), -2.0);
+        assert_eq!(wheel_steps(pixels(20.0), Step::Coarse, &mut carry), 0.0);
+        assert_eq!(wheel_steps(pixels(20.0), Step::Coarse, &mut carry), 1.0);
+        assert_eq!(wheel_steps(pixels(-70.0), Step::Coarse, &mut carry), -2.0);
+        // Sideways turns count with Shift only.
+        let sideways = ScrollDelta::Pixels(point(px(30.0), px(0.0)));
+        let mut carry = 0.0;
+        assert_eq!(wheel_steps(sideways, Step::Coarse, &mut carry), 0.0);
+        assert_eq!(wheel_steps(sideways, Step::Fine, &mut carry), 1.0);
     }
 
     #[test]

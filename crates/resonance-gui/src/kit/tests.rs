@@ -5,15 +5,15 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement, KeyUpEvent,
-    Keystroke, Modifiers, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
-    ScrollDelta, ScrollEvent, ScrollHandle, ScrollStrategy, Styled, TestAppContext,
-    UniformListScrollHandle, VisualTestContext, Window, div, point, px,
+    AnyElement, AppContext, Bounds, Context, Entity, InputEvent, InteractiveElement, IntoElement,
+    KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
+    Render, ScrollDelta, ScrollEvent, ScrollHandle, ScrollStrategy, Styled, TestAppContext,
+    UniformListScrollHandle, VisualTestContext, Window, div, point, prelude::FluentBuilder, px,
 };
 
 use super::{
-    Accordion, Button, Checkbox, Dialog, DialogAction, DialogLayer, IconButton, ListRow, Menu,
-    MenuItem, MiniPlot, NumberField, Pill, PlotFill, Popover, ScrollArea, Segmented, Select,
+    Accordion, Button, Checkbox, Dialog, DialogAction, DialogLayer, Fill, IconButton, ListRow,
+    Menu, MenuItem, MiniPlot, NumberField, Pill, PlotFill, Popover, ScrollArea, Segmented, Select,
     Series, Slider, TextInput, TextInputState, ToastTone, Toggle, VSlider, ValueRange, VirtualList,
     dialog,
 };
@@ -97,6 +97,9 @@ fn wheel(cx: &mut VisualTestContext, at: Point<Pixels>, lines: f32) {
         ..ScrollEvent::default()
     });
 }
+
+/// One notch of the wheel, in the lines the platforms report for it.
+const NOTCH: f32 = 3.0;
 
 fn marked(selector: &'static str, element: impl IntoElement) -> gpui::Div {
     div().debug_selector(|| selector.into()).child(element)
@@ -195,9 +198,9 @@ fn slider_takes_its_value_from_the_press_and_the_total_travel(cx: &mut TestAppCo
     double_click(cx, at(80.0));
     assert!(close(value(cx), 25.0), "double click gave {}", value(cx));
 
-    wheel(cx, at(25.0), 1.0);
+    wheel(cx, at(25.0), NOTCH);
     assert!(close(value(cx), 26.0), "wheel up gave {}", value(cx));
-    wheel(cx, at(25.0), -1.0);
+    wheel(cx, at(25.0), -NOTCH);
     assert!(close(value(cx), 25.0));
 
     // The clicks focused it: the keyboard works from here.
@@ -335,7 +338,7 @@ fn number_field_drags_steps_and_types(cx: &mut TestAppContext) {
 
     // The drag ended far away: the wheel is for the field once the pointer is back on it.
     cx.simulate_mouse_move(at, None, Modifiers::none());
-    wheel(cx, at, 1.0);
+    wheel(cx, at, NOTCH);
     assert!(close(value(cx), 3.8), "wheel gave {}", value(cx));
     cx.simulate_keystrokes("up");
     assert!(close(value(cx), 3.9));
@@ -1478,11 +1481,14 @@ fn the_wheel_scrolls_the_page_past_a_slider(cx: &mut TestAppContext) {
                         .w(px(300.0))
                         .h(px(200.0))
                         .child(div().h(px(250.0)))
-                        .child(Slider::new("slider", state.1, PERCENT).w_full().on_change(
-                            cx.listener(|host, value, _, cx| {
-                                host.state.1 = *value;
-                                cx.notify();
-                            }),
+                        .child(marked(
+                            "slider",
+                            Slider::new("slider", state.1, PERCENT).w_full().on_change(
+                                cx.listener(|host, value, _, cx| {
+                                    host.state.1 = *value;
+                                    cx.notify();
+                                }),
+                            ),
                         ))
                         .child(div().h(px(600.0))),
                 )
@@ -1493,13 +1499,16 @@ fn the_wheel_scrolls_the_page_past_a_slider(cx: &mut TestAppContext) {
     let value = |cx: &mut VisualTestContext| host.read_with(cx, |host, _| host.state.1);
     let hold = cx.update(|_, cx| cx.theme().motion.wheel_hold);
 
-    // The pointer rests at 150 from the top of the area; the slider starts at 250 and
-    // passes under it while the wheel turns.
-    let at = point(px(250.0), px(250.0));
-    cx.simulate_mouse_move(at, None, Modifiers::none());
-    for _ in 0..6 {
-        wheel(cx, at, -1.0);
-    }
+    // The pointer rests; the slider passes under it while the wheel turns.
+    let rest = point(px(250.0), px(206.0));
+    cx.simulate_mouse_move(rest, None, Modifiers::none());
+    let passed = (0..4)
+        .filter(|_| {
+            wheel(cx, rest, -NOTCH);
+            bounds(cx, "slider").contains(&rest)
+        })
+        .count();
+    assert!(passed > 0, "the slider never was under the pointer");
     assert!(
         close(value(cx), 50.0),
         "the slider changed to {}",
@@ -1512,13 +1521,15 @@ fn the_wheel_scrolls_the_page_past_a_slider(cx: &mut TestAppContext) {
     );
 
     // Put the slider under the resting pointer and wait: it still is the page's wheel.
+    let at = point(px(250.0), px(250.0));
+    cx.simulate_mouse_move(at, None, Modifiers::none());
     host.update_in(cx, |host, window, _| {
         host.state.0.set_offset(point(px(0.0), px(-112.0)));
         window.refresh();
     });
     cx.run_until_parked();
     cx.executor().advance_clock(hold * 2);
-    wheel(cx, at, -1.0);
+    wheel(cx, at, -NOTCH);
     assert!(close(value(cx), 50.0));
     let scrolled = offset(cx);
     assert!(scrolled < px(-112.0));
@@ -1530,7 +1541,7 @@ fn the_wheel_scrolls_the_page_past_a_slider(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     cx.simulate_mouse_move(at + point(px(1.0), px(0.0)), None, Modifiers::none());
-    wheel(cx, at, -1.0);
+    wheel(cx, at, -NOTCH);
     assert!(close(value(cx), 50.0));
     host.update_in(cx, |host, window, _| {
         host.state.0.set_offset(point(px(0.0), px(-112.0)));
@@ -1539,11 +1550,633 @@ fn the_wheel_scrolls_the_page_past_a_slider(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.simulate_mouse_move(at, None, Modifiers::none());
     cx.executor().advance_clock(hold * 2);
-    wheel(cx, at, -1.0);
+    wheel(cx, at, -NOTCH);
     assert!(
         close(value(cx), 49.0),
         "wheel down is one step down, got {}",
         value(cx)
     );
     assert_eq!(offset(cx), px(-112.0), "and the page stays");
+}
+
+/// A slider and a number field on the same value, to put both through the same input.
+struct Pair {
+    gesture: Gesture,
+    range: ValueRange,
+    fill: Fill,
+    disabled: bool,
+}
+
+fn pair(
+    cx: &mut TestAppContext,
+    value: f64,
+    range: ValueRange,
+    fill: Fill,
+) -> (Entity<Host<Pair>>, &mut VisualTestContext) {
+    host(
+        cx,
+        move |_, _| Pair {
+            gesture: Gesture {
+                value,
+                ..Gesture::default()
+            },
+            range,
+            fill,
+            disabled: false,
+        },
+        |state, _, cx| {
+            let begin = |host: &mut Host<Pair>, _: &f64, _: &mut Window, _: &mut Context<_>| {
+                host.state.gesture.begins += 1;
+            };
+            let change =
+                |host: &mut Host<Pair>, value: &f64, _: &mut Window, cx: &mut Context<_>| {
+                    host.state.gesture.value = *value;
+                    host.state.gesture.changes.push(*value);
+                    cx.notify();
+                };
+            let end = |host: &mut Host<Pair>, value: &f64, _: &mut Window, _: &mut Context<_>| {
+                host.state.gesture.ends.push(*value);
+            };
+            let value = state.gesture.value;
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .w(px(252.0))
+                .flex()
+                .flex_col()
+                .gap(px(40.0))
+                .child(marked(
+                    "slider",
+                    Slider::new("slider", value, state.range)
+                        .fill(state.fill)
+                        .w_full()
+                        .on_begin(cx.listener(begin))
+                        .on_change(cx.listener(change))
+                        .on_end(cx.listener(end))
+                        .when(state.disabled, Slider::disabled),
+                ))
+                .child(
+                    div().flex().child(marked(
+                        "number",
+                        NumberField::new("number", value, state.range)
+                            .on_begin(cx.listener(begin))
+                            .on_change(cx.listener(change))
+                            .on_end(cx.listener(end))
+                            .when(state.disabled, NumberField::disabled),
+                    )),
+                )
+                .into_any_element()
+        },
+    )
+}
+
+fn set_value(cx: &mut VisualTestContext, host: &Entity<Host<Pair>>, value: f64) {
+    host.update(cx, |host, cx| {
+        host.state.gesture = Gesture {
+            value,
+            ..Gesture::default()
+        };
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+/// Wheel events that all arrive before the next frame.
+fn wheel_burst(cx: &mut VisualTestContext, at: Point<Pixels>, lines: &[f32]) {
+    cx.update(|window, cx| {
+        for lines in lines {
+            let event = ScrollEvent {
+                position: at,
+                delta: ScrollDelta::Lines(point(0.0, *lines)),
+                ..ScrollEvent::default()
+            };
+            window.dispatch_event(event.to_platform_input(), cx);
+        }
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn every_notch_of_a_fast_wheel_turn_counts(cx: &mut TestAppContext) {
+    let (host, cx) = pair(cx, 50.0, PERCENT, Fill::FromMin);
+    for control in ["slider", "number"] {
+        let at = center(cx, control);
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        for (lines, expected) in [
+            (vec![NOTCH, NOTCH, NOTCH], 53.0),
+            (vec![2.0 * NOTCH], 52.0),
+            (vec![NOTCH, -NOTCH], 50.0),
+            // A fine wheel reports parts of a notch.
+            (vec![NOTCH / 4.0; 4], 51.0),
+        ] {
+            set_value(cx, &host, 50.0);
+            wheel_burst(cx, at, &lines);
+            let value = host.read_with(cx, |host, _| host.state.gesture.value);
+            assert!(close(value, expected), "{control}: {lines:?} gave {value}");
+        }
+        // The next turn starts from the value the page shows, not from the last turn.
+        set_value(cx, &host, 10.0);
+        wheel(cx, at, NOTCH);
+        let value = host.read_with(cx, |host, _| host.state.gesture.value);
+        assert!(close(value, 11.0), "{control}: from 10 to {value}");
+    }
+}
+
+#[gpui::test]
+fn shift_and_the_wheel_make_fine_steps(cx: &mut TestAppContext) {
+    let (host, cx) = pair(cx, 50.0, PERCENT, Fill::FromMin);
+    for control in ["slider", "number"] {
+        let at = center(cx, control);
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        set_value(cx, &host, 50.0);
+        // With Shift held the turn arrives on the other axis.
+        cx.simulate_event(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Lines(point(NOTCH, 0.0)),
+            modifiers: Modifiers::shift(),
+            ..ScrollEvent::default()
+        });
+        let value = host.read_with(cx, |host, _| host.state.gesture.value);
+        assert!(close(value, 50.1), "{control}: {value}");
+    }
+}
+
+#[gpui::test]
+fn the_wheel_still_works_after_a_key_press(cx: &mut TestAppContext) {
+    let (host, cx) = pair(cx, 50.0, PERCENT, Fill::FromMin);
+    for control in ["slider", "number"] {
+        let at = center(cx, control);
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.simulate_click(at, Modifiers::none());
+        set_value(cx, &host, 50.0);
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        wheel(cx, at, NOTCH);
+        let value = host.read_with(cx, |host, _| host.state.gesture.value);
+        assert!(close(value, 52.0), "{control}: {value}");
+    }
+}
+
+#[gpui::test]
+fn key_combinations_are_not_for_the_control(cx: &mut TestAppContext) {
+    let (host, cx) = pair(cx, 50.0, PERCENT, Fill::FromMin);
+    for control in ["slider", "number"] {
+        let at = center(cx, control);
+        cx.simulate_click(at, Modifiers::none());
+        set_value(cx, &host, 50.0);
+        cx.simulate_keystrokes("ctrl-home alt-left cmd-up ctrl-shift-end");
+        host.read_with(cx, |host, _| {
+            assert_eq!(host.state.gesture.changes, Vec::<f64>::new(), "{control}");
+        });
+        cx.simulate_keystrokes("home");
+        let value = host.read_with(cx, |host, _| host.state.gesture.value);
+        assert!(close(value, 0.0), "{control}: {value}");
+    }
+}
+
+#[gpui::test]
+fn a_right_click_does_not_end_a_left_drag(cx: &mut TestAppContext) {
+    let (host, cx) = pair(cx, 50.0, PERCENT, Fill::FromMin);
+    let ends = |cx: &mut VisualTestContext| {
+        host.read_with(cx, |host, _| {
+            let gesture = &host.state.gesture;
+            (gesture.begins, gesture.ends.len())
+        })
+    };
+    for control in ["slider", "number"] {
+        set_value(cx, &host, 50.0);
+        let at = center(cx, control);
+        let away = |x: f32| at + point(px(x), px(0.0));
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        drag_to(cx, away(10.0));
+        // Wayland reports the last button only, and none once that one is up.
+        cx.simulate_mouse_down(away(10.0), MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_move(away(12.0), MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(away(12.0), MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_move(away(24.0), None, Modifiers::none());
+        assert_eq!(ends(cx), (1, 0), "{control} ended early");
+        let value = host.read_with(cx, |host, _| host.state.gesture.value);
+        assert!(value > 55.0, "{control} stopped at {value}");
+        cx.simulate_mouse_up(away(24.0), MouseButton::Left, Modifiers::none());
+        assert_eq!(ends(cx), (1, 1), "{control}");
+
+        // A release that never arrived is still noticed.
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        drag_to(cx, away(10.0));
+        cx.simulate_mouse_move(away(12.0), None, Modifiers::none());
+        assert_eq!(ends(cx), (2, 2), "{control}");
+    }
+}
+
+#[gpui::test]
+fn a_control_disabled_while_dragged_ends_its_gesture(cx: &mut TestAppContext) {
+    let (host, cx) = pair(cx, 50.0, PERCENT, Fill::FromMin);
+    for control in ["slider", "number"] {
+        set_value(cx, &host, 50.0);
+        let at = center(cx, control);
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        drag_to(cx, at + point(px(24.0), px(0.0)));
+        for disabled in [true, false] {
+            host.update(cx, |host, cx| {
+                host.state.disabled = disabled;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            host.read_with(cx, |host, _| {
+                let gesture = &host.state.gesture;
+                assert!(gesture.value > 50.0, "{control}");
+                assert_eq!(gesture.begins, 1, "{control}");
+                assert_eq!(gesture.ends, vec![gesture.value], "{control}");
+            });
+        }
+        // Usable again, but the old press is over.
+        drag_to(cx, at + point(px(48.0), px(0.0)));
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        host.read_with(cx, |host, _| assert_eq!(host.state.gesture.ends.len(), 1));
+    }
+}
+
+#[gpui::test]
+fn a_two_way_slider_holds_on_to_zero(cx: &mut TestAppContext) {
+    // 240 px of track from -1 to 1: 1.2 px per step of 0.01.
+    let (host, cx) = pair(cx, 0.5, ValueRange::new(-1.0, 1.0, 0.01), Fill::FromZero);
+    let zero = center(cx, "slider");
+    let value = |cx: &mut VisualTestContext| host.read_with(cx, |host, _| host.state.gesture.value);
+    let near = |x: f32| zero + point(px(x), px(0.0));
+    cx.simulate_mouse_down(near(60.0), MouseButton::Left, Modifiers::none());
+    for (x, expected) in [(6.0, 0.05), (2.9, 0.0), (-2.9, 0.0), (-6.0, -0.05)] {
+        drag_to(cx, near(x));
+        assert!(close(value(cx), expected), "{x} px gave {}", value(cx));
+    }
+    cx.simulate_mouse_up(near(-6.0), MouseButton::Left, Modifiers::none());
+    // The keyboard still reaches the values next to zero.
+    cx.simulate_keystrokes("home");
+    set_value(cx, &host, 0.0);
+    cx.simulate_keystrokes("right");
+    assert!(close(value(cx), 0.01), "{}", value(cx));
+    // A press on the track next to the mark lands on it too.
+    set_value(cx, &host, 0.5);
+    cx.simulate_mouse_down(near(2.0), MouseButton::Left, Modifiers::none());
+    assert!(close(value(cx), 0.0), "{}", value(cx));
+    cx.simulate_mouse_up(near(2.0), MouseButton::Left, Modifiers::none());
+}
+
+/// Rows with a number each, one of them open in a field, as in the band editor.
+struct Rows {
+    selected: Option<usize>,
+    log: Rc<RefCell<Vec<String>>>,
+}
+
+#[gpui::test]
+fn a_typed_number_goes_to_its_row_before_the_press_selects_another(cx: &mut TestAppContext) {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let (host, cx) = host(
+        cx,
+        {
+            let log = log.clone();
+            move |_, _| Rows {
+                selected: Some(0),
+                log,
+            }
+        },
+        |state, _, cx| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .flex()
+                .gap(px(20.0))
+                .children(state.selected.map(|index| {
+                    let log = state.log.clone();
+                    marked(
+                        "field",
+                        NumberField::new(("field", index), 1.0, PERCENT).on_change(
+                            move |value, _, _| {
+                                log.borrow_mut().push(format!("row {index} = {value}"));
+                            },
+                        ),
+                    )
+                }))
+                .child(marked("other", div().size(px(30.0))).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|host, _, _, cx| {
+                        host.state.selected = Some(1);
+                        host.state.log.borrow_mut().push("select 1".to_owned());
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element()
+        },
+    );
+    let field = center(cx, "field");
+    double_click(cx, field);
+    cx.simulate_input("33");
+    click(cx, "other");
+    cx.run_until_parked();
+    assert_eq!(*log.borrow(), vec!["row 0 = 33", "select 1"]);
+
+    // Fields that were typed into are let go of when they leave the screen: the log is
+    // held by this test and the host only.
+    let field = center(cx, "field");
+    double_click(cx, field);
+    host.update(cx, |host, cx| {
+        host.state.selected = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_mouse_move(point(px(5.0), px(5.0)), None, Modifiers::none());
+    host.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(Rc::strong_count(&log), 2);
+}
+
+#[gpui::test]
+fn the_caret_blinks_only_while_its_field_has_focus(cx: &mut TestAppContext) {
+    let draws = Rc::new(Cell::new(0_usize));
+    let (_host, cx) = host(
+        cx,
+        {
+            let draws = draws.clone();
+            move |window, cx| (draws, cx.new(|cx| TextInputState::new(window, cx)))
+        },
+        |(draws, input), _, _| {
+            draws.set(draws.get() + 1);
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .w(px(200.0))
+                .child(marked("field", TextInput::new(input)))
+                .into_any_element()
+        },
+    );
+    let period = cx.update(|_, cx| cx.theme().motion.caret_blink);
+    let wait = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        let before = draws.get();
+        for _ in 0..4 {
+            cx.executor().advance_clock(period);
+            cx.run_until_parked();
+        }
+        draws.get() - before
+    };
+    assert_eq!(wait(cx), 0, "never focused");
+    click(cx, "field");
+    assert!(wait(cx) >= 3, "the caret stands still");
+    cx.simulate_click(point(px(600.0), px(600.0)), Modifiers::none());
+    assert_eq!(wait(cx), 0, "after losing focus");
+}
+
+#[gpui::test]
+fn a_long_popover_stays_in_the_window_and_scrolls(cx: &mut TestAppContext) {
+    let (_host, cx) = host(
+        cx,
+        |_, _| (),
+        |(), _, _| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(marked(
+                    "trigger",
+                    Popover::new("popover", Button::new("open", "Open")).content(|_, _| {
+                        div()
+                            .p(px(12.0))
+                            .flex()
+                            .flex_col()
+                            .children((0..60_usize).map(|index| {
+                                div()
+                                    .debug_selector(move || format!("line-{index}"))
+                                    .child(Button::new(index, "A channel"))
+                            }))
+                    }),
+                ))
+                .into_any_element()
+        },
+    );
+    let window = cx.update(|window, _| window.viewport_size());
+    click(cx, "trigger");
+    let first = bounds(cx, "line-0");
+    assert_eq!(
+        first.top(),
+        px(8.0 + 1.0 + 12.0),
+        "pinned to the top margin"
+    );
+    assert!(bounds(cx, "line-59").top() > window.height);
+
+    wheel(cx, first.center(), -1000.0);
+    cx.run_until_parked();
+    // Card margin, border and the content's padding are left under the last line.
+    let last = bounds(cx, "line-59").bottom();
+    assert_eq!(last, window.height - px(8.0 + 1.0 + 12.0));
+
+    // Tab goes round to the first line and brings it back into view.
+    wheel(cx, first.center(), -1000.0);
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert!(bounds(cx, "line-0").top() >= px(8.0));
+}
+
+#[gpui::test]
+fn an_open_popover_follows_its_trigger_and_hears_every_click(cx: &mut TestAppContext) {
+    let (_host, cx) = host(
+        cx,
+        |_, _| (),
+        |(), _, _| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(
+                    ScrollArea::new("page")
+                        .w(px(400.0))
+                        .h(px(300.0))
+                        .child(div().h(px(150.0)))
+                        .child(
+                            div().flex().child(marked(
+                                "trigger",
+                                Popover::new("popover", Button::new("open", "Open"))
+                                    .content(|_, _| marked("card", div().size(px(50.0)))),
+                            )),
+                        )
+                        .child(div().h(px(900.0))),
+                )
+                .into_any_element()
+        },
+    );
+    let shown = |cx: &mut VisualTestContext| cx.debug_bounds("card").is_some();
+    click(cx, "trigger");
+    let gap =
+        |cx: &mut VisualTestContext| bounds(cx, "card").top() - bounds(cx, "trigger").bottom();
+    let (before, open_gap) = (bounds(cx, "trigger").top(), gap(cx));
+    wheel(cx, point(px(450.0), px(120.0)), -2.0);
+    assert!(
+        bounds(cx, "trigger").top() < before,
+        "the page did not scroll"
+    );
+    assert_eq!(gap(cx), open_gap);
+
+    // A press on the trigger closes it; released elsewhere it is no click.
+    let at = center(cx, "trigger");
+    let away = point(px(600.0), px(600.0));
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    drag_to(cx, away);
+    cx.simulate_mouse_up(away, MouseButton::Left, Modifiers::none());
+    assert!(!shown(cx));
+    click(cx, "trigger");
+    assert!(shown(cx), "the next click was lost");
+}
+
+#[gpui::test]
+fn tab_scrolls_to_the_list_row_it_lands_on(cx: &mut TestAppContext) {
+    let (_host, cx) = host(
+        cx,
+        |_, _| (),
+        |(), _, _| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(marked(
+                    "area",
+                    ScrollArea::new("area")
+                        .w(px(300.0))
+                        .h(px(100.0))
+                        .children((0..10_usize).map(|index| {
+                            div()
+                                .debug_selector(move || format!("row-{index}"))
+                                .child(ListRow::new(index, "A profile").on_click(|_, _, _| {}))
+                        })),
+                ))
+                .into_any_element()
+        },
+    );
+    let view = bounds(cx, "area");
+    assert!(bounds(cx, "row-7").top() > view.bottom());
+    (0..8).for_each(|_| cx.simulate_keystrokes("tab"));
+    cx.run_until_parked();
+    let row = bounds(cx, "row-7");
+    assert!(
+        row.top() >= view.top() && row.bottom() <= view.bottom(),
+        "{row:?}"
+    );
+}
+
+/// The tallest a floating list gets, and the height of its rows.
+const LIST_HEIGHT: f32 = 288.0;
+const LIST_ROW: f32 = 30.0;
+
+/// Clicks the row `up` rows above the lowest one a long list shows under its trigger.
+fn click_from_the_bottom(cx: &mut VisualTestContext, trigger: &'static str, up: f32) {
+    let trigger = bounds(cx, trigger);
+    let bottom = trigger.bottom() + px(4.0 + 1.0 + LIST_HEIGHT);
+    let at = point(
+        trigger.left() + px(20.0),
+        bottom - px(LIST_ROW * (up + 0.5)),
+    );
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    cx.simulate_click(at, Modifiers::none());
+}
+
+#[gpui::test]
+fn a_long_menu_follows_the_highlight(cx: &mut TestAppContext) {
+    let ran = Rc::new(RefCell::new(Vec::new()));
+    let (_host, cx) = host(
+        cx,
+        {
+            let ran = ran.clone();
+            move |_, _| ran
+        },
+        |ran, _, _| {
+            let menu = Menu::new("menu", IconButton::new("more", Icon::DotsThree, "More"));
+            let menu = (0..20_usize).fold(menu, |menu, index| {
+                let ran = ran.clone();
+                let menu = menu.item(
+                    MenuItem::new(format!("Action {index}"))
+                        .on_click(move |_, _| ran.borrow_mut().push(index)),
+                );
+                if index % 5 == 4 {
+                    menu.separator()
+                } else {
+                    menu
+                }
+            });
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(marked("menu", menu))
+                .into_any_element()
+        },
+    );
+    click(cx, "menu");
+    cx.simulate_keystrokes("end");
+    click_from_the_bottom(cx, "menu", 0.0);
+    assert_eq!(*ran.borrow(), vec![19]);
+    // It opens at its top again.
+    click(cx, "menu");
+    let first = bounds(cx, "menu").bottom_left() + point(px(20.0), px(4.0 + 1.0 + 4.0 + 15.0));
+    cx.simulate_click(first, Modifiers::none());
+    assert_eq!(*ran.borrow(), vec![19, 0]);
+}
+
+#[gpui::test]
+fn a_long_select_opens_at_the_current_choice(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| 25_usize,
+        |selected, _, cx| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(marked(
+                    "select",
+                    Select::new("select", Some(*selected))
+                        .items((0..40).map(|index| format!("Target {index}")))
+                        .on_change(cx.listener(|host, index, _, cx| {
+                            host.state = *index;
+                            cx.notify();
+                        })),
+                ))
+                .into_any_element()
+        },
+    );
+    click(cx, "select");
+    // The choice is the lowest row on screen; the row above it is one before it.
+    click_from_the_bottom(cx, "select", 1.0);
+    host.read_with(cx, |host, _| assert_eq!(host.state, 24));
+}
+
+#[gpui::test]
+fn a_list_row_shows_text_that_is_cut_off_in_a_tooltip(cx: &mut TestAppContext) {
+    let (_host, cx) = host(
+        cx,
+        |_, _| (),
+        |(), _, _| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .w(px(200.0))
+                .child(marked(
+                    "row",
+                    ListRow::new("row", "Short")
+                        .meta("A second line that is much longer than the row it has to fit in"),
+                ))
+                .into_any_element()
+        },
+    );
+    let delay = cx.update(|_, cx| cx.theme().motion.tooltip_delay);
+    let row = bounds(cx, "row");
+    let shows = |cx: &mut VisualTestContext, y: f32| {
+        let at = point(row.left() + px(30.0), row.top() + px(y));
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.executor().advance_clock(delay * 2);
+        cx.run_until_parked();
+        cx.debug_bounds("tooltip").is_some()
+    };
+    assert!(!shows(cx, 16.0), "the title fits");
+    assert!(shows(cx, 38.0), "the second line is cut off");
 }

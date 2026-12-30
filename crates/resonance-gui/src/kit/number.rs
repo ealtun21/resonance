@@ -4,13 +4,14 @@ use std::rc::Rc;
 
 use gpui::{
     App, AppContext, CursorStyle, DispatchPhase, ElementId, Entity, FocusHandle, Hitbox,
-    HitboxBehavior, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, Role, ScrollEvent,
-    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder,
+    HitboxBehavior, HoverListenerMode, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, Role,
+    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div,
+    prelude::FluentBuilder,
 };
 
 use super::scroll::wheel_is_free;
-use super::slider::{Gesture, Step, ValueRange, Wheel, differs};
+use super::slider::{Gesture, Step, ValueRange, Wheel, differs, is_combination};
 use super::{TextInput, TextInputState, focus_handle, focus_ring};
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt};
 
@@ -73,6 +74,9 @@ struct Drag {
     last: f64,
     /// Past the slop: the press has become a drag and `on_begin` was sent.
     moved: bool,
+    /// Another button was used meanwhile. Wayland then stops reporting the left one, so
+    /// only its release ends the drag.
+    chorded: bool,
 }
 
 struct NumberState {
@@ -281,6 +285,7 @@ fn pointer_layer(
                             origin: event.position.x,
                             last: gesture.value,
                             moved: false,
+                            chorded: false,
                         });
                     });
                 }
@@ -294,7 +299,7 @@ fn pointer_layer(
                     let Some(drag) = state.read(cx).drag else {
                         return;
                     };
-                    if event.pressed_button != Some(MouseButton::Left) {
+                    if event.pressed_button.is_none() && !drag.chorded {
                         // The release was lost (it happened outside the window).
                         state.update(cx, |state, _| state.drag = None);
                         if drag.moved {
@@ -324,7 +329,15 @@ fn pointer_layer(
                 }
             });
             window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                if event.button != MouseButton::Left {
+                    state.update(cx, |state, _| {
+                        if let Some(drag) = &mut state.drag {
+                            drag.chorded = true;
+                        }
+                    });
                     return;
                 }
                 if let Some(drag) = state.update(cx, |state, _| state.drag.take())
@@ -350,6 +363,7 @@ impl RenderOnce for NumberField {
             drag: None,
             wheel: Wheel::default(),
         });
+        state.update(cx, |state, _| state.wheel.drawn());
         let (editing, input) = {
             let state = state.read(cx);
             (state.editing && !self.disabled, state.input.clone())
@@ -392,21 +406,29 @@ impl RenderOnce for NumberField {
             .aria_max_numeric_value(range.max())
             .aria_numeric_value_step(range.step());
         if self.disabled {
-            return field.opacity(t.disabled_opacity).child(shown);
+            let field = field.opacity(t.disabled_opacity).child(shown);
+            // Disabled under the pointer: the release is not heard.
+            if let Some(drag) = state.update(cx, |state, _| state.drag.take())
+                && drag.moved
+            {
+                window.defer(cx, move |window, cx| gesture.end(drag.last, window, cx));
+            }
+            return field;
         }
         if editing {
             let parse = self.parse;
             // Shared by Enter and by losing focus (Tab, a click elsewhere).
             let commit = Rc::new({
-                let state = state.clone();
+                // Weak: the input keeps these handlers, and the state keeps the input.
+                let state = state.downgrade();
                 move |text: &str, window: &mut Window, cx: &mut App| {
-                    if !state.read(cx).editing {
+                    let was_editing = state.update(cx, |state, cx| {
+                        cx.notify();
+                        std::mem::take(&mut state.editing)
+                    });
+                    if !was_editing.unwrap_or(false) {
                         return;
                     }
-                    state.update(cx, |state, cx| {
-                        state.editing = false;
-                        cx.notify();
-                    });
                     let typed = match &parse {
                         Some(parse) => parse(text),
                         None => parse_number(text),
@@ -418,6 +440,7 @@ impl RenderOnce for NumberField {
             });
             let on_enter = Rc::clone(&commit);
             let (back, back_again) = (focus.clone(), focus.clone());
+            let state = state.downgrade();
             return field
                 .text_color(t.text)
                 // Keeps the box as wide as it was while the text is typed over it.
@@ -441,7 +464,8 @@ impl RenderOnce for NumberField {
                                 })
                                 .on_blur(move |text, window, cx| commit(text, window, cx))
                                 .on_cancel(move |window, cx| {
-                                    state.update(cx, |state, cx| {
+                                    // A field that left the screen has nothing to close.
+                                    let _gone = state.update(cx, |state, cx| {
                                         state.editing = false;
                                         cx.notify();
                                     });
@@ -464,6 +488,9 @@ impl RenderOnce for NumberField {
                         start_editing(&state, number.clone(), window, cx);
                         return;
                     }
+                    if is_combination(event.keystroke.modifiers) {
+                        return;
+                    }
                     let step = Step::for_modifiers(event.keystroke.modifiers);
                     if let Some(next) = range.key_target(key, value, step) {
                         cx.stop_propagation();
@@ -475,6 +502,8 @@ impl RenderOnce for NumberField {
                 let state = state.clone();
                 move |_, _, cx| state.update(cx, |state, _| state.wheel.point(true))
             })
+            // A key press must not take the wheel away from the control under the pointer.
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .on_hover({
                 let state = state.clone();
                 move |hovered, _, cx| {
@@ -487,16 +516,19 @@ impl RenderOnce for NumberField {
                 let (state, gesture) = (state.clone(), gesture.clone());
                 move |event: &ScrollEvent, window, cx| {
                     let free = wheel_is_free(cx);
-                    let Some(steps) =
-                        state.update(cx, |state, _| state.wheel.steps(event.delta, free))
-                    else {
+                    let turn = state.update(cx, |state, cx| {
+                        let turn = state.wheel.turn(event, free, range, value);
+                        turn.inspect(|_| cx.notify())
+                    });
+                    let Some((from, to)) = turn else {
                         return;
                     };
                     cx.stop_propagation();
-                    if steps != 0.0 {
-                        let step = Step::for_modifiers(event.modifiers);
-                        gesture.jump(range.stepped(value, steps, step), window, cx);
+                    Gesture {
+                        value: from,
+                        ..gesture.clone()
                     }
+                    .jump(to, window, cx);
                 }
             })
             .child(shown)

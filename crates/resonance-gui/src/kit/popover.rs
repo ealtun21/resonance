@@ -10,7 +10,7 @@ use gpui::{
     deferred, div, point, prelude::FluentBuilder, size,
 };
 
-use super::{FocusNext, FocusPrev, focus_next_within, focus_prev_within};
+use super::{FocusNext, FocusPrev, ScrollArea, focus_next_within, focus_prev_within};
 use crate::theme::ActiveTheme;
 
 /// Which side of its trigger a popover opens on, when there is room.
@@ -83,7 +83,8 @@ pub(crate) fn place(
 /// Lays its child out at its natural size and paints it where [`place`] says.
 struct Floating {
     child: AnyElement,
-    anchor: Bounds<Pixels>,
+    /// Read when placing: by then the trigger has been laid out for this frame.
+    state: Entity<PopoverState>,
     side: Side,
     align: Align,
     gap: Pixels,
@@ -129,7 +130,7 @@ impl Element for Floating {
     ) {
         let content = window.layout_bounds(*child).size;
         let placement = place(
-            self.anchor,
+            self.state.read(cx).anchor(),
             content,
             window.viewport_size(),
             self.side,
@@ -198,6 +199,13 @@ impl PopoverState {
             return_focus: None,
             swallow_click: false,
         }
+    }
+
+    /// What the card is placed next to.
+    fn anchor(&self) -> Bounds<Pixels> {
+        self.at.map_or(self.anchor, |at| {
+            Bounds::new(at, size(Pixels::ZERO, Pixels::ZERO))
+        })
     }
 
     pub(crate) const fn is_open(&self) -> bool {
@@ -376,10 +384,12 @@ impl RenderOnce for Popover {
         };
         let (open, anchor, focus, end) = {
             let state = state.read(cx);
-            let anchor = state.at.map_or(state.anchor, |at| {
-                Bounds::new(at, size(Pixels::ZERO, Pixels::ZERO))
-            });
-            (state.open, anchor, state.focus.clone(), state.end.clone())
+            (
+                state.open,
+                state.anchor(),
+                state.focus.clone(),
+                state.end.clone(),
+            )
         };
         let card = open.then(|| {
             let content = self.content.map(|content| content(window, cx));
@@ -402,6 +412,7 @@ impl RenderOnce for Popover {
                 .flex()
                 .flex_col()
                 .min_w(min_width)
+                .max_h(window.viewport_size().height - t.space.s8 * 2.0)
                 .bg(t.popover)
                 .border(t.size.border)
                 .border_color(t.border_strong)
@@ -446,11 +457,11 @@ impl RenderOnce for Popover {
                         }
                     }
                 })
-                .children(content)
+                .child(ScrollArea::new("content").min_h_0().children(content))
                 .child(div().track_focus(&end));
             deferred(Floating {
                 child: card.into_any_element(),
-                anchor,
+                state: state.clone(),
                 side: self.side,
                 align: self.align,
                 gap: t.space.s4,
@@ -493,6 +504,10 @@ impl RenderOnce for Popover {
             .flex()
             .child(self.trigger)
             .child(probe)
+            // The press that closed the card ended elsewhere: no click follows to swallow.
+            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                state.update(cx, |state, _| state.swallow_click = false);
+            })
             .map(|wrapper| match self.open_on {
                 OpenOn::Click => {
                     let (by_click, by_key) = (toggle.clone(), toggle);
