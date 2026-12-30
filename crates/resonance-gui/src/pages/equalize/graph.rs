@@ -446,6 +446,8 @@ fn paint_regions(
     cx: &mut App,
 ) {
     let spec = t.role(TextRole::MonoAxis);
+    // The dB labels have the left edge to themselves.
+    let gutter = bounds.left() + t.space.s16 * 2.0;
     for (index, region) in TONAL_REGIONS.iter().enumerate() {
         let left = frame.x(log_freq(region.lo_hz)).max(bounds.left());
         let right = frame.x(log_freq(region.hi_hz)).min(bounds.right());
@@ -458,6 +460,7 @@ fn paint_regions(
             window.paint_quad(fill(band, Tint::Spectrum.of(t.neutral.s500)));
         }
         let label = shape(region.label, spec, t.neutral.s600, window);
+        let left = left.max(gutter);
         if right - left > label.width() + t.space.s12 {
             let x = left + (right - left - label.width()) / 2.0;
             paint_text(
