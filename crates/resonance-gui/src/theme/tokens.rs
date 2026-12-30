@@ -647,16 +647,19 @@ impl Tokens {
         gain_color(db, self.accent, self.boost, self.cut)
     }
 
-    /// Series colour for channel `index` of a per-channel plot: accent, highlight, then
-    /// boost, cut and two ramp tones, repeating.
+    /// Series colour for channel `index` of a per-channel plot: accent, highlight, boost,
+    /// cut, two ramp tones, then a purple and a pink no theme has, repeating.
     pub(crate) fn channel_color(&self, index: usize) -> Hsla {
-        match index % 6 {
+        let fixed = |color: Srgb| color.readable_on(self.card.into(), 3.0).into();
+        match index % 8 {
             0 => self.accent,
             1 => self.highlight,
             2 => self.boost,
             3 => self.cut,
             4 => self.accent_ramp.s300,
-            _ => self.neutral.s400,
+            5 => self.neutral.s400,
+            6 => fixed(Srgb::new(200, 130, 255)),
+            _ => fixed(Srgb::new(255, 120, 170)),
         }
     }
 
@@ -893,7 +896,21 @@ mod tests {
         assert_eq!(t.gain_color(0.0), t.accent);
         assert_eq!(t.channel_color(0), t.accent);
         assert_eq!(t.channel_color(1), t.highlight);
-        assert_eq!(t.channel_color(6), t.accent);
+        assert_eq!(t.channel_color(8), t.accent);
+    }
+
+    #[test]
+    fn eight_channels_have_eight_colours() {
+        for (name, palette) in ALL {
+            let t = Tokens::resolve(&palette);
+            let colors: Vec<_> = (0..8).map(|c| srgb(t.channel_color(c))).collect();
+            for (index, a) in colors.iter().enumerate() {
+                for b in colors.iter().skip(index + 1) {
+                    let apart = a.to_oklab().distance(b.to_oklab());
+                    assert!(apart > 0.05, "{name}: {a:?} {b:?} {apart:.3}");
+                }
+            }
+        }
     }
 
     #[test]
