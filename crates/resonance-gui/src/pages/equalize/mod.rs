@@ -94,11 +94,18 @@ impl Equalize {
 
     /// The graph card with the band editor at its foot, then the chip strip. Each part
     /// carries an anchor, so that the tour can point at it.
-    fn advanced(&self, cx: &App) -> impl IntoElement + use<> {
+    fn advanced(&self, window: &Window, cx: &App) -> impl IntoElement + use<> {
         let t = cx.theme();
         let anchor = |part| tour::anchor(&self.tour, Anchor::Part(part));
+        let kicker = Kicker::new("Equalizer");
+        // The reference controls need the room of the note when there is little.
+        let narrow = window.viewport_size().width < t.size.card_min_w * 2.5;
         let card = Card::new()
-            .kicker(Kicker::new("Equalizer").note(self.head_note(cx)))
+            .kicker(if narrow {
+                kicker
+            } else {
+                kicker.note(self.head_note(cx))
+            })
             .tall_head()
             .head_right(self.reference.clone())
             .head_right(anchor(Part::Reference))
@@ -150,7 +157,7 @@ impl Focusable for Equalize {
 }
 
 impl Render for Equalize {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = div()
             .track_focus(&self.focus)
             .key_context("Equalize")
@@ -161,7 +168,7 @@ impl Render for Equalize {
         match self.app.read(cx).mode() {
             UiMode::Simple => page.child(self.simple.clone()),
             UiMode::Advanced => page
-                .child(self.advanced(cx))
+                .child(self.advanced(window, cx))
                 .child(tour::anchor(&self.tour, Anchor::Page))
                 // Above the page only: the bars stay usable during the tour.
                 .child(self.tour.clone()),
