@@ -30,56 +30,84 @@ const KEYBOARD: &[Row] = &[
     (&["Mod+Y", "Mod+Shift+Z"], "redo"),
     (&["Mod+S"], "save the profile"),
     (&["Mod+1…5"], "Equalize, Effects, Mixer, Presets, Setup"),
-    (&["F1", "?"], "toggle this help"),
-    (&["Esc"], "close this help"),
+    (&["F1", "?"], "show or hide this help"),
+    (&["Esc"], "close the dialog or menu"),
     (&["Tab", "Shift+Tab"], "next or previous control"),
     (&["Enter", "Space"], "press the focused control"),
-    (&["Hold Space"], "on Presets: hear the saved profile (B)"),
+];
+
+const PRESETS: &[Row] = &[
+    (&["Click a profile"], "load it"),
+    (&["Double-click a profile"], "rename it"),
+    (&["Hold Space"], "hear the other side of A | B"),
+];
+
+const TEST: &[Row] = &[
+    (&["A", "B"], "listen to that tuning"),
+    (&["Left", "Right"], "move between the two answers"),
+    (&["Enter"], "choose the focused answer"),
+    (&["S"], "they sound the same"),
 ];
 
 const VALUES: &[Row] = &[
     (&["Drag"], "change a slider or number"),
     (&["Scroll wheel", "Arrows"], "one step"),
     (&["Shift+Scroll wheel", "Shift+Arrows"], "fine step"),
+    (&["PageUp", "PageDown"], "ten steps"),
+    (&["Home", "End"], "lowest or highest value"),
     (&["Double-click"], "reset a slider; type into a number"),
     (&["Enter"], "type into the focused number"),
+    (&["Enter", "Tab"], "keep what was typed"),
     (&["Esc"], "drop what was typed"),
 ];
 
 const NODES: &[Row] = &[
+    (&["Click node"], "select the band"),
     (&["Left-drag node"], "move band (frequency + gain)"),
     (&["Right-drag node"], "adjust Q (drag up = narrower)"),
-    (&["Double-left-click"], "add a peaking band there"),
+    (&["Double-click empty graph"], "add a peaking band there"),
     (
         &["Double-right-click node"],
-        "pin frequency; again to release",
+        "lock frequency; again to release",
     ),
     (
         &["Shift+double-right-click node"],
-        "pin gain; again to release",
+        "lock gain; again to release",
     ),
+    (&["Delete", "Backspace"], "remove the selected band"),
 ];
 
-const ZOOM: &[Row] = &[
-    (&["Scroll wheel"], "zoom x-axis around the pointer"),
-    (&["Shift+left-drag"], "box-select a frequency range to zoom"),
-    (&["Click “reset ⟲”"], "restore the full 20 Hz–20 kHz view"),
+const VIEW: &[Row] = &[
+    (&["Scroll wheel"], "zoom frequencies around the pointer"),
+    (&["Shift+left-drag"], "zoom to the dragged range"),
+    (&["Reset zoom button"], "back to the full 20 Hz–20 kHz view"),
+    (&["Click legend entry"], "show or hide that curve"),
+];
+
+const CHIPS: &[Row] = &[
+    (&["Arrows"], "previous or next band"),
+    (&["Enter", "F2"], "type its frequency"),
+    (&["Scroll wheel"], "scroll the strip"),
 ];
 
 const REFERENCE: &[(&str, &str)] = &[
     (
         "Reference",
-        "overlay a target + a headphone measurement on the graph",
+        "overlay a target and a headphone measurement on the graph",
     ),
     (
         "Target",
-        "pick a target to EQ toward (Diffuse Field / Harman / PEQdB); load a measurement via \
-         Browse to compare against it",
+        "pick a target to EQ toward (Diffuse Field / Harman / PEQdB or one you added)",
     ),
     (
-        "Raw / Normalize",
-        "after a measurement loads: Raw shows the un-EQ'd curve; Normalize flattens the target \
-         to 0 so you EQ the result straight",
+        "Load measurement",
+        "from squig.link or a file; afterwards also save it or the EQ'd result as a target, \
+         or clear it",
+    ),
+    ("Raw", "also draw the raw (un-EQ'd) measurement"),
+    (
+        "Normalize",
+        "flatten the target to 0 dB and show the EQ'd result as deviation",
     ),
     (
         "Auto-EQ",
@@ -95,9 +123,10 @@ const REFERENCE: &[(&str, &str)] = &[
         "tilt + bass + ear-gain + treble on top of any target; Save stores it",
     ),
     (
-        "Browse",
-        "download a headphone/IEM measurement from squig.link",
+        "Manage targets",
+        "add curves or measurements from squig.link, or remove them",
     ),
+    ("L+R, L, R", "which measurement channel is shown"),
 ];
 
 /// Open the help dialog.
@@ -245,15 +274,18 @@ impl Render for Help {
             .items_start()
             .gap(t.space.page)
             .pr(t.space.s12)
-            .child(column().child(keys("Keyboard", KEYBOARD, cx)).child(keys(
-                "Sliders and numbers",
-                VALUES,
-                cx,
-            )))
             .child(
                 column()
-                    .child(keys("EQ graph — nodes", NODES, cx))
-                    .child(keys("EQ graph — zoom", ZOOM, cx))
+                    .child(keys("Keyboard", KEYBOARD, cx))
+                    .child(keys("Sliders and numbers", VALUES, cx))
+                    .child(keys("Presets page", PRESETS, cx))
+                    .child(keys("Listening test", TEST, cx)),
+            )
+            .child(
+                column()
+                    .child(keys("EQ graph — bands", NODES, cx))
+                    .child(keys("EQ graph — view", VIEW, cx))
+                    .child(keys("Band chips", CHIPS, cx))
                     .child(reference),
             );
         div()
@@ -288,6 +320,45 @@ mod tests {
     impl Render for Page {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             gpui::Empty
+        }
+    }
+
+    #[test]
+    fn every_bound_key_has_a_row() {
+        let listed: Vec<&str> = [KEYBOARD, PRESETS, TEST, VALUES, NODES, VIEW, CHIPS]
+            .into_iter()
+            .flatten()
+            .flat_map(|(choices, _)| choices.iter().copied())
+            .collect();
+        for key in [
+            "Mod+Z",
+            "Mod+Y",
+            "Mod+Shift+Z",
+            "Mod+S",
+            "Mod+1…5",
+            "F1",
+            "?",
+            "Esc",
+            "Tab",
+            "Shift+Tab",
+            "Enter",
+            "Space",
+            "Hold Space",
+            "A",
+            "B",
+            "S",
+            "Left",
+            "Right",
+            "Arrows",
+            "PageUp",
+            "PageDown",
+            "Home",
+            "End",
+            "Delete",
+            "Backspace",
+            "F2",
+        ] {
+            assert!(listed.contains(&key), "{key} is not in the help");
         }
     }
 
