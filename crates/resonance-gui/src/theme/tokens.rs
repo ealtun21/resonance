@@ -1,0 +1,822 @@
+//! The resolved design tokens: every colour, size, radius, type role, shadow and duration
+//! a widget or page may use.
+
+use std::time::Duration;
+
+use gpui::{BoxShadow, FontWeight, Hsla, Pixels, Styled, px, relative};
+
+use super::color::{Srgb, contrast_color, gain_color};
+use super::fonts;
+use super::palette::{NOCTURNE, Palette, Ramp, Scheme};
+
+/// The accent (or another base colour) at one of the mockup's fixed opacities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tint {
+    /// 7 %: spectrum bars, the "playing now" card.
+    Spectrum,
+    /// 8 %: nav and row hover, the active list row, small curve fills, power fill.
+    Hover,
+    /// 9 %: the reference bounds band.
+    Bounds,
+    /// 10 %: the hero curve fill.
+    CurveFill,
+    /// 12 %: active pill or chip, outline button hover.
+    Active,
+    /// 14 %: active nav item, pressed outline button.
+    Pressed,
+    /// 16 %: the active segment.
+    Segment,
+    /// 22 %: selected node halo, ring glow.
+    Halo,
+    /// 30 %: wide glow.
+    Glow,
+    /// 35 %: text selection.
+    Selection,
+    /// 40 %: status tag border.
+    TagBorder,
+    /// 50 %: power button border, knob glow.
+    Outline,
+}
+
+impl Tint {
+    pub(crate) const fn alpha(self) -> f32 {
+        match self {
+            Self::Spectrum => 0.07,
+            Self::Hover => 0.08,
+            Self::Bounds => 0.09,
+            Self::CurveFill => 0.10,
+            Self::Active => 0.12,
+            Self::Pressed => 0.14,
+            Self::Segment => 0.16,
+            Self::Halo => 0.22,
+            Self::Glow => 0.30,
+            Self::Selection => 0.35,
+            Self::TagBorder => 0.40,
+            Self::Outline => 0.50,
+        }
+    }
+
+    /// `base` at this opacity: `Tint::Hover.of(t.boost)`.
+    pub(crate) fn of(self, base: Hsla) -> Hsla {
+        base.alpha(self.alpha())
+    }
+}
+
+/// Corner radii by role.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Radii {
+    /// 2: slider tracks, list rails.
+    pub(crate) track: Pixels,
+    /// 3: meters and progress bars.
+    pub(crate) meter: Pixels,
+    /// 4: checkbox, scrollbar thumb, vertical slider track.
+    pub(crate) small: Pixels,
+    /// 6: the preamp readout, tooltips.
+    pub(crate) readout: Pixels,
+    /// 7: number fields, small buttons, icon buttons, badge.
+    pub(crate) field: Pixels,
+    /// 8: buttons, segmented control, chips, inputs, drop zones, wells, menus.
+    pub(crate) control: Pixels,
+    /// 10: cards, nav items, toggle, tags.
+    pub(crate) card: Pixels,
+    /// 12: dialogs and the tour card.
+    pub(crate) dialog: Pixels,
+}
+
+/// The gaps and paddings the mockup uses, by their pixel value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Space {
+    pub(crate) s2: Pixels,
+    pub(crate) s3: Pixels,
+    pub(crate) s4: Pixels,
+    pub(crate) s5: Pixels,
+    pub(crate) s6: Pixels,
+    pub(crate) s7: Pixels,
+    pub(crate) s8: Pixels,
+    pub(crate) s9: Pixels,
+    pub(crate) s10: Pixels,
+    pub(crate) s11: Pixels,
+    pub(crate) s12: Pixels,
+    pub(crate) s14: Pixels,
+    pub(crate) s16: Pixels,
+    pub(crate) s18: Pixels,
+    /// Card body padding: 14 vertical, 16 horizontal (12 vertical in list bodies).
+    pub(crate) card_x: Pixels,
+    pub(crate) card_y: Pixels,
+    pub(crate) list_y: Pixels,
+    /// Page padding (18) and the gap between cards (12).
+    pub(crate) page: Pixels,
+    pub(crate) card_gap: Pixels,
+}
+
+/// Heights of controls and fixed chrome.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Heights {
+    /// Card head: 42, or 44 on the graph card.
+    pub(crate) head: Pixels,
+    pub(crate) head_tall: Pixels,
+    pub(crate) top_bar: Pixels,
+    pub(crate) rail: Pixels,
+    pub(crate) rail_item: Pixels,
+    pub(crate) status: Pixels,
+    /// Text inputs: 30, or 34 for the hero search box.
+    pub(crate) input: Pixels,
+    pub(crate) input_large: Pixels,
+    /// List and menu rows.
+    pub(crate) menu_row: Pixels,
+    pub(crate) menu_row_two_line: Pixels,
+    /// Tallest a dropdown or menu grows before it scrolls.
+    pub(crate) menu_max: Pixels,
+}
+
+/// Fixed sizes of the small parts widgets are drawn from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Sizes {
+    pub(crate) icon_button: Pixels,
+    /// The 24 px stepper variant of the icon button.
+    pub(crate) icon_button_small: Pixels,
+    pub(crate) badge: Pixels,
+    pub(crate) checkbox: Pixels,
+    pub(crate) toggle_w: Pixels,
+    pub(crate) toggle_h: Pixels,
+    pub(crate) toggle_knob: Pixels,
+    /// Slider tracks (3 in the top bar, 4 elsewhere) and knobs (11 / 12 / 14).
+    pub(crate) track_thin: Pixels,
+    pub(crate) track: Pixels,
+    pub(crate) knob_small: Pixels,
+    pub(crate) knob: Pixels,
+    pub(crate) knob_large: Pixels,
+    /// Height of the box a horizontal slider occupies (its hit area).
+    pub(crate) slider_box: Pixels,
+    /// The vertical tone slider: 8 x 120 track, 18 knob.
+    pub(crate) vtrack_w: Pixels,
+    pub(crate) vtrack_h: Pixels,
+    pub(crate) vknob: Pixels,
+    pub(crate) meter: Pixels,
+    pub(crate) progress: Pixels,
+    pub(crate) scrollbar: Pixels,
+    pub(crate) rail_mark: Pixels,
+    pub(crate) dot: Pixels,
+    pub(crate) swatch: Pixels,
+    pub(crate) border: Pixels,
+    /// Length of a vertical divider between inline controls.
+    pub(crate) divider: Pixels,
+    pub(crate) focus_ring: Pixels,
+    pub(crate) focus_offset: Pixels,
+    /// Icon sizes used across the app.
+    pub(crate) icon_xs: Pixels,
+    pub(crate) icon_sm: Pixels,
+    pub(crate) icon_md: Pixels,
+    pub(crate) icon_lg: Pixels,
+    pub(crate) icon_nav: Pixels,
+    pub(crate) icon_empty: Pixels,
+    pub(crate) dialog_w: Pixels,
+    pub(crate) toast_w: Pixels,
+    pub(crate) tooltip_max_w: Pixels,
+    /// Narrowest a menu or dropdown list gets.
+    pub(crate) menu_min_w: Pixels,
+    /// Text caret width, and the shortest a scrollbar thumb gets.
+    pub(crate) caret: Pixels,
+    pub(crate) thumb_min: Pixels,
+    /// Pointer travel before a press on a number field counts as a drag.
+    pub(crate) drag_slop: Pixels,
+}
+
+/// Durations and the easing curve.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Motion {
+    /// 150 ms: hover and press transitions.
+    pub(crate) hover: Duration,
+    /// 350 ms: things that glide (tour ring, toast, dialog).
+    pub(crate) glide: Duration,
+    pub(crate) tooltip_delay: Duration,
+    pub(crate) toast: Duration,
+    pub(crate) caret_blink: Duration,
+    pub(crate) spinner_turn: Duration,
+    /// Type-ahead buffer lifetime in lists.
+    pub(crate) type_ahead: Duration,
+    pub(crate) ease: fn(f32) -> f32,
+}
+
+/// The five control heights of the mockup: 26, 28 (the default), 30, 32 and 34.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ControlSize {
+    H26,
+    #[default]
+    H28,
+    H30,
+    H32,
+    H34,
+}
+
+impl ControlSize {
+    pub(crate) const fn height(self) -> Pixels {
+        match self {
+            Self::H26 => px(26.0),
+            Self::H28 => px(28.0),
+            Self::H30 => px(30.0),
+            Self::H32 => px(32.0),
+            Self::H34 => px(34.0),
+        }
+    }
+
+    /// Horizontal padding of a text button of this height.
+    pub(crate) const fn pad_x(self) -> Pixels {
+        match self {
+            Self::H26 => px(11.0),
+            Self::H28 | Self::H30 => px(12.0),
+            Self::H32 => px(14.0),
+            Self::H34 => px(16.0),
+        }
+    }
+
+    /// 7 up to 28 high, 8 above.
+    pub(crate) const fn radius(self, radii: &Radii) -> Pixels {
+        match self {
+            Self::H26 | Self::H28 => radii.field,
+            Self::H30 | Self::H32 | Self::H34 => radii.control,
+        }
+    }
+
+    /// Horizontal padding of a pill of this height.
+    pub(crate) const fn pill_pad_x(self) -> Pixels {
+        match self {
+            Self::H28 => px(11.0),
+            Self::H26 => px(12.0),
+            Self::H30 | Self::H32 | Self::H34 => px(13.0),
+        }
+    }
+
+    /// 12 px text, 12.5 on the two tall sizes.
+    pub(crate) const fn text(self) -> TextRole {
+        match self {
+            Self::H26 | Self::H28 | Self::H30 => TextRole::Control,
+            Self::H32 | Self::H34 => TextRole::ControlLarge,
+        }
+    }
+}
+
+/// Which embedded face a role uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Family {
+    Ui,
+    Mono,
+}
+
+impl Family {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Ui => fonts::UI,
+            Self::Mono => fonts::MONO,
+        }
+    }
+}
+
+/// One named text role per row of the type table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextRole {
+    /// "Resonance" in the top bar.
+    Wordmark,
+    /// Power ON / OFF.
+    Power,
+    /// Uppercase section label; tracked 1.4 px (see the `Kicker` widget).
+    Kicker,
+    /// Kicker side note, small field labels, status strip.
+    Caption,
+    /// Effect name, "Listening test".
+    CardTitle,
+    /// Tour and dialog titles.
+    DialogTitle,
+    /// Profile, app, output and setting names.
+    RowTitle,
+    /// Row meta line under a title.
+    RowMeta,
+    /// Segments, pills, small buttons, menu items.
+    Control,
+    /// Tune tabs, "Start the test", inputs.
+    ControlLarge,
+    /// Help and description text.
+    Help,
+    /// Longer explanatory text in dialogs and the tour.
+    Body,
+    /// Status tags.
+    Tag,
+    /// Labels under the rail icons.
+    RailLabel,
+    /// The big A / B letters.
+    AbLetter,
+    /// Selected band values, number fields.
+    MonoValue,
+    /// Preamp readout, chips, effect percent, band type.
+    MonoControl,
+    /// Slope / scope / Dyn boxes, mixer percents, activity values.
+    MonoSmall,
+    /// Meter values, slider gain, trial counter.
+    MonoMeter,
+    /// Graph axis labels.
+    MonoAxis,
+    /// Graph legend and hero words.
+    Legend,
+    /// The band number badge.
+    Badge,
+}
+
+/// A resolved text style.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TextSpec {
+    pub(crate) family: Family,
+    pub(crate) size: Pixels,
+    pub(crate) weight: FontWeight,
+    /// Line height as a multiple of the size.
+    pub(crate) line_height: f32,
+    /// Extra space between letters; gpui cannot apply it, `Kicker` emulates it.
+    pub(crate) tracking: Pixels,
+    pub(crate) color: Hsla,
+}
+
+/// Applies a [`TextSpec`] to any element.
+pub(crate) trait TextStyleExt: Styled + Sized {
+    fn text_spec(self, spec: TextSpec) -> Self {
+        self.font_family(spec.family.name())
+            .text_size(spec.size)
+            .font_weight(spec.weight)
+            .line_height(relative(spec.line_height))
+            .text_color(spec.color)
+    }
+}
+
+impl<T: Styled> TextStyleExt for T {}
+
+/// Everything a widget or page reads. Get it with `cx.theme()`.
+#[derive(Debug, Clone)]
+pub(crate) struct Tokens {
+    pub(crate) scheme: Scheme,
+    /// Window background.
+    pub(crate) bg: Hsla,
+    /// Card fill.
+    pub(crate) card: Hsla,
+    /// Raised chrome fill (the table's `surface`).
+    pub(crate) surface: Hsla,
+    /// Inset fill: inputs, number fields, curve wells.
+    pub(crate) well: Hsla,
+    /// Floating surfaces: popovers, menus, dialogs, tooltips.
+    pub(crate) popover: Hsla,
+    /// Behind a modal dialog.
+    pub(crate) scrim: Hsla,
+    pub(crate) text: Hsla,
+    /// Help, captions and other quiet text: neutral-500, one step stronger on light.
+    pub(crate) text_muted: Hsla,
+    /// The 1 px line around cards and controls, and between rows.
+    pub(crate) border: Hsla,
+    /// A stronger line: unchecked checkbox, dashed drop zones, popover edge.
+    pub(crate) border_strong: Hsla,
+    /// The table's fading-rule colour (16 % of a text-like tone).
+    pub(crate) divider: Hsla,
+    pub(crate) neutral: Ramp<Hsla>,
+    pub(crate) accent: Hsla,
+    pub(crate) accent_ramp: Ramp<Hsla>,
+    /// Positive gain, "on", success.
+    pub(crate) boost: Hsla,
+    /// Negative gain, "off", danger.
+    pub(crate) cut: Hsla,
+    /// The orange result colour.
+    pub(crate) highlight: Hsla,
+    /// The unsaved-changes dot and warning tags.
+    pub(crate) warn: Hsla,
+    pub(crate) focus_ring: Hsla,
+    /// Text and glyphs on a solid accent fill.
+    pub(crate) on_accent: Hsla,
+    /// The toggle knob when on.
+    pub(crate) knob_on: Hsla,
+    pub(crate) radius: Radii,
+    pub(crate) space: Space,
+    pub(crate) height: Heights,
+    pub(crate) size: Sizes,
+    pub(crate) motion: Motion,
+    /// Opacity of a disabled control.
+    pub(crate) disabled_opacity: f32,
+}
+
+const RADII: Radii = Radii {
+    track: px(2.0),
+    meter: px(3.0),
+    small: px(4.0),
+    readout: px(6.0),
+    field: px(7.0),
+    control: px(8.0),
+    card: px(10.0),
+    dialog: px(12.0),
+};
+
+const SPACE: Space = Space {
+    s2: px(2.0),
+    s3: px(3.0),
+    s4: px(4.0),
+    s5: px(5.0),
+    s6: px(6.0),
+    s7: px(7.0),
+    s8: px(8.0),
+    s9: px(9.0),
+    s10: px(10.0),
+    s11: px(11.0),
+    s12: px(12.0),
+    s14: px(14.0),
+    s16: px(16.0),
+    s18: px(18.0),
+    card_x: px(16.0),
+    card_y: px(14.0),
+    list_y: px(12.0),
+    page: px(18.0),
+    card_gap: px(12.0),
+};
+
+const HEIGHTS: Heights = Heights {
+    head: px(42.0),
+    head_tall: px(44.0),
+    top_bar: px(52.0),
+    rail: px(64.0),
+    rail_item: px(52.0),
+    status: px(26.0),
+    input: px(30.0),
+    input_large: px(34.0),
+    menu_row: px(30.0),
+    menu_row_two_line: px(44.0),
+    menu_max: px(288.0),
+};
+
+const SIZES: Sizes = Sizes {
+    icon_button: px(28.0),
+    icon_button_small: px(24.0),
+    badge: px(26.0),
+    checkbox: px(15.0),
+    toggle_w: px(34.0),
+    toggle_h: px(19.0),
+    toggle_knob: px(14.0),
+    track_thin: px(3.0),
+    track: px(4.0),
+    knob_small: px(11.0),
+    knob: px(12.0),
+    knob_large: px(14.0),
+    slider_box: px(24.0),
+    vtrack_w: px(8.0),
+    vtrack_h: px(120.0),
+    vknob: px(18.0),
+    meter: px(5.0),
+    progress: px(4.0),
+    scrollbar: px(8.0),
+    rail_mark: px(3.0),
+    dot: px(6.0),
+    swatch: px(10.0),
+    border: px(1.0),
+    divider: px(24.0),
+    focus_ring: px(2.0),
+    focus_offset: px(2.0),
+    icon_xs: px(10.0),
+    icon_sm: px(13.0),
+    icon_md: px(15.0),
+    icon_lg: px(17.0),
+    icon_nav: px(19.0),
+    icon_empty: px(28.0),
+    dialog_w: px(420.0),
+    toast_w: px(320.0),
+    tooltip_max_w: px(280.0),
+    menu_min_w: px(168.0),
+    caret: px(1.5),
+    thumb_min: px(24.0),
+    drag_slop: px(3.0),
+};
+
+const MOTION: Motion = Motion {
+    hover: Duration::from_millis(150),
+    glide: Duration::from_millis(350),
+    tooltip_delay: Duration::from_millis(500),
+    toast: Duration::from_secs(4),
+    caret_blink: Duration::from_millis(530),
+    spinner_turn: Duration::from_millis(900),
+    type_ahead: Duration::from_millis(700),
+    ease: gpui::ease_in_out,
+};
+
+/// The unsaved-changes dot; fixed in the mockup, kept readable on light surfaces here.
+const WARN: Srgb = Srgb::hex(0x00c9_a15c);
+/// Contrast a semantic text colour must reach before it is adjusted, and the target.
+const READABLE_FLOOR: f64 = 3.0;
+const READABLE_TARGET: f64 = 4.5;
+
+impl Tokens {
+    /// Resolves a raw palette. Two things differ from the tables on purpose:
+    /// light schemes get a white card on a slightly deeper background with a visible
+    /// border, and a semantic colour too dim to read on a card is lightened.
+    pub(crate) fn resolve(palette: &Palette) -> Self {
+        let n = palette.neutral;
+        let (bg, card, well, border, border_strong) = match palette.scheme {
+            Scheme::Dark => (palette.bg, n.s900, palette.bg, n.s800, n.s700),
+            Scheme::Light => {
+                let mut deeper = palette.bg.to_oklch();
+                deeper.l -= 0.022;
+                let bg = deeper.to_srgb();
+                (bg, palette.surface, palette.bg, n.s700, n.s600)
+            }
+        };
+        let readable = |color: Srgb| {
+            if color.contrast(card) < READABLE_FLOOR {
+                color.readable_on(card, READABLE_TARGET)
+            } else {
+                color
+            }
+        };
+        let accent: Hsla = palette.accent.into();
+        let scrim = match palette.scheme {
+            Scheme::Dark => Srgb::new(10, 11, 22).alpha(0.55),
+            Scheme::Light => Srgb::new(20, 24, 40).alpha(0.32),
+        };
+        Self {
+            scheme: palette.scheme,
+            bg: bg.into(),
+            card: card.into(),
+            surface: palette.surface.into(),
+            well: well.into(),
+            popover: card.into(),
+            scrim,
+            text: palette.text.into(),
+            text_muted: match palette.scheme {
+                Scheme::Dark => n.s500,
+                Scheme::Light => n.s400,
+            }
+            .into(),
+            border: border.into(),
+            border_strong: border_strong.into(),
+            divider: palette.divider.alpha(0.16),
+            neutral: n.map(Hsla::from),
+            accent,
+            accent_ramp: palette.accent_ramp.map(Hsla::from),
+            boost: readable(palette.boost).into(),
+            cut: readable(palette.cut).into(),
+            highlight: readable(palette.highlight).into(),
+            warn: readable(WARN).into(),
+            focus_ring: accent,
+            on_accent: contrast_color(accent),
+            knob_on: Srgb::new(255, 255, 255).into(),
+            radius: RADII,
+            space: SPACE,
+            height: HEIGHTS,
+            size: SIZES,
+            motion: MOTION,
+            disabled_opacity: 0.45,
+        }
+    }
+
+    /// The accent at one of the mockup's fixed opacities.
+    pub(crate) fn accent_tint(&self, tint: Tint) -> Hsla {
+        tint.of(self.accent)
+    }
+
+    /// Text colour for a signed value: boost above zero, cut below, muted at zero.
+    pub(crate) fn sign_color(&self, value: f64) -> Hsla {
+        if value > 0.0 {
+            self.boost
+        } else if value < 0.0 {
+            self.cut
+        } else {
+            self.text_muted
+        }
+    }
+
+    /// Graph colour for a gain in dB: accent near zero, toward boost or cut with size.
+    pub(crate) fn gain_color(&self, db: f64) -> Hsla {
+        gain_color(db, self.accent, self.boost, self.cut)
+    }
+
+    /// Series colour for channel `index` of a per-channel plot: accent, highlight, then
+    /// boost, cut and two ramp tones, repeating.
+    pub(crate) fn channel_color(&self, index: usize) -> Hsla {
+        match index % 6 {
+            0 => self.accent,
+            1 => self.highlight,
+            2 => self.boost,
+            3 => self.cut,
+            4 => self.accent_ramp.s300,
+            _ => self.neutral.s400,
+        }
+    }
+
+    /// The style of a text role.
+    pub(crate) fn role(&self, role: TextRole) -> TextSpec {
+        let n = &self.neutral;
+        let ui = |size: f32, weight: FontWeight, line_height: f32, color: Hsla| TextSpec {
+            family: Family::Ui,
+            size: px(size),
+            weight,
+            line_height,
+            tracking: px(0.0),
+            color,
+        };
+        let mono = |size: f32, color: Hsla| TextSpec {
+            family: Family::Mono,
+            size: px(size),
+            weight: FontWeight::NORMAL,
+            line_height: NORMAL_LINE,
+            tracking: px(0.0),
+            color,
+        };
+        match role {
+            TextRole::Wordmark => ui(14.0, FontWeight::MEDIUM, 1.55, self.text),
+            TextRole::Power => ui(13.0, FontWeight::SEMIBOLD, NORMAL_LINE, self.boost),
+            TextRole::Kicker => TextSpec {
+                tracking: px(1.4),
+                ..ui(11.0, FontWeight::NORMAL, 1.55, n.s400)
+            },
+            TextRole::Caption => ui(11.0, FontWeight::NORMAL, 1.55, self.text_muted),
+            TextRole::CardTitle => ui(13.5, FontWeight::NORMAL, 1.55, self.text),
+            TextRole::DialogTitle => ui(13.5, FontWeight::MEDIUM, 1.55, self.text),
+            TextRole::RowTitle => ui(12.5, FontWeight::NORMAL, 1.55, self.text),
+            TextRole::RowMeta => ui(11.0, FontWeight::NORMAL, 1.45, self.text_muted),
+            TextRole::Control => ui(12.0, FontWeight::NORMAL, NORMAL_LINE, n.s300),
+            TextRole::ControlLarge => ui(12.5, FontWeight::NORMAL, NORMAL_LINE, n.s300),
+            TextRole::Help => ui(11.5, FontWeight::NORMAL, 1.5, self.text_muted),
+            TextRole::Body => ui(12.0, FontWeight::NORMAL, 1.55, n.s300),
+            TextRole::Tag => ui(10.5, FontWeight::NORMAL, 1.55, self.text_muted),
+            TextRole::RailLabel => ui(9.5, FontWeight::NORMAL, NORMAL_LINE, n.s400),
+            TextRole::AbLetter => ui(16.0, FontWeight::MEDIUM, NORMAL_LINE, n.s200),
+            TextRole::MonoValue => mono(12.5, self.text),
+            TextRole::MonoControl => mono(12.0, n.s300),
+            TextRole::MonoSmall => mono(11.5, n.s400),
+            TextRole::MonoMeter => mono(11.0, n.s400),
+            TextRole::MonoAxis => mono(10.0, self.text_muted),
+            TextRole::Legend => ui(11.0, FontWeight::NORMAL, NORMAL_LINE, n.s400),
+            // The embedded mono face stops at Medium; the mockup asked for 600.
+            TextRole::Badge => TextSpec {
+                weight: FontWeight::MEDIUM,
+                ..mono(13.0, self.on_accent)
+            },
+        }
+    }
+
+    /// Popover and menu elevation.
+    pub(crate) fn shadow_popover(&self) -> Vec<BoxShadow> {
+        vec![BoxShadow::new(px(0.0), px(6.0), self.shade(0.55, 0.16)).blur_radius(px(18.0))]
+    }
+
+    /// Dialog elevation.
+    pub(crate) fn shadow_dialog(&self) -> Vec<BoxShadow> {
+        vec![BoxShadow::new(px(0.0), px(16.0), self.shade(0.65, 0.20)).blur_radius(px(40.0))]
+    }
+
+    /// The soft drop under a large slider knob.
+    pub(crate) fn shadow_knob(&self) -> Vec<BoxShadow> {
+        vec![BoxShadow::new(px(0.0), px(2.0), self.shade(0.45, 0.18)).blur_radius(px(8.0))]
+    }
+
+    /// The accent glow around the top-bar slider knob.
+    pub(crate) fn shadow_glow(&self) -> Vec<BoxShadow> {
+        vec![BoxShadow::new(px(0.0), px(0.0), self.accent_tint(Tint::Outline)).blur_radius(px(8.0))]
+    }
+
+    fn shade(&self, dark: f32, light: f32) -> Hsla {
+        Srgb::new(0, 0, 0).alpha(match self.scheme {
+            Scheme::Dark => dark,
+            Scheme::Light => light,
+        })
+    }
+}
+
+/// CSS `line-height: normal` for the embedded faces.
+const NORMAL_LINE: f32 = 1.2;
+
+impl Default for Tokens {
+    fn default() -> Self {
+        Self::resolve(&NOCTURNE)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::palette::{
+        BREEZE_DARK, GRUVBOX, LIGHT, MATRIX, NATIVE_DARK, NATIVE_LIGHT, NORD,
+    };
+    use super::*;
+
+    const ALL: [(&str, Palette); 8] = [
+        ("nocturne", NOCTURNE),
+        ("native dark", NATIVE_DARK),
+        ("native light", NATIVE_LIGHT),
+        ("breeze", BREEZE_DARK),
+        ("gruvbox", GRUVBOX),
+        ("nord", NORD),
+        ("matrix", MATRIX),
+        ("light", LIGHT),
+    ];
+
+    fn srgb(c: Hsla) -> Srgb {
+        c.into()
+    }
+
+    #[test]
+    fn dark_themes_use_the_table_colours() {
+        let t = Tokens::resolve(&NOCTURNE);
+        assert_eq!(srgb(t.bg), Srgb::hex(0x0016_1826));
+        assert_eq!(srgb(t.card), Srgb::hex(0x0029_2b31));
+        assert_eq!(srgb(t.border), Srgb::hex(0x003f_424d));
+        assert_eq!(srgb(t.text), Srgb::hex(0x00e9_e9ed));
+        assert_eq!(srgb(t.accent), Srgb::hex(0x0091_84d9));
+        assert_eq!(srgb(t.boost), Srgb::hex(0x006f_bf9a));
+        assert_eq!(srgb(t.cut), Srgb::hex(0x00c9_8a82));
+        assert_eq!(srgb(t.highlight), Srgb::hex(0x00d8_a35c));
+        assert_eq!(srgb(t.warn), Srgb::hex(0x00c9_a15c));
+        assert_eq!(srgb(t.accent_ramp.s200), Srgb::hex(0x00e7_e5fe));
+        assert_eq!(srgb(t.neutral.s400), Srgb::hex(0x00b2_b6ca));
+    }
+
+    #[test]
+    fn light_cards_separate_from_the_background() {
+        for palette in [LIGHT, NATIVE_LIGHT] {
+            let t = Tokens::resolve(&palette);
+            let (bg, card, border) = (srgb(t.bg), srgb(t.card), srgb(t.border));
+            let step = card.to_oklab().l - bg.to_oklab().l;
+            assert!(step > 0.04, "card vs bg lightness step {step}");
+            assert!(border.contrast(card) > 1.4, "border on card");
+            assert!(border.contrast(bg) > 1.2, "border on bg");
+            assert!(srgb(t.border_strong).contrast(card) > 1.9, "strong border");
+        }
+    }
+
+    #[test]
+    fn semantic_colours_are_readable_on_cards_in_every_theme() {
+        for (name, palette) in ALL {
+            let t = Tokens::resolve(&palette);
+            let card = srgb(t.card);
+            for (what, color) in [
+                ("boost", t.boost),
+                ("cut", t.cut),
+                ("highlight", t.highlight),
+                ("warn", t.warn),
+            ] {
+                let ratio = srgb(color).contrast(card);
+                assert!(ratio >= READABLE_FLOOR, "{name} {what}: {ratio:.2}");
+            }
+            assert!(srgb(t.text).contrast(card) > 9.0, "{name} text");
+            assert!(srgb(t.text_muted).contrast(card) > 3.0, "{name} muted text");
+        }
+    }
+
+    #[test]
+    fn matrix_negative_gain_is_readable_and_still_not_the_boost_green() {
+        let t = Tokens::resolve(&MATRIX);
+        let (cut, boost) = (srgb(t.cut), srgb(t.boost));
+        assert!(cut.contrast(srgb(t.card)) >= READABLE_TARGET);
+        assert!(cut.contrast(srgb(t.bg)) >= READABLE_TARGET);
+        assert!(
+            boost.to_oklab().l - cut.to_oklab().l > 0.08,
+            "boost stays brighter"
+        );
+    }
+
+    #[test]
+    fn tints_are_the_mockup_percentages() {
+        let t = Tokens::default();
+        for (tint, percent) in [
+            (Tint::Spectrum, 7),
+            (Tint::Hover, 8),
+            (Tint::Bounds, 9),
+            (Tint::CurveFill, 10),
+            (Tint::Active, 12),
+            (Tint::Pressed, 14),
+            (Tint::Segment, 16),
+            (Tint::Halo, 22),
+            (Tint::Glow, 30),
+            (Tint::Selection, 35),
+            (Tint::TagBorder, 40),
+            (Tint::Outline, 50),
+        ] {
+            let alpha = t.accent_tint(tint).a;
+            assert!((alpha * 100.0 - percent as f32).abs() < 0.01, "{tint:?}");
+        }
+        assert_eq!(srgb(t.accent_tint(Tint::Active)), srgb(t.accent));
+    }
+
+    #[test]
+    fn sign_colours() {
+        let t = Tokens::default();
+        assert_eq!(t.sign_color(4.7), t.boost);
+        assert_eq!(t.sign_color(-0.1), t.cut);
+        assert_eq!(t.sign_color(0.0), t.text_muted);
+        assert_eq!(t.gain_color(0.0), t.accent);
+        assert_eq!(t.channel_color(0), t.accent);
+        assert_eq!(t.channel_color(1), t.highlight);
+        assert_eq!(t.channel_color(6), t.accent);
+    }
+
+    #[test]
+    fn roles_match_the_type_table() {
+        let t = Tokens::default();
+        let kicker = t.role(TextRole::Kicker);
+        assert_eq!((kicker.size, kicker.tracking), (px(11.0), px(1.4)));
+        assert_eq!(kicker.color, t.neutral.s400);
+        let value = t.role(TextRole::MonoValue);
+        assert_eq!((value.family, value.size), (Family::Mono, px(12.5)));
+        assert_eq!(t.role(TextRole::Power).weight, FontWeight::SEMIBOLD);
+        assert_eq!(t.role(TextRole::Wordmark).weight, FontWeight::MEDIUM);
+        assert_eq!(t.role(TextRole::Tag).size, px(10.5));
+        assert_eq!(t.role(TextRole::RailLabel).size, px(9.5));
+    }
+}

@@ -1,0 +1,1244 @@
+//! Interaction tests: the widgets in a headless test window, driven by simulated mouse
+//! and keyboard input.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement, KeyUpEvent,
+    Keystroke, Modifiers, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
+    ScrollDelta, ScrollEvent, ScrollHandle, ScrollStrategy, Styled, TestAppContext,
+    UniformListScrollHandle, VisualTestContext, Window, div, point, px,
+};
+
+use super::{
+    Accordion, Button, Checkbox, Dialog, DialogAction, DialogLayer, IconButton, ListRow, Menu,
+    MenuItem, NumberField, Pill, Popover, ScrollArea, Segmented, Select, Slider, TextInput,
+    TextInputState, ToastTone, Toggle, VSlider, ValueRange, VirtualList, dialog,
+};
+use crate::icons::Icon;
+use crate::theme::{self, ActiveTheme, Theme};
+
+type Build<S> = Box<dyn Fn(&S, &mut Window, &mut Context<Host<S>>) -> AnyElement>;
+
+/// A root view that rebuilds its content from `state` on every frame.
+struct Host<S: 'static> {
+    state: S,
+    build: Build<S>,
+}
+
+impl<S: 'static> Render for Host<S> {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = (self.build)(&self.state, window, cx);
+        div().relative().size_full().child(content)
+    }
+}
+
+fn host<S: 'static>(
+    cx: &mut TestAppContext,
+    state: impl FnOnce(&mut Window, &mut Context<Host<S>>) -> S,
+    build: impl Fn(&S, &mut Window, &mut Context<Host<S>>) -> AnyElement + 'static,
+) -> (Entity<Host<S>>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        theme::init(Theme::default(), cx).expect("fonts");
+        super::init(cx);
+    });
+    let (host, cx) = cx.add_window_view(|window, cx| Host {
+        state: state(window, cx),
+        build: Box::new(build),
+    });
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    (host, cx)
+}
+
+fn bounds(cx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
+    cx.debug_bounds(selector)
+        .unwrap_or_else(|| panic!("no element marked {selector}"))
+}
+
+fn center(cx: &mut VisualTestContext, selector: &'static str) -> Point<Pixels> {
+    bounds(cx, selector).center()
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let at = center(cx, selector);
+    cx.simulate_click(at, Modifiers::none());
+}
+
+/// A full key press: gpui clicks a focused control on the release of Enter or Space.
+fn press(cx: &mut VisualTestContext, key: &'static str) {
+    cx.simulate_keystrokes(key);
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse(key).expect("keystroke"),
+    });
+}
+
+fn drag_to(cx: &mut VisualTestContext, to: Point<Pixels>) {
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+}
+
+fn double_click(cx: &mut VisualTestContext, at: Point<Pixels>) {
+    cx.simulate_event(MouseDownEvent {
+        position: at,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+}
+
+fn wheel(cx: &mut VisualTestContext, at: Point<Pixels>, lines: f32) {
+    cx.simulate_event(ScrollEvent {
+        position: at,
+        delta: ScrollDelta::Lines(point(0.0, lines)),
+        ..ScrollEvent::default()
+    });
+}
+
+fn marked(selector: &'static str, element: impl IntoElement) -> gpui::Div {
+    div().debug_selector(|| selector.into()).child(element)
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+#[derive(Default)]
+struct Gesture {
+    value: f64,
+    begins: usize,
+    changes: Vec<f64>,
+    ends: Vec<f64>,
+}
+
+const PERCENT: ValueRange = ValueRange::new(0.0, 100.0, 1.0);
+
+#[gpui::test]
+fn slider_takes_its_value_from_the_press_and_the_total_travel(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| Gesture {
+            value: 10.0,
+            ..Gesture::default()
+        },
+        |state, _, cx| {
+            // A 12 px knob on a 252 px slider leaves a 240 px track: 2.4 px per unit.
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .w(px(252.0))
+                .child(marked(
+                    "slider",
+                    Slider::new("slider", state.value, PERCENT)
+                        .default_value(25.0)
+                        .w_full()
+                        .on_begin(cx.listener(|host, _, _, cx| {
+                            host.state.begins += 1;
+                            cx.notify();
+                        }))
+                        .on_change(cx.listener(|host, value, _, cx| {
+                            host.state.value = *value;
+                            host.state.changes.push(*value);
+                            cx.notify();
+                        }))
+                        .on_end(cx.listener(|host, value, _, cx| {
+                            host.state.ends.push(*value);
+                            cx.notify();
+                        })),
+                ))
+                .into_any_element()
+        },
+    );
+    let track = bounds(cx, "slider");
+    assert_eq!(track.size.width, px(252.0));
+    let at = |value: f32| point(px(106.0 + 2.4 * value), track.center().y);
+    let value = |cx: &mut VisualTestContext| host.read_with(cx, |host, _| host.state.value);
+
+    // A press on the track jumps there and goes on as a drag.
+    cx.simulate_mouse_down(at(50.0), MouseButton::Left, Modifiers::none());
+    assert!(close(value(cx), 50.0), "jumped to {}", value(cx));
+    host.read_with(cx, |host, _| assert_eq!(host.state.begins, 1));
+    drag_to(cx, at(75.0));
+    assert!(close(value(cx), 75.0));
+    // Far outside the widget the pointer still drives it, and the value stops at the end.
+    drag_to(cx, point(px(900.0), px(600.0)));
+    assert!(close(value(cx), 100.0));
+    // Back inside: the value is press value plus total travel, not a sum of deltas.
+    drag_to(cx, at(30.0));
+    assert!(close(value(cx), 30.0));
+    cx.simulate_mouse_up(at(30.0), MouseButton::Left, Modifiers::none());
+    host.read_with(cx, |host, _| {
+        assert_eq!(host.state.begins, 1);
+        assert_eq!(host.state.ends, vec![30.0]);
+    });
+
+    // Grabbing the knob off-centre does not move it; it then follows the travel.
+    let grab = at(30.0) + point(px(4.0), px(0.0));
+    cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
+    assert!(close(value(cx), 30.0), "grab moved it to {}", value(cx));
+    drag_to(cx, grab + point(px(24.0), px(0.0)));
+    assert!(close(value(cx), 40.0));
+    cx.simulate_mouse_up(grab, MouseButton::Left, Modifiers::none());
+    host.read_with(cx, |host, _| {
+        assert_eq!(host.state.begins, 2);
+        assert_eq!(host.state.ends, vec![30.0, 40.0]);
+    });
+
+    // Moving without a button held changes nothing.
+    cx.simulate_mouse_move(at(90.0), None, Modifiers::none());
+    assert!(close(value(cx), 40.0));
+
+    double_click(cx, at(80.0));
+    assert!(close(value(cx), 25.0), "double click gave {}", value(cx));
+
+    wheel(cx, at(25.0), 1.0);
+    assert!(close(value(cx), 26.0), "wheel up gave {}", value(cx));
+    wheel(cx, at(25.0), -1.0);
+    assert!(close(value(cx), 25.0));
+
+    // The clicks focused it: the keyboard works from here.
+    cx.simulate_keystrokes("right");
+    assert!(close(value(cx), 26.0));
+    cx.simulate_keystrokes("shift-right");
+    assert!(close(value(cx), 26.1));
+    cx.simulate_keystrokes("left");
+    assert!(close(value(cx), 25.0), "left from 26.1 gave {}", value(cx));
+    cx.simulate_keystrokes("pageup");
+    assert!(close(value(cx), 35.0));
+    cx.simulate_keystrokes("end");
+    assert!(close(value(cx), 100.0));
+    cx.simulate_keystrokes("home");
+    assert!(close(value(cx), 0.0));
+}
+
+#[gpui::test]
+fn vertical_slider_rises_upwards(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| 0.0_f64,
+        |state, _, cx| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(marked(
+                    "slider",
+                    VSlider::new("slider", *state, ValueRange::new(-8.0, 8.0, 1.0)).on_change(
+                        cx.listener(|host, value, _, cx| {
+                            host.state = *value;
+                            cx.notify();
+                        }),
+                    ),
+                ))
+                .into_any_element()
+        },
+    );
+    let track = bounds(cx, "slider");
+    let value = |cx: &mut VisualTestContext| host.read_with(cx, |host, _| host.state);
+    // A quarter of the way down from the top is half-way up the positive side.
+    let upper = point(track.center().x, track.top() + track.size.height * 0.25);
+    cx.simulate_mouse_down(upper, MouseButton::Left, Modifiers::none());
+    assert!(
+        value(cx) > 2.0 && value(cx) < 6.0,
+        "upper press gave {}",
+        value(cx)
+    );
+    let pressed = value(cx);
+    drag_to(cx, upper + point(px(0.0), px(-500.0)));
+    assert!(close(value(cx), 8.0));
+    cx.simulate_mouse_up(upper, MouseButton::Left, Modifiers::none());
+    cx.simulate_keystrokes("down");
+    assert!(close(value(cx), 7.0));
+    cx.simulate_keystrokes("up");
+    assert!(close(value(cx), 8.0));
+    assert!(pressed > 0.0);
+}
+
+struct Numbers {
+    gesture: Gesture,
+    clicks: usize,
+}
+
+#[gpui::test]
+fn number_field_drags_steps_and_types(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| Numbers {
+            gesture: Gesture {
+                value: 4.7,
+                ..Gesture::default()
+            },
+            clicks: 0,
+        },
+        |state, _, cx| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .flex()
+                .gap(px(20.0))
+                .child(marked(
+                    "field",
+                    NumberField::new(
+                        "field",
+                        state.gesture.value,
+                        ValueRange::new(-40.0, 40.0, 0.1),
+                    )
+                    .unit("dB")
+                    .signed()
+                    .drag_speed(0.1)
+                    .on_begin(cx.listener(|host, _, _, cx| {
+                        host.state.gesture.begins += 1;
+                        cx.notify();
+                    }))
+                    .on_change(cx.listener(|host, value, _, cx| {
+                        host.state.gesture.value = *value;
+                        host.state.gesture.changes.push(*value);
+                        cx.notify();
+                    }))
+                    .on_end(cx.listener(|host, value, _, cx| {
+                        host.state.gesture.ends.push(*value);
+                        cx.notify();
+                    })),
+                ))
+                .child(
+                    Button::new("next", "Next").on_click(cx.listener(|host, _, _, cx| {
+                        host.state.clicks += 1;
+                        cx.notify();
+                    })),
+                )
+                .into_any_element()
+        },
+    );
+    let at = center(cx, "field");
+    let value = |cx: &mut VisualTestContext| host.read_with(cx, |host, _| host.state.gesture.value);
+
+    // A press that barely moves is not a drag.
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    drag_to(cx, at + point(px(2.0), px(0.0)));
+    assert!(close(value(cx), 4.7));
+    host.read_with(cx, |host, _| assert_eq!(host.state.gesture.begins, 0));
+    // 23 px at 0.1 per pixel, from the value at the press.
+    drag_to(cx, at + point(px(23.0), px(0.0)));
+    assert!(close(value(cx), 7.0), "drag gave {}", value(cx));
+    drag_to(cx, at + point(px(-10.0), px(300.0)));
+    assert!(close(value(cx), 3.7));
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    host.read_with(cx, |host, _| {
+        assert_eq!(host.state.gesture.begins, 1);
+        assert_eq!(host.state.gesture.ends.len(), 1);
+    });
+
+    wheel(cx, at, 1.0);
+    assert!(close(value(cx), 3.8), "wheel gave {}", value(cx));
+    cx.simulate_keystrokes("up");
+    assert!(close(value(cx), 3.9));
+    cx.simulate_keystrokes("shift-down");
+    assert!(close(value(cx), 3.89));
+
+    // Enter opens the field with everything selected; typing replaces it; Enter commits.
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("-12.5");
+    cx.simulate_keystrokes("enter");
+    assert!(close(value(cx), -12.5), "typed value gave {}", value(cx));
+
+    // Escape drops what was typed.
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("33");
+    cx.simulate_keystrokes("escape");
+    assert!(close(value(cx), -12.5), "escape committed {}", value(cx));
+
+    // After Escape the box has focus again: Enter edits once more. A typed value beyond
+    // the range is clamped. Tab commits and moves on to the next control.
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("99");
+    cx.simulate_keystrokes("tab");
+    assert!(close(value(cx), 40.0), "tab committed {}", value(cx));
+    press(cx, "enter");
+    host.read_with(cx, |host, _| {
+        assert_eq!(host.state.clicks, 1, "Tab moved on to the button");
+    });
+
+    // A double click types too, in a box that keeps its width; clicking elsewhere commits.
+    let width = bounds(cx, "field").size.width;
+    double_click(cx, at);
+    assert_eq!(bounds(cx, "field").size.width, width);
+    cx.simulate_input("-1k");
+    cx.simulate_click(point(px(600.0), px(600.0)), Modifiers::none());
+    assert!(
+        close(value(cx), -40.0),
+        "-1k clamps to the bottom, got {}",
+        value(cx)
+    );
+    double_click(cx, at);
+    cx.simulate_input("-3,5");
+    cx.simulate_click(point(px(600.0), px(600.0)), Modifiers::none());
+    assert!(close(value(cx), -3.5), "decimal comma gave {}", value(cx));
+}
+
+struct Texts {
+    first: Entity<TextInputState>,
+    second: Entity<TextInputState>,
+    changes: Rc<Cell<usize>>,
+    submitted: Rc<RefCell<Vec<String>>>,
+    cancels: Rc<Cell<usize>>,
+}
+
+#[gpui::test]
+fn text_input_edits_selects_and_reports(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |window, cx| Texts {
+            first: cx.new(|cx| TextInputState::new(window, cx)),
+            second: cx.new(|cx| TextInputState::new(window, cx).with_text("old")),
+            changes: Rc::default(),
+            submitted: Rc::default(),
+            cancels: Rc::default(),
+        },
+        |state, _, _| {
+            let (changes, submitted, cancels) = (
+                state.changes.clone(),
+                state.submitted.clone(),
+                state.cancels.clone(),
+            );
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .flex()
+                .flex_col()
+                .gap(px(20.0))
+                .w(px(400.0))
+                .child(marked(
+                    "first",
+                    TextInput::new(&state.first)
+                        .placeholder("Name")
+                        .on_change(move |_, _, _| changes.set(changes.get() + 1))
+                        .on_submit(move |text, _, _| submitted.borrow_mut().push(text.to_string()))
+                        .on_cancel(move |_, _| cancels.set(cancels.get() + 1)),
+                ))
+                .child(marked(
+                    "second",
+                    TextInput::new(&state.second).select_on_focus(),
+                ))
+                .into_any_element()
+        },
+    );
+    let (first, second) = host.read_with(cx, |host, _| {
+        (host.state.first.clone(), host.state.second.clone())
+    });
+    let text = |cx: &mut VisualTestContext, input: &Entity<TextInputState>| {
+        input.read_with(cx, |input, _| input.text().to_string())
+    };
+
+    click(cx, "first");
+    cx.simulate_input("hello");
+    assert_eq!(text(cx, &first), "hello");
+    host.read_with(cx, |host, _| assert_eq!(host.state.changes.get(), 5));
+
+    cx.simulate_keystrokes("shift-left shift-left");
+    cx.simulate_input("y");
+    assert_eq!(text(cx, &first), "hely");
+    cx.simulate_keystrokes("home delete");
+    assert_eq!(text(cx, &first), "ely");
+    cx.simulate_keystrokes("end backspace");
+    assert_eq!(text(cx, &first), "el");
+
+    // Whole words, the clipboard, select all.
+    first.update(cx, |input, cx| input.set_text("warm bass", cx));
+    cx.simulate_keystrokes("end ctrl-shift-left ctrl-c");
+    cx.simulate_keystrokes("home ctrl-v");
+    assert_eq!(text(cx, &first), "basswarm bass");
+    cx.simulate_keystrokes("ctrl-backspace");
+    assert_eq!(text(cx, &first), "warm bass");
+    cx.simulate_keystrokes("ctrl-a ctrl-x");
+    assert_eq!(text(cx, &first), "");
+    cx.simulate_keystrokes("ctrl-v ctrl-v");
+    assert_eq!(text(cx, &first), "warm basswarm bass");
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("x");
+    assert_eq!(text(cx, &first), "x");
+
+    cx.simulate_keystrokes("enter");
+    host.read_with(cx, |host, _| {
+        assert_eq!(*host.state.submitted.borrow(), vec!["x".to_string()]);
+    });
+    cx.simulate_keystrokes("escape");
+    host.read_with(cx, |host, _| assert_eq!(host.state.cancels.get(), 1));
+
+    // Tab moves on; a field that selects on focus is replaced by the first key.
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("new");
+    assert_eq!(text(cx, &second), "new");
+    assert_eq!(text(cx, &first), "x");
+
+    // A click puts the caret where the pointer is; a drag selects.
+    second.update(cx, |input, cx| input.set_text("abcdef", cx));
+    let field = bounds(cx, "second");
+    let start = point(field.left() + px(2.0), field.center().y);
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    drag_to(cx, point(field.right() - px(2.0), field.center().y));
+    cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_input("z");
+    assert_eq!(text(cx, &second), "z");
+}
+
+#[derive(Default)]
+struct Controls {
+    clicks: Vec<&'static str>,
+    switch: bool,
+    check: bool,
+    pill: bool,
+    segment: usize,
+}
+
+#[gpui::test]
+fn controls_take_tab_enter_and_space(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| Controls::default(),
+        |state, _, cx| {
+            let clicked = |name: &'static str| {
+                cx.listener(
+                    move |host: &mut Host<Controls>, _: &gpui::ClickEvent, _, cx| {
+                        host.state.clicks.push(name);
+                        cx.notify();
+                    },
+                )
+            };
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .flex()
+                .gap(px(20.0))
+                .child(marked(
+                    "one",
+                    Button::new("one", "One").on_click(clicked("one")),
+                ))
+                .child(
+                    Button::new("off", "Off")
+                        .disabled()
+                        .on_click(clicked("off")),
+                )
+                .child(IconButton::new("two", Icon::Ear, "Solo").on_click(clicked("two")))
+                .child(
+                    Toggle::new("switch", "Switch", state.switch).on_change(cx.listener(
+                        |host, on, _, cx| {
+                            host.state.switch = *on;
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    Checkbox::new("check", "Check", state.check).on_change(cx.listener(
+                        |host, on, _, cx| {
+                            host.state.check = *on;
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(Pill::new("pill", "Pill", state.pill).on_change(cx.listener(
+                    |host, on, _, cx| {
+                        host.state.pill = *on;
+                        cx.notify();
+                    },
+                )))
+                .child(
+                    Segmented::new("segments", state.segment)
+                        .option("A")
+                        .option("B")
+                        .option("C")
+                        .on_change(cx.listener(|host, index, _, cx| {
+                            host.state.segment = *index;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element()
+        },
+    );
+    // With nothing focused, Tab starts at the first control.
+    cx.simulate_keystrokes("tab");
+    press(cx, "enter");
+    // The disabled button is not a stop.
+    cx.simulate_keystrokes("tab");
+    press(cx, "space");
+    host.read_with(cx, |host, _| {
+        assert_eq!(host.state.clicks, vec!["one", "two"]);
+    });
+    cx.simulate_keystrokes("shift-tab");
+    press(cx, "space");
+    host.read_with(cx, |host, _| {
+        assert_eq!(host.state.clicks, vec!["one", "two", "one"]);
+    });
+
+    cx.simulate_keystrokes("tab tab");
+    press(cx, "space");
+    cx.simulate_keystrokes("tab");
+    press(cx, "space");
+    cx.simulate_keystrokes("tab");
+    press(cx, "enter");
+    host.read_with(cx, |host, _| {
+        assert!(host.state.switch && host.state.check && host.state.pill);
+    });
+
+    // The segmented control is one stop; the arrows move inside it.
+    cx.simulate_keystrokes("tab right");
+    host.read_with(cx, |host, _| assert_eq!(host.state.segment, 1));
+    cx.simulate_keystrokes("end");
+    host.read_with(cx, |host, _| assert_eq!(host.state.segment, 2));
+    cx.simulate_keystrokes("left left left");
+    host.read_with(cx, |host, _| assert_eq!(host.state.segment, 0));
+
+    // The mouse works too, and does not need focus first.
+    click(cx, "one");
+    host.read_with(cx, |host, _| assert_eq!(host.state.clicks.len(), 4));
+}
+
+#[gpui::test]
+fn a_click_on_a_row_action_is_not_a_click_on_the_row(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| Vec::<&'static str>::new(),
+        |_, _, cx| {
+            let clicked = |name: &'static str| {
+                cx.listener(
+                    move |host: &mut Host<Vec<&'static str>>, _: &gpui::ClickEvent, _, cx| {
+                        host.state.push(name);
+                        cx.notify();
+                    },
+                )
+            };
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .w(px(500.0))
+                .child(marked(
+                    "row",
+                    ListRow::new("row", "HD 650 · evening")
+                        .meta("10 bands")
+                        .action(marked(
+                            "action",
+                            IconButton::new("export", Icon::Export, "Export")
+                                .on_click(clicked("action")),
+                        ))
+                        .on_click(clicked("row")),
+                ))
+                .into_any_element()
+        },
+    );
+    click(cx, "action");
+    host.read_with(cx, |host, _| assert_eq!(host.state, vec!["action"]));
+    let row = bounds(cx, "row");
+    cx.simulate_click(
+        point(row.left() + px(40.0), row.center().y),
+        Modifiers::none(),
+    );
+    host.read_with(cx, |host, _| assert_eq!(host.state, vec!["action", "row"]));
+    // The click focused the row. From the keyboard: the row, then its action.
+    press(cx, "enter");
+    cx.simulate_keystrokes("tab");
+    press(cx, "enter");
+    host.read_with(cx, |host, _| {
+        assert_eq!(host.state, vec!["action", "row", "row", "action"]);
+    });
+}
+
+#[gpui::test]
+fn select_opens_chooses_and_gives_focus_back(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| (Some(0_usize), Vec::<usize>::new()),
+        |state, _, cx| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(marked(
+                    "select",
+                    Select::new("select", state.0)
+                        .items(["Peaking", "Low shelf", "High shelf", "Notch"])
+                        .on_change(cx.listener(|host, index, _, cx| {
+                            host.state.0 = Some(*index);
+                            host.state.1.push(*index);
+                            cx.notify();
+                        })),
+                ))
+                .into_any_element()
+        },
+    );
+    let chosen = |cx: &mut VisualTestContext| host.read_with(cx, |host, _| host.state.1.clone());
+
+    // Mouse opens, arrows move from the current item, Enter chooses.
+    click(cx, "select");
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(chosen(cx), vec![1]);
+
+    // Focus is back on the trigger: Enter opens again, typing jumps to a match.
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("n");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(chosen(cx), vec![1, 3]);
+
+    // Escape closes without choosing; the arrow keys then do not reach a hidden list.
+    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("up up escape");
+    assert_eq!(chosen(cx), vec![1, 3]);
+
+    // Space opens too; Home and End go to the ends.
+    cx.simulate_keystrokes("space home enter");
+    assert_eq!(chosen(cx), vec![1, 3, 0]);
+
+    // A click outside closes it and focus returns: End does nothing on the closed
+    // trigger, Enter opens the list again, and Escape leaves the choice alone.
+    click(cx, "select");
+    cx.simulate_click(point(px(900.0), px(700.0)), Modifiers::none());
+    cx.simulate_keystrokes("end enter escape");
+    assert_eq!(chosen(cx), vec![1, 3, 0]);
+    // A click on a row chooses it: the rows are 30 high, under a 4 px gap and padding.
+    click(cx, "select");
+    let trigger = bounds(cx, "select");
+    let third = point(
+        trigger.center().x,
+        trigger.bottom() + px(4.0 + 1.0 + 4.0 + 2.5 * 30.0),
+    );
+    cx.simulate_mouse_move(third, None, Modifiers::none());
+    cx.simulate_click(third, Modifiers::none());
+    assert_eq!(chosen(cx), vec![1, 3, 0, 2]);
+}
+
+#[gpui::test]
+fn menu_runs_an_action_and_closes(cx: &mut TestAppContext) {
+    let ran = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    let (_host, cx) = host(
+        cx,
+        {
+            let ran = ran.clone();
+            move |_, _| ran
+        },
+        |ran, _, _| {
+            let run = |name: &'static str| {
+                let ran = ran.clone();
+                move |_: &mut Window, _: &mut gpui::App| ran.borrow_mut().push(name)
+            };
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(marked(
+                    "menu",
+                    Menu::new("menu", IconButton::new("more", Icon::DotsThree, "More"))
+                        .item(MenuItem::new("Rename").on_click(run("rename")))
+                        .item(MenuItem::new("Locked").disabled().on_click(run("locked")))
+                        .separator()
+                        .item(MenuItem::new("Delete").danger().on_click(run("delete"))),
+                ))
+                .into_any_element()
+        },
+    );
+    click(cx, "menu");
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(*ran.borrow(), vec!["rename"]);
+    // Closed and focus returned: Enter opens it again; the disabled item is skipped.
+    cx.simulate_keystrokes("enter down down enter");
+    assert_eq!(*ran.borrow(), vec!["rename", "delete"]);
+    // Up does nothing on the closed trigger, so Enter only opens the menu again.
+    cx.simulate_keystrokes("enter escape up enter escape");
+    assert_eq!(ran.borrow().len(), 2, "Escape closed the menu");
+    // Opened by the mouse nothing is highlighted yet: Enter alone runs nothing.
+    click(cx, "menu");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(ran.borrow().len(), 2);
+    cx.simulate_input("d");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(*ran.borrow(), vec!["rename", "delete", "delete"]);
+}
+
+#[gpui::test]
+fn popover_keeps_clicks_inside_and_closes_on_one_outside(cx: &mut TestAppContext) {
+    let inside = Rc::new(Cell::new(0_usize));
+    let (_host, cx) = host(
+        cx,
+        {
+            let inside = inside.clone();
+            move |_, _| inside
+        },
+        |inside, _, _| {
+            let inside = inside.clone();
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(marked(
+                    "trigger",
+                    Popover::new("popover", Button::new("open", "Open")).content(move |_, _| {
+                        div().p(px(12.0)).child(marked(
+                            "inside",
+                            Button::new("inside", "Inside")
+                                .on_click(move |_, _, _| inside.set(inside.get() + 1)),
+                        ))
+                    }),
+                ))
+                .into_any_element()
+        },
+    );
+    click(cx, "trigger");
+    let button = center(cx, "inside");
+    assert!(button.y > center(cx, "trigger").y, "the card opens below");
+    cx.simulate_click(button, Modifiers::none());
+    cx.simulate_click(button, Modifiers::none());
+    assert_eq!(inside.get(), 2);
+    // Tab stays inside the card.
+    cx.simulate_keystrokes("tab tab tab");
+    press(cx, "enter");
+    assert_eq!(inside.get(), 3);
+    cx.simulate_click(point(px(900.0), px(700.0)), Modifiers::none());
+    cx.simulate_click(button, Modifiers::none());
+    assert_eq!(inside.get(), 3, "the card is gone");
+    // Clicking the trigger while open closes it rather than reopening.
+    click(cx, "trigger");
+    click(cx, "trigger");
+    cx.simulate_click(button, Modifiers::none());
+    assert_eq!(inside.get(), 3);
+}
+
+struct Dialogs {
+    layer: Entity<DialogLayer>,
+    confirmed: Rc<Cell<usize>>,
+    cancelled: Rc<Cell<usize>>,
+    behind: Rc<Cell<usize>>,
+}
+
+#[gpui::test]
+fn dialog_traps_focus_and_answers_enter_and_escape(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, cx| Dialogs {
+            layer: cx.new(DialogLayer::new),
+            confirmed: Rc::default(),
+            cancelled: Rc::default(),
+            behind: Rc::default(),
+        },
+        |state, _, _| {
+            let (confirmed, cancelled, behind) = (
+                state.confirmed.clone(),
+                state.cancelled.clone(),
+                state.behind.clone(),
+            );
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(20.0))
+                        .top(px(20.0))
+                        .flex()
+                        .gap(px(20.0))
+                        .child(marked(
+                            "open",
+                            Button::new("open", "Delete…").on_click(move |_, window, cx| {
+                                let (confirmed, cancelled) = (confirmed.clone(), cancelled.clone());
+                                dialog::open(
+                                    Dialog::new("Delete the profile?")
+                                        .message("This cannot be undone.")
+                                        .action(DialogAction::cancel("Cancel").on_click(
+                                            move |_, _| cancelled.set(cancelled.get() + 1),
+                                        ))
+                                        .action(DialogAction::destroy("Delete").on_click(
+                                            move |_, _| confirmed.set(confirmed.get() + 1),
+                                        )),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ))
+                        .child(marked(
+                            "behind",
+                            Button::new("behind", "Behind")
+                                .on_click(move |_, _, _| behind.set(behind.get() + 1)),
+                        )),
+                )
+                .child(state.layer.clone())
+                .into_any_element()
+        },
+    );
+    let counts = |cx: &mut VisualTestContext| {
+        host.read_with(cx, |host, _| {
+            (
+                host.state.confirmed.get(),
+                host.state.cancelled.get(),
+                host.state.behind.get(),
+            )
+        })
+    };
+    let open = |cx: &mut VisualTestContext| {
+        host.read_with(cx, |host, cx| host.state.layer.read(cx).open_dialogs())
+    };
+
+    click(cx, "open");
+    assert_eq!(open(cx), 1);
+    // The window behind the scrim is out of reach.
+    click(cx, "behind");
+    assert_eq!(counts(cx), (0, 0, 0));
+    // Enter is the default action.
+    cx.simulate_keystrokes("enter");
+    assert_eq!(counts(cx), (1, 0, 0));
+    assert_eq!(open(cx), 0);
+
+    // Focus went back to the button that opened it.
+    press(cx, "enter");
+    assert_eq!(open(cx), 1);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(counts(cx), (1, 1, 0));
+    assert_eq!(open(cx), 0);
+
+    // Tab goes round the two buttons and never leaves the dialog.
+    press(cx, "enter");
+    cx.simulate_keystrokes("tab");
+    press(cx, "enter");
+    assert_eq!(counts(cx), (1, 2, 0), "first stop is Cancel");
+    press(cx, "enter");
+    cx.simulate_keystrokes("tab tab tab");
+    press(cx, "space");
+    assert_eq!(counts(cx), (1, 3, 0), "three Tabs wrap round to Cancel");
+    press(cx, "enter");
+    cx.simulate_keystrokes("shift-tab");
+    press(cx, "enter");
+    assert_eq!(
+        counts(cx),
+        (2, 3, 0),
+        "Shift-Tab from the card reaches the last button"
+    );
+    assert_eq!(open(cx), 0);
+    click(cx, "behind");
+    assert_eq!(counts(cx), (2, 3, 1));
+}
+
+#[gpui::test]
+fn toasts_leave_on_their_own(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, cx| cx.new(DialogLayer::new),
+        |layer, _, _| div().size_full().child(layer.clone()).into_any_element(),
+    );
+    let lifetime = cx.update(|_, cx| {
+        dialog::toast("Profile exported", ToastTone::Info, cx);
+        dialog::toast("Could not reach the daemon", ToastTone::Error, cx);
+        cx.theme().motion.toast
+    });
+    let shown =
+        |cx: &mut VisualTestContext| host.read_with(cx, |host, cx| host.state.read(cx).toasts());
+    cx.run_until_parked();
+    assert_eq!(shown(cx), 2);
+    cx.executor().advance_clock(lifetime / 2);
+    cx.run_until_parked();
+    assert_eq!(shown(cx), 2);
+    cx.executor().advance_clock(lifetime);
+    cx.run_until_parked();
+    assert_eq!(shown(cx), 0);
+}
+
+#[gpui::test]
+fn scroll_area_follows_the_wheel_and_the_thumb(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| ScrollHandle::new(),
+        |handle, _, _| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(marked(
+                    "area",
+                    ScrollArea::new("area")
+                        .track(handle)
+                        .w(px(200.0))
+                        .h(px(100.0))
+                        .child(div().w_full().h(px(1000.0))),
+                ))
+                .into_any_element()
+        },
+    );
+    let offset = |cx: &mut VisualTestContext| host.read_with(cx, |host, _| host.state.offset().y);
+    let area = bounds(cx, "area");
+    assert_eq!(area.size.height, px(100.0));
+    wheel(cx, area.center(), -3.0);
+    assert!(
+        offset(cx) < px(0.0),
+        "wheel down scrolled to {:?}",
+        offset(cx)
+    );
+    wheel(cx, area.center(), 100.0);
+    assert_eq!(offset(cx), px(0.0));
+
+    // The thumb is at its 24 px minimum on a 96 px track: 72 px of travel for 900 px of
+    // content, so 36 px of drag is half the way.
+    let bar = point(area.right() - px(4.0), area.top() + px(5.0));
+    cx.simulate_mouse_move(bar, None, Modifiers::none());
+    cx.simulate_mouse_down(bar, MouseButton::Left, Modifiers::none());
+    drag_to(cx, bar + point(px(0.0), px(36.0)));
+    cx.simulate_mouse_up(bar, MouseButton::Left, Modifiers::none());
+    assert_eq!(offset(cx), px(-450.0));
+}
+
+#[gpui::test]
+fn searchable_select_filters_and_chooses(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| (Some(0_usize), Vec::<usize>::new()),
+        |state, _, cx| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(marked(
+                    "select",
+                    Select::new("select", state.0)
+                        .items(["Peaking", "Low shelf", "High shelf", "Notch"])
+                        .searchable()
+                        .on_change(cx.listener(|host, index, _, cx| {
+                            host.state.0 = Some(*index);
+                            host.state.1.push(*index);
+                            cx.notify();
+                        })),
+                ))
+                .into_any_element()
+        },
+    );
+    let chosen = |cx: &mut VisualTestContext| host.read_with(cx, |host, _| host.state.1.clone());
+
+    // Typing goes to the search field; the arrows and Enter still work the list.
+    click(cx, "select");
+    cx.simulate_input("shelf");
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(chosen(cx), vec![1]);
+
+    // The field starts empty again. One row is left under gap, border, field and padding.
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("notch");
+    let trigger = bounds(cx, "select");
+    let row = point(
+        trigger.center().x,
+        trigger.bottom() + px(4.0 + 1.0 + 4.0 + 30.0 + 4.0 + 15.0),
+    );
+    cx.simulate_mouse_move(row, None, Modifiers::none());
+    cx.simulate_click(row, Modifiers::none());
+    assert_eq!(chosen(cx), vec![1, 3]);
+
+    // Nothing matches: Enter chooses nothing, Escape closes.
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("zzz");
+    cx.simulate_keystrokes("enter escape");
+    assert_eq!(chosen(cx), vec![1, 3]);
+    // Closed: Up does nothing. Enter opens with the whole list, Up is the row above Notch.
+    cx.simulate_keystrokes("up enter up enter");
+    assert_eq!(chosen(cx), vec![1, 3, 2]);
+}
+
+#[gpui::test]
+fn context_menu_opens_at_the_pointer(cx: &mut TestAppContext) {
+    let ran = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    let (_host, cx) = host(
+        cx,
+        {
+            let ran = ran.clone();
+            move |_, _| ran
+        },
+        |ran, _, _| {
+            let run = |name: &'static str| {
+                let ran = ran.clone();
+                move |_: &mut Window, _: &mut gpui::App| ran.borrow_mut().push(name)
+            };
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(marked(
+                    "graph",
+                    Menu::new("graph", div().w(px(300.0)).h(px(200.0)))
+                        .context()
+                        .item(MenuItem::new("Add a band here").on_click(run("add")))
+                        .item(MenuItem::new("Reset the view").on_click(run("reset"))),
+                ))
+                .into_any_element()
+        },
+    );
+    // A left click is not for the menu.
+    click(cx, "graph");
+    cx.simulate_keystrokes("down enter");
+    assert!(ran.borrow().is_empty());
+
+    let at = center(cx, "graph");
+    let right_click = |cx: &mut VisualTestContext| {
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    };
+    right_click(cx);
+    cx.simulate_keystrokes("down down enter");
+    assert_eq!(*ran.borrow(), vec!["reset"]);
+
+    // The first row sits under the pointer's gap, the border and the padding.
+    right_click(cx);
+    let first = at + point(px(40.0), px(4.0 + 1.0 + 4.0 + 15.0));
+    cx.simulate_mouse_move(first, None, Modifiers::none());
+    cx.simulate_click(first, Modifiers::none());
+    assert_eq!(*ran.borrow(), vec!["reset", "add"]);
+}
+
+#[gpui::test]
+fn accordion_opens_from_its_head_and_its_caret(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| (false, false),
+        |state, _, cx| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .w(px(300.0))
+                .child(marked(
+                    "accordion",
+                    Accordion::new("fidelity", "Fidelity", state.0)
+                        .head(marked(
+                            "switch",
+                            Toggle::new("on", "Fidelity", state.1).on_change(cx.listener(
+                                |host, on, _, cx| {
+                                    host.state.1 = *on;
+                                    cx.notify();
+                                },
+                            )),
+                        ))
+                        .on_toggle(cx.listener(|host, open, _, cx| {
+                            host.state.0 = *open;
+                            cx.notify();
+                        }))
+                        .child(marked("body", div().h(px(40.0)))),
+                ))
+                .into_any_element()
+        },
+    );
+    let state = |cx: &mut VisualTestContext| host.read_with(cx, |host, _| host.state);
+    assert!(cx.debug_bounds("body").is_none());
+
+    // The empty part of the head opens it.
+    let head = bounds(cx, "accordion");
+    cx.simulate_click(head.origin + point(px(200.0), px(10.0)), Modifiers::none());
+    assert_eq!(state(cx), (true, false));
+    assert!(cx.debug_bounds("body").is_some());
+
+    // A control in the head does its own thing only.
+    click(cx, "switch");
+    assert_eq!(state(cx), (true, true));
+
+    // From the keyboard the caret button is the next stop.
+    cx.simulate_keystrokes("tab");
+    press(cx, "enter");
+    assert_eq!(state(cx), (false, true));
+    assert!(cx.debug_bounds("body").is_none());
+}
+
+#[gpui::test]
+fn virtual_list_builds_only_the_rows_on_screen(cx: &mut TestAppContext) {
+    let built = Rc::new(RefCell::new(0..0));
+    let (host, cx) = host(
+        cx,
+        {
+            let built = built.clone();
+            move |_, _| (built, UniformListScrollHandle::new())
+        },
+        |state, _, _| {
+            let built = state.0.clone();
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(marked(
+                    "list",
+                    VirtualList::new("rows", 500, move |range, _, _| {
+                        *built.borrow_mut() = range.clone();
+                        range.map(|_| div().h(px(20.0))).collect()
+                    })
+                    .track(&state.1)
+                    .w(px(200.0))
+                    .h(px(200.0)),
+                ))
+                .into_any_element()
+        },
+    );
+    let rows = || built.borrow().clone();
+    assert_eq!(rows().start, 0);
+    assert!(rows().len() <= 12, "built {:?} of 500", rows());
+
+    let at = center(cx, "list");
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    wheel(cx, at, -5.0);
+    assert!(rows().start > 0, "the wheel scrolled to {:?}", rows());
+
+    host.update_in(cx, |host, window, _| {
+        host.state.1.scroll_to_item(250, ScrollStrategy::Center);
+        window.refresh();
+    });
+    cx.run_until_parked();
+    assert!(rows().contains(&250), "row 250 is in {:?}", rows());
+    assert!(rows().len() <= 12);
+}
+
+/// A dialog body with one text field.
+struct Form {
+    input: Entity<TextInputState>,
+}
+
+impl Render for Form {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        marked("field", TextInput::new(&self.input))
+    }
+}
+
+#[gpui::test]
+fn a_text_field_in_a_dialog_keeps_what_is_typed(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |window, cx| {
+            let input = cx.new(|cx| TextInputState::new(window, cx));
+            let form = cx.new(|_| Form {
+                input: input.clone(),
+            });
+            (cx.new(DialogLayer::new), input, form)
+        },
+        |state, _, _| div().size_full().child(state.0.clone()).into_any_element(),
+    );
+    let (layer, input, form) = host.read_with(cx, |host, _| {
+        (
+            host.state.0.clone(),
+            host.state.1.clone(),
+            host.state.2.clone(),
+        )
+    });
+    cx.update(|window, cx| {
+        dialog::open(
+            Dialog::new("Save the profile as")
+                .content(form)
+                .action(DialogAction::cancel("Cancel"))
+                .action(DialogAction::confirm("Save")),
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let text = |cx: &mut VisualTestContext| input.read_with(cx, |input, _| input.text());
+
+    click(cx, "field");
+    cx.simulate_input("Evening");
+    assert_eq!(text(cx).as_ref(), "Evening");
+
+    // A press on the scrim takes the caret away but keeps the keyboard in the dialog.
+    cx.simulate_click(point(px(5.0), px(5.0)), Modifiers::none());
+    cx.simulate_input("x");
+    assert_eq!(text(cx).as_ref(), "Evening");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(layer.read_with(cx, |layer, _| layer.open_dialogs()), 0);
+}
