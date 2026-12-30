@@ -8,6 +8,7 @@ use crate::dialogs::confirm;
 use crate::kit::{Dialog, DialogAction, TextInput, TextInputState, dialog};
 use crate::model::Model;
 use crate::model::library::Action;
+use crate::model::profiles::ProfileName;
 
 struct NameField {
     name: Entity<TextInputState>,
@@ -38,12 +39,12 @@ pub(super) fn save_as(
     }
 }
 
-/// Show `dialog` with a name field holding `suggested`, ready to be typed over, and a
-/// button `label` that hands the name to `save`. A name the model refuses keeps the
+/// Show `dialog` with a name field holding `suggested`, ready to be typed over, and the
+/// button `save_button` that hands the name to `save`. A name the model refuses keeps the
 /// dialog open to be corrected.
 fn ask(
     dialog: Dialog,
-    label: &'static str,
+    save_button: impl FnOnce(&Entity<TextInputState>) -> DialogAction,
     suggested: &str,
     app: &AppHandle,
     save: impl Fn(&mut Model, &str) -> Action + 'static,
@@ -52,7 +53,7 @@ fn ask(
 ) {
     let name = cx.new(|cx| TextInputState::new(window, cx).with_text(suggested.to_owned()));
     let field = cx.new(|_| NameField { name: name.clone() });
-    let confirm = DialogAction::confirm(label).keep_open().on_click({
+    let confirm = save_button(&name).keep_open().on_click({
         let (app, name) = (app.clone(), name.clone());
         move |window, cx| {
             let typed = name.read(cx).text();
@@ -81,7 +82,7 @@ pub(super) fn ask_for_name(app: &AppHandle, window: &mut Window, cx: &mut App) {
         .action(DialogAction::cancel("Cancel"));
     ask(
         dialog,
-        "Save",
+        |_| DialogAction::confirm("Save"),
         &suggested,
         app,
         Model::save_profile,
@@ -94,12 +95,21 @@ pub(super) fn ask_for_name(app: &AppHandle, window: &mut Window, cx: &mut App) {
 pub(super) fn ask_before_quit(app: &AppHandle, suggested: &str, window: &mut Window, cx: &mut App) {
     let dialog = Dialog::new("Unsaved changes")
         .message("You have unsaved EQ changes. Save them as a profile before quitting?")
-        .action(DialogAction::cancel("Cancel"))
+        .action(DialogAction::cancel("Cancel").tooltip("Keep the window open"))
         // Closing never stops the daemon or the tray: only this window goes.
-        .action(DialogAction::new("Discard and quit").on_click(|_, cx| cx.quit()));
+        .action(
+            DialogAction::new("Discard and quit")
+                .tooltip("Close without saving: the unsaved tuning is lost")
+                .on_click(|_, cx| cx.quit()),
+        );
     ask(
         dialog,
-        "Save and quit",
+        |name| {
+            let name = name.clone();
+            DialogAction::confirm("Save and quit")
+                .tooltip("Save the current EQ as this profile, then close")
+                .disabled_when(move |cx| ProfileName::parse(&name.read(cx).text()).is_err())
+        },
         suggested,
         app,
         Model::save_and_quit,
