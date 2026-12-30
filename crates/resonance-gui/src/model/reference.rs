@@ -846,6 +846,11 @@ impl ReferenceModel {
         self.morph
     }
 
+    /// Whether [`Self::advance_morph`] still has a way to go.
+    pub(crate) fn is_morphing(&self) -> bool {
+        (self.morph - self.morph_target()).abs() > 1e-9
+    }
+
     /// The overlay curves at `n` points over `view`; `None` unless it is on and has a measurement.
     /// Every curve has its mean removed, so shapes are compared and loudness is not.
     pub(crate) fn overlay(&self, eq: &EqInput<'_>, view: ViewRange, n: usize) -> Option<Overlay> {

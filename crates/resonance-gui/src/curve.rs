@@ -494,6 +494,29 @@ impl Response {
             .collect()
     }
 
+    /// As [`Self::sample`], for a curve that is looked at closely: a slope is drawn where it
+    /// is, and only a peak or dip that falls between two points is moved onto them. `sample`
+    /// holds the far side of every slope, and so steps where a curve crosses 0 dB.
+    pub(crate) fn trace(&self, view: ViewRange, n: usize) -> Vec<CurvePoint> {
+        let step = view.span() / (n.max(2) - 1) as f64;
+        log_grid(view, n)
+            .map(|log_f| {
+                let around @ [_, _, _, centre, _, _, _] =
+                    [-0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75]
+                        .map(|s| self.db_at(10f64.powf(log_f + s * step)));
+                let db = around
+                    .windows(3)
+                    .filter_map(|w| match w {
+                        [a, b, c] if (b - a) * (c - b) < 0.0 => Some(*b),
+                        _ => None,
+                    })
+                    .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+                    .unwrap_or(centre);
+                (log_f, db.clamp(-MAX_DB, MAX_DB))
+            })
+            .collect()
+    }
+
     /// Mean level over the audible band, for comparing shapes.
     pub(crate) fn mean_db(&self) -> f64 {
         const N: usize = 96;
@@ -677,6 +700,36 @@ mod tests {
                 .sample(ViewRange::FULL, 0)
                 .iter()
                 .all(|p| p.1.abs() <= MAX_DB)
+        );
+    }
+
+    #[test]
+    fn a_trace_is_the_response_on_slopes_and_keeps_narrow_peaks() {
+        let bands = [
+            band(BandType::LowShelf, 105.0, 6.0, 0.7),
+            band(BandType::Peaking, 180.0, -3.0, 0.6),
+            sloped(BandType::HighShelf, 4000.0, -9.0, 24),
+        ];
+        let broad = Response::of(&bands, RATE);
+        let worst = |points: Vec<CurvePoint>| {
+            points
+                .iter()
+                .map(|&(log_f, db)| (db - broad.db_at(10f64.powf(log_f))).abs())
+                .fold(0.0, f64::max)
+        };
+        // Where the curves cross 0 dB the peak-holding sampler is half a point off.
+        assert!(worst(broad.trace(ViewRange::FULL, 240)) < 0.02);
+        assert!(worst(broad.sample(ViewRange::FULL, 240)) > 0.1);
+
+        let narrow = Response::of(&[band(BandType::Peaking, 1000.0, 12.0, 30.0)], RATE);
+        let points = narrow.trace(ViewRange::FULL, 240);
+        assert_eq!(points.len(), 240);
+        assert!(points.iter().any(|&(_, db)| db > 11.0));
+        assert!(
+            narrow
+                .trace(ViewRange::FULL, 0)
+                .iter()
+                .all(|p| p.1.is_finite())
         );
     }
 
