@@ -270,7 +270,7 @@ impl ReferenceBar {
             }
         });
         // The button cuts a long name off.
-        let full = reference.target_label().to_string();
+        let full = reference.target_label().clone();
         let target = div()
             .id("ref-target")
             .flex()
