@@ -58,6 +58,8 @@ pub(crate) struct ValueRange {
     max: f64,
     step: f64,
     fine: f64,
+    /// Pixels to either side of the zero mark that count as zero while dragging.
+    zero_reach: f32,
 }
 
 /// Steps one Page Up or Page Down moves.
@@ -66,6 +68,8 @@ const PAGE_STEPS: f64 = 10.0;
 const WHEEL_NOTCH: f32 = 30.0;
 /// Lines the platforms report for one wheel notch.
 const LINES_PER_NOTCH: f32 = 3.0;
+/// How close to the zero mark, in pixels, a two-way slider snaps to it.
+const ZERO_REACH: f32 = 3.0;
 
 /// Whether two values differ by more than rounding noise.
 pub(crate) fn differs(a: f64, b: f64) -> bool {
@@ -95,6 +99,24 @@ impl ValueRange {
             max,
             step,
             fine: step / 10.0,
+            zero_reach: 0.0,
+        }
+    }
+
+    /// Lets pointer input catch on zero when the fill starts there.
+    const fn catching_zero(mut self, fill: Fill) -> Self {
+        self.zero_reach = match fill {
+            Fill::FromMin => 0.0,
+            Fill::FromZero => ZERO_REACH,
+        };
+        self
+    }
+
+    /// `value`, or zero when it is within reach of the zero mark on a track `track` long.
+    fn catch_zero(self, value: f64, track: f32) -> f64 {
+        match self.zero_fraction() {
+            Some(zero) if (self.fraction(value) - zero).abs() * track <= self.zero_reach => 0.0,
+            Some(_) | None => value,
         }
     }
 
@@ -155,7 +177,8 @@ impl ValueRange {
         if track <= 0.0 {
             return self.clamp(origin);
         }
-        self.snap(origin + f64::from(travel / track) * self.span())
+        let value = self.snap(origin + f64::from(travel / track) * self.span());
+        self.catch_zero(value, track)
     }
 
     /// The value after dragging `travel` pixels from `origin` at `speed` units per pixel.
@@ -374,7 +397,7 @@ fn pointer_layer(
                     let start = if grabbed || track <= Pixels::ZERO {
                         gesture.value
                     } else {
-                        range.at_fraction(at / track)
+                        range.catch_zero(range.at_fraction(at / track), track.as_f32())
                     };
                     gesture.begin(window, cx);
                     if differs(start, gesture.value) {
@@ -748,7 +771,7 @@ impl RenderOnce for Slider {
         .child(pointer_layer(
             Axis::Horizontal,
             knob,
-            self.range,
+            self.range.catching_zero(self.fill),
             self.default,
             focus,
             state,
@@ -912,7 +935,7 @@ impl RenderOnce for VSlider {
         .child(pointer_layer(
             Axis::Vertical,
             knob,
-            self.range,
+            self.range.catching_zero(Fill::FromZero),
             self.default,
             focus,
             state,

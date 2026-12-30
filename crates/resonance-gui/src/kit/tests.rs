@@ -1796,3 +1796,28 @@ fn a_control_disabled_while_dragged_ends_its_gesture(cx: &mut TestAppContext) {
         host.read_with(cx, |host, _| assert_eq!(host.state.gesture.ends.len(), 1));
     }
 }
+
+#[gpui::test]
+fn a_two_way_slider_holds_on_to_zero(cx: &mut TestAppContext) {
+    // 240 px of track from -1 to 1: 1.2 px per step of 0.01.
+    let (host, cx) = pair(cx, 0.5, ValueRange::new(-1.0, 1.0, 0.01), Fill::FromZero);
+    let zero = center(cx, "slider");
+    let value = |cx: &mut VisualTestContext| host.read_with(cx, |host, _| host.state.gesture.value);
+    let near = |x: f32| zero + point(px(x), px(0.0));
+    cx.simulate_mouse_down(near(60.0), MouseButton::Left, Modifiers::none());
+    for (x, expected) in [(6.0, 0.05), (2.9, 0.0), (-2.9, 0.0), (-6.0, -0.05)] {
+        drag_to(cx, near(x));
+        assert!(close(value(cx), expected), "{x} px gave {}", value(cx));
+    }
+    cx.simulate_mouse_up(near(-6.0), MouseButton::Left, Modifiers::none());
+    // The keyboard still reaches the values next to zero.
+    cx.simulate_keystrokes("home");
+    set_value(cx, &host, 0.0);
+    cx.simulate_keystrokes("right");
+    assert!(close(value(cx), 0.01), "{}", value(cx));
+    // A press on the track next to the mark lands on it too.
+    set_value(cx, &host, 0.5);
+    cx.simulate_mouse_down(near(2.0), MouseButton::Left, Modifiers::none());
+    assert!(close(value(cx), 0.0), "{}", value(cx));
+    cx.simulate_mouse_up(near(2.0), MouseButton::Left, Modifiers::none());
+}
