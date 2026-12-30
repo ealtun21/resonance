@@ -51,7 +51,8 @@ fn parse_color_map(text: &str) -> HashMap<&str, Srgb> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Slots {
     bg: Srgb,
-    fg: Srgb,
+    /// Without one the palette derives a text colour that suits the background.
+    fg: Option<Srgb>,
     accent: Srgb,
     highlight: Srgb,
     boost: Srgb,
@@ -61,27 +62,21 @@ struct Slots {
 impl Slots {
     /// Files vary widely (sparse pywal, material tokens), so each slot tries a chain of keys.
     fn from_map(map: &HashMap<&str, Srgb>) -> Self {
-        let pick = |keys: &[&str], fallback: Srgb| {
-            keys.iter()
-                .find_map(|key| map.get(key).copied())
-                .unwrap_or(fallback)
-        };
+        let find = |keys: &[&str]| keys.iter().find_map(|key| map.get(key).copied());
+        let pick = |keys: &[&str], fallback: Srgb| find(keys).unwrap_or(fallback);
         let bg = pick(&["background", "color0", "surface"], Srgb::hex(0x0014_161a));
-        let fg = pick(
-            &[
-                "foreground",
-                "color15",
-                "color7",
-                "onSurface",
-                "onBackground",
-            ],
-            Srgb::hex(0x00dc_dce6),
-        );
+        let fg = find(&[
+            "foreground",
+            "color15",
+            "color7",
+            "onSurface",
+            "onBackground",
+        ]);
         let accent = pick(
             &[
                 "color4", "color12", "color6", "color14", "primary", "color10", "color13", "color5",
             ],
-            fg,
+            fg.unwrap_or(Srgb::hex(0x00dc_dce6)),
         );
         Self {
             bg,
@@ -116,7 +111,7 @@ impl Slots {
             cut: self.cut,
             highlight: self.highlight,
             bg: Some(self.bg),
-            text: Some(self.fg),
+            text: self.fg,
         })
     }
 }
@@ -176,7 +171,7 @@ mod tests {
     fn slot_mapping_follows_the_fallback_chains() {
         let slots = Slots::from_map(&parse_color_map(PYWAL));
         assert_eq!(slots.bg, Srgb::hex(0x001a_1b26));
-        assert_eq!(slots.fg, Srgb::hex(0x00c0_caf5));
+        assert_eq!(slots.fg, Some(Srgb::hex(0x00c0_caf5)));
         assert_eq!(slots.accent, Srgb::hex(0x007a_a2f7));
         assert_eq!(slots.highlight, Srgb::hex(0x00e0_af68));
         assert_eq!(slots.boost, Srgb::hex(0x009e_ce6a));
@@ -189,7 +184,7 @@ mod tests {
             "secondary": "#cac3dc"}"##;
         let slots = Slots::from_map(&parse_color_map(material));
         assert_eq!(slots.bg, Srgb::hex(0x0014_1318));
-        assert_eq!(slots.fg, Srgb::hex(0x00e6_e1e9));
+        assert_eq!(slots.fg, Some(Srgb::hex(0x00e6_e1e9)));
         assert_eq!(slots.accent, Srgb::hex(0x00cb_beff));
         assert_eq!(slots.highlight, Srgb::hex(0x00ca_c3dc));
         assert_eq!(slots.boost, Srgb::hex(0x0046_c85a));
@@ -214,5 +209,15 @@ mod tests {
         assert_eq!(light.scheme, Scheme::Light);
         assert!(light.neutral.s100.luminance() < light.neutral.s900.luminance());
         assert!(palette_from_text("{}").is_none());
+    }
+
+    #[test]
+    fn text_is_readable_when_the_file_names_no_foreground() {
+        for background in ["#f5f5f5", "#101014"] {
+            let file = format!(r##"{{"background": "{background}", "color4": "#3060c0"}}"##);
+            let palette = palette_from_text(&file).unwrap();
+            let ratio = palette.text.contrast(palette.bg);
+            assert!(ratio > 7.0, "{background}: {ratio:.2}");
+        }
     }
 }
