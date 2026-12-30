@@ -32,6 +32,8 @@ pub(crate) struct History {
     undo: VecDeque<Snapshot>,
     redo: Vec<Snapshot>,
     grouping: Grouping,
+    /// When the last gesture ran, if it made a single edit: a wheel notch, a key press.
+    single_edit: Option<Instant>,
 }
 
 impl Default for History {
@@ -40,6 +42,7 @@ impl Default for History {
             undo: VecDeque::new(),
             redo: Vec::new(),
             grouping: Grouping::Timed { last_edit: None },
+            single_edit: None,
         }
     }
 }
@@ -62,15 +65,17 @@ impl History {
         self.grouping = Grouping::Timed { last_edit: None };
     }
 
-    /// Note an edit about to happen; `before` is the state it changes.
+    /// Note an edit about to happen; `before` is the state it changes. A run of quick
+    /// single-edit gestures, such as wheel notches, is one step.
     pub(crate) fn record(&mut self, now: Instant, before: impl FnOnce() -> Snapshot) {
+        let apart = |last: Instant| now.saturating_duration_since(last) >= COALESCE;
+        let previous = self.single_edit.take();
         let new_step = match &mut self.grouping {
-            Grouping::Timed { last_edit } => last_edit
-                .replace(now)
-                .is_none_or(|last| now.saturating_duration_since(last) >= COALESCE),
+            Grouping::Timed { last_edit } => last_edit.replace(now).is_none_or(apart),
             Grouping::GestureOpen => {
                 self.grouping = Grouping::GestureRecorded;
-                true
+                self.single_edit = Some(now);
+                previous.is_none_or(apart)
             }
             Grouping::GestureRecorded => false,
         };
@@ -100,6 +105,7 @@ impl History {
     }
 
     fn break_step(&mut self) {
+        self.single_edit = None;
         self.grouping = match self.grouping {
             Grouping::Timed { .. } => Grouping::Timed { last_edit: None },
             Grouping::GestureOpen | Grouping::GestureRecorded => Grouping::GestureOpen,
@@ -160,6 +166,25 @@ mod tests {
         h.end_gesture();
         h.record(t0 + Duration::from_secs(4), || snap(5.0));
         assert_eq!(undo_all(&mut h), [5.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn quick_wheel_notches_are_one_step_and_drags_stay_apart() {
+        let t0 = Instant::now();
+        let mut h = History::default();
+        let mut gesture = |edits: &[(u64, f64)]| {
+            h.begin_gesture();
+            for (ms, before) in edits {
+                h.record(t0 + Duration::from_millis(*ms), || snap(*before));
+            }
+            h.end_gesture();
+        };
+        for notch in [(0, 0.0), (100, 1.0), (450, 2.0), (900, 3.0)] {
+            gesture(&[notch]);
+        }
+        gesture(&[(2000, 4.0), (2010, 5.0)]);
+        gesture(&[(2100, 6.0), (2110, 7.0)]);
+        assert_eq!(undo_all(&mut h), [6.0, 4.0, 3.0, 0.0]);
     }
 
     #[test]
