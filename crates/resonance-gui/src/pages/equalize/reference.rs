@@ -25,6 +25,21 @@ use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt};
 const OFF_HINT: &str = "overlay a target + measurement to EQ by eye";
 /// Characters of a measurement name the head shows.
 const NAME_CHARS: usize = 20;
+const SHORT_NAME_CHARS: usize = 8;
+
+/// How far the parts that never leave the head give way to keep the target readable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Squeeze {
+    None,
+    /// A shorter measurement name, and no "Target · " before the target's.
+    Name,
+    /// The measurement chip is its icon only.
+    Icon,
+}
+
+impl Squeeze {
+    const ALL: [Self; 3] = [Self::None, Self::Name, Self::Icon];
+}
 
 /// A control that moves into the overflow menu when the head is too narrow. The switch,
 /// the target and the measurement always stay.
@@ -130,8 +145,8 @@ impl AutoEq {
     }
 }
 
-fn short_name(name: &str) -> String {
-    match name.char_indices().nth(NAME_CHARS) {
+fn short_name(name: &str, chars: usize) -> String {
+    match name.char_indices().nth(chars) {
         Some((end, _)) => format!("{}…", name.get(..end).unwrap_or(name).trim_end()),
         None => name.to_owned(),
     }
@@ -231,7 +246,7 @@ impl ReferenceBar {
         marked("ref-master", pill)
     }
 
-    fn target(&self, cx: &App) -> AnyElement {
+    fn target(&self, squeeze: Squeeze, cx: &App) -> AnyElement {
         let t = cx.theme();
         let reference = self.app.read(cx).reference();
         let options = reference.target_options();
@@ -248,9 +263,14 @@ impl ReferenceBar {
         let mut select = Select::new("target", selected)
             .kind(SelectStyle::Pill)
             .label("Target curve")
-            .prefix("Target · ")
+            .prefix(if squeeze == Squeeze::None {
+                "Target · "
+            } else {
+                ""
+            })
             .placeholder(reference.target_label())
             .searchable()
+            .flex_1()
             .min_w_0()
             .max_w(t.size.menu_min_w + t.size.vtrack_h / 2.0);
         for (index, (label, _)) in options.iter().enumerate() {
@@ -274,30 +294,47 @@ impl ReferenceBar {
         let target = div()
             .id("ref-target")
             .flex()
-            .min_w_0()
+            .min_w(t.size.vtrack_h)
             .debug_selector(|| "ref-target".into())
             .child(select);
         with_tooltip(target, Some(full.into()), cx).into_any_element()
     }
 
-    fn measurement(&self, cx: &App) -> AnyElement {
+    fn measurement(&self, squeeze: Squeeze, cx: &App) -> AnyElement {
         let name = self.app.read(cx).reference().measurement_name();
+        let chars = if squeeze == Squeeze::None {
+            NAME_CHARS
+        } else {
+            SHORT_NAME_CHARS
+        };
         let (label, tooltip) = match name {
             Some(name) => (
-                short_name(name),
+                short_name(name, chars),
                 format!("{name}: measurement to overlay, click to pick another"),
             ),
             None => (
-                "Load measurement…".to_owned(),
+                if squeeze == Squeeze::None {
+                    "Load measurement…".to_owned()
+                } else {
+                    "Load…".to_owned()
+                },
                 "Pick a headphone/IEM measurement from squig.link to overlay".to_owned(),
             ),
         };
-        let chip = Pill::new("chip", label, false)
-            .icon(Icon::Headphones)
-            .trailing_icon(Icon::CaretDown)
-            .tooltip(tooltip);
         let app = &self.app;
-        let menu = Menu::new("measurement", chip)
+        let menu = if squeeze == Squeeze::Icon {
+            let button = IconButton::new("chip", Icon::Headphones, tooltip)
+                .bordered()
+                .round();
+            Menu::new("measurement", button)
+        } else {
+            let chip = Pill::new("chip", label, false)
+                .icon(Icon::Headphones)
+                .trailing_icon(Icon::CaretDown)
+                .tooltip(tooltip);
+            Menu::new("measurement", chip)
+        };
+        let menu = menu
             .item(
                 MenuItem::new("Browse squig.link…")
                     .icon(Icon::Globe)
@@ -540,8 +577,24 @@ impl ReferenceBar {
                 Control::Channel => stereo,
             })
             .collect();
-        let mut fixed = Pixels::ZERO;
-        for element in [self.master(cx), self.target(cx), self.measurement(cx)] {
+        let master = width_of(self.master(cx), window, cx) + gap;
+        let overflow_w = t.size.icon_button + gap;
+        // The first step at which the parts that stay leave the target enough room.
+        let squeeze = Squeeze::ALL
+            .into_iter()
+            .find(|&squeeze| {
+                // With "Target · " in front the name needs more.
+                let target = if squeeze == Squeeze::None {
+                    t.size.menu_min_w
+                } else {
+                    t.size.vtrack_h
+                };
+                let chip = width_of(self.measurement(squeeze, cx), window, cx);
+                master + target + chip + gap + overflow_w - gap <= available
+            })
+            .unwrap_or(Squeeze::Icon);
+        let mut fixed = master;
+        for element in [self.target(squeeze, cx), self.measurement(squeeze, cx)] {
             fixed += width_of(element, window, cx) + gap;
         }
         let mut widths = Vec::with_capacity(present.len());
@@ -550,7 +603,7 @@ impl ReferenceBar {
             widths.push((control, width_of(face, window, cx) + gap));
         }
         // One gap too many was counted: there is none after the last control.
-        let kept = fit(&widths, fixed - gap, t.size.icon_button + gap, available);
+        let kept = fit(&widths, fixed - gap, overflow_w, available);
         let inline = |control: Control| kept.contains(&control).then(|| self.inline(control, cx));
         let collapsed: Vec<Control> = present
             .into_iter()
@@ -567,10 +620,10 @@ impl ReferenceBar {
             marked("ref-overflow", menu)
         });
         row.child(self.master(cx))
-            .child(self.target(cx))
+            .child(self.target(squeeze, cx))
             .children(inline(Control::Customize))
             .children(inline(Control::Manage))
-            .child(self.measurement(cx))
+            .child(self.measurement(squeeze, cx))
             .children(inline(Control::Channel))
             .children(inline(Control::Raw))
             .children(inline(Control::Bounds))
@@ -708,8 +761,11 @@ mod tests {
 
     #[test]
     fn long_names_are_cut_between_characters() {
-        assert_eq!(short_name("Sennheiser HD600"), "Sennheiser HD600");
-        assert_eq!(short_name("ßßßßßßßßßßßßßßßßßßßßß"), "ßßßßßßßßßßßßßßßßßßßß…");
+        assert_eq!(short_name("Sennheiser HD600", 20), "Sennheiser HD600");
+        assert_eq!(
+            short_name("ßßßßßßßßßßßßßßßßßßßßß", 20),
+            "ßßßßßßßßßßßßßßßßßßßß…"
+        );
     }
 
     #[gpui::test]
@@ -768,6 +824,18 @@ mod tests {
         assert!(testing::shown(cx, "ref-overflow"));
         assert!(testing::shown(cx, "ref-measurement"));
         assert!(!testing::shown(cx, "ref-normalize"));
+    }
+
+    #[gpui::test]
+    fn the_target_picker_never_collapses(cx: &mut TestAppContext) {
+        let (_app, _bar, cx) = testing::open(cx, measured(), ReferenceBar::new);
+        for width in [700.0, 420.0, 340.0] {
+            cx.simulate_resize(size(px(width), px(500.0)));
+            let least = cx.read(|cx| cx.theme().size.vtrack_h);
+            let target = testing::bounds(cx, "ref-target");
+            assert!(target.size.width >= least, "{width}: {target:?}");
+            assert!(testing::shown(cx, "ref-measurement"), "{width}");
+        }
     }
 
     #[gpui::test]
