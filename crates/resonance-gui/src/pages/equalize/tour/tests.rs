@@ -4,9 +4,10 @@ use gpui::{Modifiers, TestAppContext, VisualTestContext, px};
 
 use super::*;
 use crate::model::prefs::UiMode;
+use crate::model::reference::RefOption;
 use crate::model::session::Session;
 use crate::pages::equalize::Equalize;
-use crate::testing::{self, bounds, click, shown};
+use crate::testing::{self, bounds, click, press, shown};
 
 // ── Pure parts ─────────────────────────────────────────────────────────────
 
@@ -124,7 +125,44 @@ fn every_part_has_its_place(cx: &mut TestAppContext) {
     assert_eq!(places.graph, bounds(cx, "equalize-graph"));
     assert_eq!(places.editor, bounds(cx, "equalize-band-editor"));
     assert_eq!(places.chips, bounds(cx, "equalize-band-strip"));
-    assert_eq!(places.reference, bounds(cx, "equalize-reference"));
+    assert_eq!(places.reference, bounds(cx, "reference-controls"));
+}
+
+#[gpui::test]
+fn the_last_step_frames_only_the_controls_that_are_there(cx: &mut TestAppContext) {
+    let (app, tour, cx) = page(cx);
+    let framed = |cx: &mut VisualTestContext, on: bool| {
+        cx.update(|_, cx| {
+            app.update(cx, |session| {
+                if session.reference().is_on(RefOption::Enabled) != on {
+                    session.reference_mut().toggle(RefOption::Enabled);
+                }
+            });
+        });
+        cx.run_until_parked();
+        tour.read_with(cx, |tour, _| tour.places.reference)
+    };
+    cx.simulate_resize(size(px(1400.0), px(900.0)));
+    let (off, on) = (framed(cx, false), framed(cx, true));
+    let room = bounds(cx, "equalize-reference");
+    assert!(off.size.width < on.size.width && on.size.width < room.size.width);
+    assert_eq!((off.right(), on.right()), (room.right(), room.right()));
+}
+
+#[gpui::test]
+fn a_low_window_hides_the_pill_once_the_tour_was_seen(cx: &mut TestAppContext) {
+    let (app, _, cx) = page(cx);
+    cx.simulate_resize(size(px(720.0), px(480.0)));
+    assert!(shown(cx, "graph-tour"));
+    cx.update(|_, cx| {
+        app.update(cx, |session| {
+            session.model.update_prefs(|prefs| prefs.tour_seen = true);
+        });
+    });
+    cx.run_until_parked();
+    assert!(!shown(cx, "graph-tour"));
+    cx.simulate_resize(size(px(1400.0), px(900.0)));
+    assert!(shown(cx, "graph-tour"));
 }
 
 #[gpui::test]
@@ -133,7 +171,7 @@ fn the_keyboard_walks_and_leaves_it(cx: &mut TestAppContext) {
     click(cx, "graph-tour");
     cx.simulate_keystrokes("right");
     assert_eq!(step(&tour, cx), Some(Part::Editor));
-    cx.simulate_keystrokes("enter");
+    press(cx, "enter");
     assert_eq!(step(&tour, cx), Some(Part::Chips));
     cx.simulate_keystrokes("left left left");
     assert_eq!(step(&tour, cx), Some(Part::Graph));

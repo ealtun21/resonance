@@ -22,6 +22,8 @@ use crate::model::reference::{RefError, RefOption};
 use crate::model::session::Session;
 use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt};
 
+use super::tour::{self, Anchor, Part, Tour};
+
 const OFF_HINT: &str = "overlay a target + measurement to EQ by eye";
 /// Characters of a measurement name the head shows.
 const NAME_CHARS: usize = 20;
@@ -201,6 +203,8 @@ pub(crate) struct ReferenceBar {
     app: AppHandle,
     customizer: Entity<Customizer>,
     customizing: Entity<PopoverState>,
+    /// The tour that points at the controls; `None` where there is none.
+    tour: Option<Entity<Tour>>,
 }
 
 impl ReferenceBar {
@@ -211,6 +215,7 @@ impl ReferenceBar {
         Self {
             customizer: cx.new(|cx| Customizer::new(app.clone(), window, cx)),
             customizing,
+            tour: None,
             app,
         }
     }
@@ -553,6 +558,12 @@ impl ReferenceBar {
             .w(available)
             .h(t.size.icon_button);
         if !self.is_on(RefOption::Enabled, cx) {
+            let button = div()
+                .relative()
+                .flex_none()
+                .debug_selector(|| "reference-controls".into())
+                .child(self.master(cx))
+                .children(self.tour_anchor());
             return row
                 .child(
                     div()
@@ -561,7 +572,7 @@ impl ReferenceBar {
                         .text_spec(t.role(TextRole::Caption))
                         .child(OFF_HINT),
                 )
-                .child(self.master(cx))
+                .child(button)
                 .into_any_element();
         }
         let reference = self.app.read(cx).reference();
@@ -619,7 +630,14 @@ impl ReferenceBar {
             );
             marked("ref-overflow", menu)
         });
-        row.child(self.master(cx))
+        let controls = div()
+            .relative()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .gap(gap)
+            .debug_selector(|| "reference-controls".into())
+            .child(self.master(cx))
             .child(self.target(squeeze, cx))
             .children(inline(Control::Customize))
             .children(inline(Control::Manage))
@@ -630,7 +648,19 @@ impl ReferenceBar {
             .children(inline(Control::Normalize))
             .children(inline(Control::AutoEq))
             .children(overflow)
-            .into_any_element()
+            .children(self.tour_anchor());
+        row.child(controls).into_any_element()
+    }
+
+    /// Lets the tour point at the controls that are there.
+    pub(super) fn show_to(&mut self, tour: Entity<Tour>) {
+        self.tour = Some(tour);
+    }
+
+    fn tour_anchor(&self) -> Option<impl IntoElement + use<>> {
+        self.tour
+            .as_ref()
+            .map(|tour| tour::anchor(tour, Anchor::Part(Part::Reference)))
     }
 }
 

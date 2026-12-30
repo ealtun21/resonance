@@ -1572,7 +1572,12 @@ impl Plot {
         )
     }
 
-    fn tour_pill(&self, t: &Tokens, cx: &App) -> impl IntoElement + use<> {
+    /// The way into the tour. Once that was seen, the curve of a low window needs the room more.
+    fn tour_pill(&self, t: &Tokens, window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
+        let low = window.viewport_size().height < t.size.dialog_tall_h;
+        if low && self.app.model(cx).prefs().tour_seen {
+            return None;
+        }
         let tour = self.tour.clone();
         let running = self.tour.read(cx).is_open();
         let pill = Pill::new("tour-open", "Learn the graph · 60-second tour", running)
@@ -1580,16 +1585,18 @@ impl Plot {
             .on_change(move |_, window, cx| {
                 tour.update(cx, |tour, cx| tour.open(window, cx));
             });
-        div()
-            .absolute()
-            // Clear of the dB labels.
-            .left(t.space.s16 * 3.0)
-            .bottom(foot(t) + t.space.s6)
-            .occlude()
-            .debug_selector(|| "graph-tour".into())
-            .rounded_full()
-            .bg(t.card)
-            .child(pill)
+        Some(
+            div()
+                .absolute()
+                // Clear of the dB labels.
+                .left(t.space.s16 * 3.0)
+                .bottom(foot(t) + t.space.s6)
+                .occlude()
+                .debug_selector(|| "graph-tour".into())
+                .rounded_full()
+                .bg(t.card)
+                .child(pill),
+        )
     }
 }
 
@@ -1689,7 +1696,7 @@ impl Render for Plot {
             .child(Self::surface(cx))
             .children(self.node_tip(&t, cx))
             .children(self.legend(&t, window, cx))
-            .child(self.tour_pill(&t, cx))
+            .children(self.tour_pill(&t, window, cx))
             .children(self.zoom_readout(&t, cx))
     }
 }

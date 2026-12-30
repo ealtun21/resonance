@@ -2,8 +2,9 @@
 //! part a step is about and a card that explains it.
 
 use gpui::{
-    Animation, AnimationExt, Bounds, Context, Div, Empty, Entity, FocusHandle, IntoElement,
-    KeyDownEvent, Pixels, Render, Role, Size, Window, canvas, div, point, prelude::*, size,
+    Animation, AnimationExt, Bounds, ClickEvent, Context, Div, Empty, Entity, FocusHandle,
+    IntoElement, KeyDownEvent, Pixels, Render, Role, Size, Window, canvas, div, point, prelude::*,
+    size,
 };
 
 use crate::app::AppHandle;
@@ -452,7 +453,12 @@ impl Render for Tour {
             .size_full()
             // The page under the scrim takes no clicks; one on the scrim skips the tour.
             .occlude()
-            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                // Enter is a click on whatever has the focus, and here it means the next step.
+                if event.mouse_position().is_some() {
+                    this.close(window, cx);
+                }
+            }))
             .on_key_down(cx.listener(Self::key_down))
             .on_action(cx.listener(|this, _: &FocusNext, window, cx| {
                 if !kit::focus_next_within(&this.focus, window, cx) {
