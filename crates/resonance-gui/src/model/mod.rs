@@ -916,27 +916,23 @@ fn loaded_label(name: &str) -> Label {
 
 /// What the undo step of an operation is called, if it makes one.
 fn step_label(op: &Op, result: &Result<OpOutput, CommandError>) -> Option<Label> {
-    match (op, result) {
-        (Op::Import { .. }, Ok(OpOutput::Imported(name))) => Some(loaded_label(name)),
-        (
-            Op::Load { name, .. }
-            | Op::MapDevice { profile: name, .. }
-            | Op::Import { path: name, .. }
-            | Op::LoadFile { path: name, .. },
-            _,
-        ) => Some(loaded_label(name)),
-        (Op::RecallSlot { .. }, _) => Some("A/B switch".into()),
-        (
-            Op::Save { .. }
-            | Op::Rename { .. }
-            | Op::Duplicate { .. }
-            | Op::Delete { .. }
-            | Op::ExportLive { .. }
-            | Op::ExportSaved { .. }
-            | Op::ExportApo { .. }
-            | Op::StoreSlot { .. },
-            _,
-        ) => None,
+    match op {
+        Op::Load { name, .. }
+        | Op::MapDevice { profile: name, .. }
+        | Op::Import { path: name, .. }
+        | Op::LoadFile { path: name, .. } => Some(loaded_label(match result {
+            Ok(OpOutput::Imported(stored)) => stored,
+            Ok(OpOutput::Done) | Err(_) => name,
+        })),
+        Op::RecallSlot { .. } => Some("A/B switch".into()),
+        Op::Save { .. }
+        | Op::Rename { .. }
+        | Op::Duplicate { .. }
+        | Op::Delete { .. }
+        | Op::ExportLive { .. }
+        | Op::ExportSaved { .. }
+        | Op::ExportApo { .. }
+        | Op::StoreSlot { .. } => None,
     }
 }
 

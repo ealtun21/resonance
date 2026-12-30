@@ -352,7 +352,7 @@ impl Model {
                 slope_db_oct,
             };
             self.edit_band(index, Edit::band(index, "slope"), cmd, |b| {
-                b.slope_db_oct = slope_db_oct
+                b.slope_db_oct = slope_db_oct;
             });
         }
     }
