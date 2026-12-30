@@ -25,14 +25,17 @@ impl Render for NameField {
 }
 
 /// Save under `name` with `save`. Writing over the profile that is loaded is what saving
-/// means, so that goes without the question another existing name gets.
+/// means, so that goes without the question another existing name gets, unless it is in doubt
+/// whether the sound belongs to that profile.
 pub(super) fn save_as(
     model: &mut Model,
     name: &str,
     save: impl Fn(&mut Model, &str) -> Action,
 ) -> Action {
     match save(model, name) {
-        Action::Confirm(overwrite) if model.current_profile() == Some(name.trim()) => {
+        Action::Confirm(overwrite)
+            if model.current_profile() == Some(name.trim()) && model.trusts_profile() =>
+        {
             model.confirm(overwrite)
         }
         action @ (Action::Started | Action::Refused | Action::Confirm(_)) => action,

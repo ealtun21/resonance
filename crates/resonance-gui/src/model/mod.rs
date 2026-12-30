@@ -207,6 +207,10 @@ pub(crate) struct Model {
     dirty: bool,
     /// Whether `dirty` waits for a comparison with the saved file.
     unsure: bool,
+    /// The load whose profile only the daemon names, while the sound differs from its file. The
+    /// daemon hears of no save under a new name and of no undo past a load, so that profile
+    /// may be the wrong one to save over.
+    doubtful: Option<u64>,
     /// Counts edits, so a save only clears `dirty` if nothing changed meanwhile.
     revision: u64,
 
@@ -293,6 +297,7 @@ impl Model {
             lock: None,
             history: History::default(),
             dirty: false,
+            doubtful: None,
             unsure: false,
             revision: 0,
             dialog: None,
@@ -604,6 +609,11 @@ impl Model {
 
     pub(crate) const fn is_dirty(&self) -> bool {
         self.dirty
+    }
+
+    /// Whether the sound is known to belong to the current profile.
+    pub(crate) fn trusts_profile(&self) -> bool {
+        self.doubtful != Some(self.load)
     }
 
     pub(crate) const fn slot_content(&self, slot: AbSlot) -> SlotContent {

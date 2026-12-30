@@ -638,6 +638,9 @@ impl Model {
             Op::Save { name, then } => {
                 let name = name.to_string();
                 self.mark_saved(revision);
+                if !self.trusts_profile() {
+                    self.doubtful = None;
+                }
                 for step in self.history.origins() {
                     // The file no longer holds the sound of that load.
                     step.dirty |= step.load != self.load && step.profile.as_ref() == Some(&name);
@@ -830,6 +833,10 @@ impl Model {
         {
             self.unsure = false;
             self.dirty = !changes.is_empty();
+            // Load 0 is what played before the GUI started.
+            if self.dirty && self.load == 0 {
+                self.doubtful = Some(self.load);
+            }
             self.changes |= Changes::STATE;
         }
     }
