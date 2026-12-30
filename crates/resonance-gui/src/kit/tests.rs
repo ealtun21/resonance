@@ -1832,6 +1832,96 @@ fn the_wheel_still_works_after_a_key_press(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_mouse_press_brings_the_keyboard_along(cx: &mut TestAppContext) {
+    // Which control heard a key last.
+    let (host, cx) = host(
+        cx,
+        |_, _| Vec::<&'static str>::new(),
+        |_, _, cx| {
+            let heard = |name: &'static str| {
+                move |host: &mut Host<Vec<&'static str>>, _: &mut Context<_>| host.state.push(name)
+            };
+            let value = |name| {
+                let heard = heard(name);
+                cx.listener(move |host, _: &f64, _, cx| heard(host, cx))
+            };
+            let click = |name| {
+                let heard = heard(name);
+                cx.listener(move |host, _: &gpui::ClickEvent, _, cx| heard(host, cx))
+            };
+            let segment = heard("segmented");
+            let (switch, check) = (heard("toggle"), heard("checkbox"));
+            div()
+                .w(px(300.0))
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(marked(
+                    "slider",
+                    Slider::new("slider", 50.0, PERCENT)
+                        .w_full()
+                        .on_change(value("slider")),
+                ))
+                .child(div().flex().child(marked(
+                    "number",
+                    NumberField::new("number", 50.0, PERCENT).on_change(value("number")),
+                )))
+                .child(
+                    div().flex().child(marked(
+                        "segmented",
+                        Segmented::new("segmented", 1)
+                            .option("One")
+                            .option("Two")
+                            .option("Three")
+                            .on_change(
+                                cx.listener(move |host, _: &usize, _, cx| segment(host, cx)),
+                            ),
+                    )),
+                )
+                .child(
+                    div().flex().child(marked(
+                        "toggle",
+                        Toggle::new("toggle", "Toggle", false)
+                            .on_change(cx.listener(move |host, _: &bool, _, cx| switch(host, cx))),
+                    )),
+                )
+                .child(
+                    div().flex().child(marked(
+                        "checkbox",
+                        Checkbox::new("checkbox", "Checkbox", false)
+                            .on_change(cx.listener(move |host, _: &bool, _, cx| check(host, cx))),
+                    )),
+                )
+                .child(div().flex().child(marked(
+                    "button",
+                    Button::new("button", "Button").on_click(click("button")),
+                )))
+                .child(marked(
+                    "row",
+                    ListRow::new("row", "Row").on_click(click("row")),
+                ))
+                .into_any_element()
+        },
+    );
+    for (control, key) in [
+        ("slider", "right"),
+        ("number", "right"),
+        ("segmented", "right"),
+        ("toggle", "space"),
+        ("checkbox", "space"),
+        ("button", "space"),
+        ("row", "enter"),
+    ] {
+        click(cx, control);
+        // The ring is drawn for the keyboard only.
+        assert!(cx.update(|window, _| !window.last_input_was_keyboard()));
+        host.update(cx, |host, _| host.state.clear());
+        press(cx, key);
+        host.read_with(cx, |host, _| assert_eq!(host.state, [control], "{control}"));
+    }
+}
+
+#[gpui::test]
 fn key_combinations_are_not_for_the_control(cx: &mut TestAppContext) {
     let (host, cx) = pair(cx, 50.0, PERCENT, Fill::FromMin);
     for control in ["slider", "number"] {
