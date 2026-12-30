@@ -4,10 +4,11 @@ use std::ops::RangeInclusive;
 
 use gpui::{
     AnyElement, App, Context, Div, ElementId, Entity, FocusHandle, Global, Hsla, IntoElement,
-    Pixels, Render, SharedString, Stateful, Window, div, prelude::*,
+    Keystroke, Pixels, Render, SharedString, Stateful, Window, div, prelude::*,
 };
 use resonance_ipc::{AuditionMode, BandAudition, BandDynamics, BandScope, BandState, BandType};
 
+use super::graph::in_gesture;
 use crate::app::AppHandle;
 use crate::icons::Icon;
 use crate::kit::{
@@ -21,7 +22,7 @@ use crate::model::actions::{
 use crate::model::event::Changes;
 use crate::model::format;
 use crate::model::labels::{AdvancedFeature, channel_tag};
-use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tokens};
+use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tokens, freq_color};
 
 const TYPES: [BandType; 8] = [
     BandType::Peaking,
@@ -44,15 +45,26 @@ const MONO_ADVANCE_EM: f32 = 0.6;
 const DYNAMICS_HELP: &str = "Dynamic EQ: the band's gain moves toward gain + range while the \
                              level in the band is above the threshold (de-esser, resonance tamer)";
 
-/// Lets the chip strip, a sibling view, move the keyboard to the frequency field.
+/// Lets the chip strip, a sibling view, open the frequency field.
 struct FrequencyFocus(FocusHandle);
 
 impl Global for FrequencyFocus {}
 
-pub(super) fn focus_frequency(window: &mut Window, cx: &mut App) {
+/// Opens the frequency field for typing.
+pub(super) fn edit_frequency(window: &mut Window, cx: &mut App) {
     if let Some(FrequencyFocus(focus)) = cx.try_global() {
         let focus = focus.clone();
         window.focus(&focus, cx);
+        // Enter is how a focused number field opens. Not from inside the key that led here.
+        window.defer(cx, |window, cx| {
+            window.dispatch_keystroke(
+                Keystroke {
+                    key: "enter".into(),
+                    ..Keystroke::default()
+                },
+                cx,
+            );
+        });
     }
 }
 
@@ -64,6 +76,13 @@ pub(super) const fn uses_gain(band_type: BandType) -> bool {
         | BandType::BandPass
         | BandType::Notch
         | BandType::AllPass => false,
+    }
+}
+
+pub(super) const fn audition_icon(mode: AuditionMode) -> Icon {
+    match mode {
+        AuditionMode::Solo => Icon::Ear,
+        AuditionMode::Listen => Icon::Headphones,
     }
 }
 
@@ -327,6 +346,7 @@ impl BandEditor {
         let freq = NumberField::new(name("freq"), band.freq, freq_range(band.freq))
             .decimals(0)
             .format(format::freq)
+            .color(freq_color(band.freq))
             .drag_speed(2.0)
             .min_width(value_width(9, t))
             .label("Frequency")
@@ -556,17 +576,16 @@ impl BandEditor {
 
     fn audition_button(&self, index: usize, mode: AuditionMode, cx: &App) -> IconButton {
         let on = self.app.model(cx).audition() == Some(BandAudition { band: index, mode });
-        let (id, icon, tooltip) = match (mode, on) {
-            (AuditionMode::Solo, false) => ("band-solo", Icon::Ear, "Solo: hear only this band"),
-            (AuditionMode::Solo, true) => ("band-solo", Icon::Ear, "Stop the solo"),
+        let (id, tooltip) = match (mode, on) {
+            (AuditionMode::Solo, false) => ("band-solo", "Solo: hear only this band"),
+            (AuditionMode::Solo, true) => ("band-solo", "Stop the solo"),
             (AuditionMode::Listen, false) => (
                 "band-listen",
-                Icon::Headphones,
                 "Listen: hear only the frequencies this band works on",
             ),
-            (AuditionMode::Listen, true) => ("band-listen", Icon::Headphones, "Stop listening"),
+            (AuditionMode::Listen, true) => ("band-listen", "Stop listening"),
         };
-        IconButton::new(id, icon, tooltip)
+        IconButton::new(id, audition_icon(mode), tooltip)
             .bordered()
             .when(on, IconButton::selected)
             .on_click(self.on(move |model, _| model.toggle_audition(index, mode)))
@@ -574,6 +593,7 @@ impl BandEditor {
 
     fn actions(&self, index: usize, cx: &App) -> Div {
         let t = cx.theme();
+        let app = self.app.clone();
         div()
             .flex()
             .flex_none()
@@ -587,7 +607,11 @@ impl BandEditor {
                     IconButton::new("band-remove", Icon::X, "Remove this band")
                         .bordered()
                         .danger()
-                        .on_click(self.on(move |model, _| model.remove_band(index))),
+                        .on_click(move |_, _, cx| {
+                            if !in_gesture(cx) {
+                                app.update(cx, |session| session.model.remove_band(index));
+                            }
+                        }),
                 ),
             )
             .child(self.add_button())
@@ -823,5 +847,34 @@ mod tests {
         });
         let hint = cx.read(|cx| app.model(cx).band_hint(0));
         assert_eq!(hint.as_deref(), Some("adv: scope"));
+    }
+
+    #[test]
+    fn solo_and_listen_have_their_own_icons() {
+        assert_ne!(
+            audition_icon(AuditionMode::Solo),
+            audition_icon(AuditionMode::Listen)
+        );
+    }
+
+    #[gpui::test]
+    fn the_frequency_is_tinted_by_its_pitch(cx: &mut TestAppContext) {
+        struct Underlined(Entity<BandEditor>);
+        impl Render for Underlined {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                // An underline has the colour of its text.
+                div().underline().child(self.0.clone())
+            }
+        }
+        let (app, _editor, cx) = testing::open(cx, Session::sample(), |app, window, cx| {
+            Underlined(cx.new(|cx| BandEditor::new(app, window, cx)))
+        });
+        for index in [0, 5] {
+            cx.update(|_, cx| app.update(cx, |session| session.model.select_band(index)));
+            cx.run_until_parked();
+            let tint = freq_color(band(&app, index, cx).freq);
+            let drawn = cx.update(|window, _| window.painted_underlines());
+            assert!(drawn.iter().any(|line| line.color == tint), "{index}");
+        }
     }
 }
