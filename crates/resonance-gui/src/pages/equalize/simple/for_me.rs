@@ -1,8 +1,9 @@
 //! "Tune for me": the hero curve, the headphone search and the listening test.
 
 use gpui::{
-    AnyElement, ClickEvent, Context, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, Role,
-    SharedString, Window, deferred, div, prelude::*, relative,
+    AnyElement, App, ClickEvent, Context, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    Role, ScrollStrategy, SharedString, WeakEntity, Window, canvas, deferred, div, prelude::*,
+    relative,
 };
 use resonance_reference::download::ModelEntry;
 
@@ -10,7 +11,7 @@ use super::{ListeningOn, Simple, Sound, card_head, curve, curve_x, stressed};
 use crate::icons::{Icon, icon};
 use crate::kit::{
     self, Button, Card, MiniPlot, Pill, PlotFill, ProgressBar, Series, Spinner, Tag, TagTone,
-    TextInput,
+    TextInput, VirtualList,
 };
 use crate::model::format;
 use crate::model::prefs::Page;
@@ -19,7 +20,7 @@ use crate::model::session::Session;
 use crate::model::tone::{Choice, ListeningTest, TestProgress, TestSummary, Variant};
 use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint};
 
-/// Catalogue models offered under the search field, once this much is typed.
+/// Matches in sight under the search field, once this much is typed.
 const SUGGESTIONS: usize = 6;
 const SUGGESTIONS_MIN_CHARS: usize = 2;
 /// The steps of a tune: find the model, download its measurement, fit the EQ.
@@ -465,21 +466,15 @@ impl Simple {
             .into_any_element()
     }
 
-    /// The catalogue's best matches for what is typed, and how many there are in all.
-    fn suggestions(&self, query: &str, cx: &Context<Self>) -> (Vec<ModelEntry>, usize) {
+    /// The catalogue's matches for what is typed, the best first.
+    fn suggestions<'a>(&self, query: &str, cx: &'a App) -> Vec<&'a ModelEntry> {
         if query.chars().count() < SUGGESTIONS_MIN_CHARS {
-            return (Vec::new(), 0);
+            return Vec::new();
         }
-        let found = self
-            .app
+        self.app
             .read(cx)
             .reference()
-            .search_models(query, usize::MAX);
-        let total = found.len();
-        (
-            found.into_iter().take(SUGGESTIONS).cloned().collect(),
-            total,
-        )
+            .search_models(query, usize::MAX)
     }
 
     /// The floating list under the search field, with `row` highlighted.
@@ -488,81 +483,30 @@ impl Simple {
             return None;
         }
         let t = cx.theme();
-        let (found, total) = self.suggestions(query, cx);
-        let more = (total > found.len()).then(|| {
+        let found: Vec<ModelEntry> = self.suggestions(query, cx).into_iter().cloned().collect();
+        let total = found.len();
+        let more = (total > SUGGESTIONS).then(|| {
             div()
                 .debug_selector(|| "more-suggestions".into())
                 .px(t.space.s10)
                 .py(t.space.s4)
                 .text_spec(t.role(TextRole::Caption))
-                .child(format!("{} of {total}, keep typing", found.len()))
+                .child(format!("{total} matches · scroll to see them all"))
         });
-        let row = row.min(found.len().saturating_sub(1));
-        let reference = self.app.read(cx).reference();
-        let rows: Vec<AnyElement> = if found.is_empty() {
-            let loading = reference.is_downloading()
-                && reference.catalogue().is_none_or(|c| c.models.is_empty());
-            let line = div()
-                .flex()
-                .items_center()
-                .gap(t.space.s8)
-                .h(t.height.menu_row)
-                .px(t.space.s10)
-                .text_spec(t.role(TextRole::Help));
-            vec![if loading {
-                line.child(Spinner::new())
-                    .child("Loading the headphone list…")
-                    .into_any_element()
-            } else {
-                line.child("Not in this list. Press Enter to see where else to look.")
-                    .into_any_element()
-            }]
+        let row = row.min(total.saturating_sub(1));
+        let rows = if found.is_empty() {
+            self.no_suggestions(cx)
         } else {
-            found
-                .into_iter()
-                .enumerate()
-                .map(|(index, model)| {
-                    let (name, source) = (model.display.clone(), model.source.clone());
-                    div()
-                        .id(("suggestion", index))
-                        .debug_selector(move || format!("suggestion-{index}"))
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(t.space.s12)
-                        .h(t.height.menu_row)
-                        .px(t.space.s10)
-                        .rounded(t.radius.field)
-                        .cursor_pointer()
-                        .when(index == row, |line| line.bg(t.accent_tint(Tint::Active)))
-                        .hover(|style| style.bg(t.accent_tint(Tint::Hover)))
-                        .role(Role::ListBoxOption)
-                        .aria_label(name.clone())
-                        // The press: by the click's release the field has lost focus and the
-                        // list is gone.
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                                this.pick(&model, cx);
-                            }),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_spec(t.role(TextRole::RowTitle))
-                                .child(name),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_spec(t.role(TextRole::Caption))
-                                .child(source),
-                        )
-                        .into_any_element()
-                })
-                .collect()
+            let view = cx.weak_entity();
+            VirtualList::new("suggestion-rows", total, move |range, _, cx| {
+                range
+                    .filter_map(|index| Some((index, found.get(index)?)))
+                    .map(|(index, model)| suggestion(index, model, index == row, &view, cx))
+                    .collect()
+            })
+            .track(&self.suggestions_scroll)
+            .h(t.height.menu_row * total.min(SUGGESTIONS) as f32)
+            .into_any_element()
         };
         let list = div()
             .debug_selector(|| "suggestions".into())
@@ -572,6 +516,8 @@ impl Simple {
             .right_0()
             .mt(t.space.s4)
             .occlude()
+            // A press on the scrollbar must not take the focus from the field: that closes the list.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .flex()
             .flex_col()
             .p(t.space.s4)
@@ -580,9 +526,31 @@ impl Simple {
             .border(t.size.border)
             .border_color(t.border_strong)
             .shadow(t.shadow_popover())
-            .children(rows)
+            .child(rows)
             .children(more);
         Some(deferred(list).with_priority(1).into_any_element())
+    }
+
+    /// The line of a list without matches.
+    fn no_suggestions(&self, cx: &Context<Self>) -> AnyElement {
+        let t = cx.theme();
+        let reference = self.app.read(cx).reference();
+        let loading =
+            reference.is_downloading() && reference.catalogue().is_none_or(|c| c.models.is_empty());
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(t.space.s8)
+            .h(t.height.menu_row)
+            .px(t.space.s10)
+            .text_spec(t.role(TextRole::Help));
+        if loading {
+            line.child(Spinner::new())
+                .child("Loading the headphone list…")
+        } else {
+            line.child("Not in this list. Press Enter to see where else to look.")
+        }
+        .into_any_element()
     }
 
     fn close_list(&mut self, cx: &mut Context<Self>) {
@@ -592,6 +560,8 @@ impl Simple {
 
     fn search_changed(&mut self, _: &SharedString, _: &mut Window, cx: &mut Context<Self>) {
         self.suggesting = Some(0);
+        self.suggestions_scroll
+            .scroll_to_item(0, ScrollStrategy::Top);
         self.app.update(cx, |session| {
             if matches!(session.reference().tune_stage(), TuneStage::Failed(_)) {
                 session.reference_mut().cancel_tune();
@@ -609,15 +579,17 @@ impl Simple {
         let Some(row) = self.suggesting else {
             return;
         };
-        let shown = self
-            .suggestions(self.search.read(cx).text().trim(), cx)
-            .0
-            .len();
-        self.suggesting = Some(match event.keystroke.key.as_str() {
-            "down" => (row + 1).min(shown.saturating_sub(1)),
+        let row = match event.keystroke.key.as_str() {
+            "down" => {
+                let found = self.suggestions(self.search.read(cx).text().trim(), cx);
+                (row + 1).min(found.len().saturating_sub(1))
+            }
             "up" => row.saturating_sub(1),
             _ => return,
-        });
+        };
+        self.suggesting = Some(row);
+        self.suggestions_scroll
+            .scroll_to_item(row, ScrollStrategy::Nearest);
         cx.stop_propagation();
         cx.notify();
     }
@@ -629,9 +601,9 @@ impl Simple {
             return;
         }
         let picked = self.suggesting.and_then(|row| {
-            let (mut found, _) = self.suggestions(query, cx);
+            let found = self.suggestions(query, cx);
             let row = row.min(found.len().saturating_sub(1));
-            (row < found.len()).then(|| found.swap_remove(row))
+            found.get(row).copied().cloned()
         });
         if let Some(model) = picked {
             self.pick(&model, cx);
@@ -925,7 +897,18 @@ impl Simple {
                     .on_click(stop()),
             )
         });
-        card.child(card_head(
+        // The last answer leaves the focus on the text: once the button is drawn it goes there.
+        let result = self.result.clone();
+        let lead_on = canvas(
+            move |_, window, cx| {
+                if !away && result.is_focused(window) {
+                    window.defer(cx, Window::focus_next);
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute();
+        card.child(lead_on).child(card_head(
             Icon::CheckCircleFill,
             t.boost,
             "Your ear profile is ready",
@@ -1007,4 +990,51 @@ impl Simple {
                 ),
         )
     }
+}
+
+/// One match in the list under the search field.
+fn suggestion(
+    index: usize,
+    model: &ModelEntry,
+    marked: bool,
+    view: &WeakEntity<Simple>,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let t = cx.theme();
+    let (view, model) = (view.clone(), model.clone());
+    let (name, source) = (model.display.clone(), model.source.clone());
+    div()
+        .id(("suggestion", index))
+        .debug_selector(move || format!("suggestion-{index}"))
+        .flex()
+        .flex_none()
+        .w_full()
+        .items_center()
+        .gap(t.space.s12)
+        .h(t.height.menu_row)
+        .px(t.space.s10)
+        .rounded(t.radius.field)
+        .cursor_pointer()
+        .when(marked, |line| line.bg(t.accent_tint(Tint::Active)))
+        .hover(|style| style.bg(t.accent_tint(Tint::Hover)))
+        .role(Role::ListBoxOption)
+        .aria_label(name.clone())
+        .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
+            // Fails only when the page has gone meanwhile.
+            let _closed = view.update(cx, |this, cx| this.pick(&model, cx));
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_spec(t.role(TextRole::RowTitle))
+                .child(name),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_spec(t.role(TextRole::Caption))
+                .child(source),
+        )
 }

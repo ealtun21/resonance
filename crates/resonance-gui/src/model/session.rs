@@ -673,6 +673,8 @@ impl Session {
                 self.model.history.announce(Some("listening test".into()));
                 self.model.history.record_alone(run.before);
                 self.model.apply_snapshot(result);
+                self.model
+                    .say("Your listening test result is now part of your sound");
             }
             Ok(_) | Err(_) => self.model.play(run.before),
         }

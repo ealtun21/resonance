@@ -9,7 +9,8 @@ use std::ops::Range;
 
 use gpui::{
     AnyWindowHandle, App, Context, Div, Entity, FocusHandle, HighlightStyle, Hsla, IntoElement,
-    KeyBinding, Render, StyledText, Subscription, Window, actions, div, prelude::*,
+    KeyBinding, Render, StyledText, Subscription, UniformListScrollHandle, Window, actions, div,
+    prelude::*,
 };
 use resonance_ipc::BandState;
 
@@ -68,9 +69,10 @@ pub(crate) struct Simple {
     listening_on: ListeningOn,
     /// The highlighted row while the list under the search field is open.
     suggesting: Option<usize>,
+    suggestions_scroll: UniformListScrollHandle,
     /// Focus of the A and the B card.
     answers: [FocusHandle; 2],
-    /// Rests on the result, so Tab leads to "Use it".
+    /// The text of the result, from which the focus moves on to "Use it".
     result: FocusHandle,
     /// The hero curve from before a running test: the live one would give the variants away.
     before_test: Option<Vec<(f32, f32)>>,
@@ -92,6 +94,7 @@ impl Simple {
             search: cx.new(|cx| TextInputState::new(window, cx)),
             listening_on: ListeningOn::Headphones,
             suggesting: None,
+            suggestions_scroll: UniformListScrollHandle::new(),
             answers,
             result: cx.focus_handle(),
             before_test: None,
@@ -178,16 +181,27 @@ impl Simple {
         });
     }
 
-    /// An empty search field shows the headphone the EQ is tuned for.
+    /// The search field shows the headphone the EQ is tuned for, for as long as it is.
     fn show_tuned_model(&mut self, window: &Window, cx: &mut Context<Self>) {
         let search = self.search.read(cx);
-        if !search.text().is_empty() || search.focus_handle().is_focused(window) {
+        let text = search.text();
+        let session = self.app.read(cx);
+        let Some(tuned) = &session.model.prefs().tuned else {
+            return;
+        };
+        if search.focus_handle().is_focused(window)
+            || !matches!(session.reference().tune_stage(), TuneStage::Idle)
+            || session.model.state().is_none()
+        {
             return;
         }
-        if let Some(model) = self.tuned_for(cx).map(str::to_owned) {
-            self.search
-                .update(cx, |search, cx| search.set_text(model, cx));
-        }
+        let shown = match self.tuned_for(cx) {
+            Some(model) if text.is_empty() => model.to_owned(),
+            None if text.as_ref() == tuned.model => String::new(),
+            Some(_) | None => return,
+        };
+        self.search
+            .update(cx, |search, cx| search.set_text(shown, cx));
     }
 
     /// The headphone the EQ is still tuned for, whatever the tone sliders add on top.

@@ -1,6 +1,8 @@
 //! The Simple page in a headless test window, on the sample session (no threads).
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point};
+use gpui::{
+    Entity, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
+};
 use resonance_ipc::Command;
 use resonance_reference::download::{Catalog, DlEvent, ModelEntry};
 
@@ -10,7 +12,7 @@ use super::{Simple, Sound, chain_print, curve_x};
 use crate::app::AppHandle;
 use crate::model::actions::Switch;
 use crate::model::event::AppEvent;
-use crate::model::prefs::{Page, TuneTab, UiMode};
+use crate::model::prefs::{Page, TuneTab, Tuned, UiMode};
 use crate::model::reference::{RefError, RefEvent, TuneError};
 use crate::model::session::Session;
 use crate::model::tone::{
@@ -184,15 +186,28 @@ fn a_cancelled_tune_leaves_no_name_in_the_search_field(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn a_short_list_says_how_many_more_there_are(cx: &mut TestAppContext) {
+fn every_match_can_be_reached(cx: &mut TestAppContext) {
     let (app, _, cx) = open(cx, TuneTab::ForMe);
     let names: Vec<String> = (1..=9).map(|number| format!("Acme {number}")).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     hear_catalogue(&app, &names, cx);
     click(cx, "headphone-search");
     cx.simulate_input("acme");
-    assert!(shown(cx, "suggestion-5") && !shown(cx, "suggestion-6"));
-    assert!(shown(cx, "more-suggestions"));
+    assert!(shown(cx, "suggestion-5") && shown(cx, "more-suggestions"));
+    let list = bounds(cx, "suggestions");
+    let in_sight = |cx: &mut VisualTestContext, row: &'static str| {
+        shown(cx, row) && list.contains(&bounds(cx, row).center())
+    };
+    assert!(in_sight(cx, "suggestion-0") && !in_sight(cx, "suggestion-8"));
+    cx.simulate_keystrokes("down down down down down down down down");
+    assert!(in_sight(cx, "suggestion-8") && !in_sight(cx, "suggestion-0"));
+    cx.simulate_event(ScrollEvent {
+        position: list.center(),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(500.0))),
+        ..ScrollEvent::default()
+    });
+    cx.run_until_parked();
+    assert!(in_sight(cx, "suggestion-0"));
     cx.simulate_input(" 3");
     assert!(shown(cx, "suggestion-0") && !shown(cx, "more-suggestions"));
 }
@@ -460,6 +475,48 @@ fn enter_takes_the_card_that_is_heard(cx: &mut TestAppContext) {
     let wanted = heard(cx);
     press(cx, "enter");
     assert_eq!(found(cx), wanted);
+}
+
+#[gpui::test]
+fn the_keyboard_alone_ends_the_test(cx: &mut TestAppContext) {
+    let (app, _, cx) = testing::open(cx, sample(TuneTab::ForMe), Equalize::new);
+    click(cx, "test-start");
+    for _ in 1..=8 {
+        press(cx, "enter");
+    }
+    assert_eq!(round(&app, cx), Some(TestProgress::Finished));
+    press(cx, "enter");
+    assert_eq!(round(&app, cx), None);
+    assert!(cx.read(|cx| app.model(cx).can_undo()));
+    let said = cx.read(|cx| app.model(cx).status().map(|status| status.text.clone()));
+    assert_eq!(
+        said.as_deref(),
+        Some("Your listening test result is now part of your sound")
+    );
+}
+
+#[gpui::test]
+fn the_search_names_a_headphone_only_while_the_sound_is_tuned_for_it(cx: &mut TestAppContext) {
+    let (app, view, cx) = open(cx, TuneTab::ForMe);
+    let text = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| view.search.read(cx).text().to_string())
+    };
+    let change = |cx: &mut VisualTestContext, change: fn(&mut Session)| {
+        cx.update(|_, cx| app.update(cx, change));
+        cx.run_until_parked();
+    };
+    change(cx, |session| {
+        let print = chain_print(&session.model.state().unwrap().bands);
+        let model = "Acme One".to_owned();
+        session
+            .model
+            .update_prefs(|prefs| prefs.tuned = Some(Tuned { model, print }));
+    });
+    assert_eq!(text(cx), "Acme One");
+    change(cx, |session| session.model.set_band_gain(0, 1.25));
+    assert_eq!(text(cx), "");
+    change(cx, |session| session.model.undo());
+    assert_eq!(text(cx), "Acme One");
 }
 
 #[gpui::test]
