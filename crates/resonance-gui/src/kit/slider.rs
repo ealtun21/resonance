@@ -91,6 +91,17 @@ fn snap_to(value: f64, step: f64) -> f64 {
     }
 }
 
+/// `to`, or `from` when `to` lies against the direction of `by`.
+fn along_direction(from: f64, to: f64, by: f64) -> f64 {
+    if by < 0.0 {
+        to.min(from)
+    } else if by > 0.0 {
+        to.max(from)
+    } else {
+        from
+    }
+}
+
 impl ValueRange {
     /// `min..=max` in steps of `step` (0 for continuous). The fine step is a tenth of it.
     pub(crate) const fn new(min: f64, max: f64, step: f64) -> Self {
@@ -175,27 +186,29 @@ impl ValueRange {
 
     /// The value after dragging `travel` pixels from `origin` on a track `track` pixels long.
     pub(crate) fn at_travel(self, origin: f64, travel: f32, track: f32) -> f64 {
-        if track <= 0.0 {
-            return self.clamp(origin);
+        if track <= 0.0 || travel == 0.0 {
+            return origin;
         }
-        let value = self.snap(origin + f64::from(travel / track) * self.span());
+        let value = self.dragged(origin, f64::from(travel / track) * self.span());
         self.catch_zero(value, track)
     }
 
     /// The value after dragging `travel` pixels from `origin` at `speed` units per pixel.
     pub(crate) fn at_drag(self, origin: f64, travel: f32, speed: f64) -> f64 {
-        self.snap(origin + f64::from(travel) * speed)
+        self.dragged(origin, f64::from(travel) * speed)
+    }
+
+    /// `origin` dragged by `by`. One that lies beyond the range moves only toward it, from
+    /// the end of the range on.
+    fn dragged(self, origin: f64, by: f64) -> f64 {
+        along_direction(origin, self.snap(self.clamp(origin) + by), by)
     }
 
     /// `value` moved by `steps` steps. One that lies beyond the range moves only toward it.
     pub(crate) fn stepped(self, value: f64, steps: f64, step: Step) -> f64 {
         let size = self.size(step);
         let to = self.clamp(snap_to(value + steps * size, size));
-        if steps < 0.0 {
-            to.min(value)
-        } else {
-            to.max(value)
-        }
+        along_direction(value, to, steps)
     }
 
     /// Where a key moves `value` to; `None` for keys a slider does not use.
@@ -1112,6 +1125,31 @@ mod tests {
             assert_eq!(GAIN.key_target("home", 15.0, step), Some(-12.0));
             assert_eq!(GAIN.key_target("end", -15.0, step), Some(12.0));
         }
+    }
+
+    #[test]
+    fn a_drag_never_moves_a_value_beyond_the_range_against_its_direction() {
+        // 240 px for 24 dB, and 0.1 dB per pixel: 10 px are 1 dB either way.
+        let by_track = |origin, travel| GAIN.at_travel(origin, travel, 240.0);
+        let by_speed = |origin, travel| GAIN.at_drag(origin, travel, 0.1);
+        for (origin, travel, expected) in [
+            (15.0, 0.0, 15.0),
+            (15.0, 1.0, 15.0),
+            (15.0, 500.0, 15.0),
+            (15.0, -1.0, 11.9),
+            (15.0, -10.0, 11.0),
+            (15.0, -500.0, -12.0),
+            (-15.0, 0.0, -15.0),
+            (-15.0, -1.0, -15.0),
+            (-15.0, 10.0, -11.0),
+        ] {
+            for value in [by_track(origin, travel), by_speed(origin, travel)] {
+                assert!(close(value, expected), "{origin} by {travel} px: {value}");
+            }
+        }
+        // Nor does rounding to a step.
+        assert!(close(by_speed(4.73, 0.1), 4.73));
+        assert!(close(by_speed(4.73, 1.0), 4.8));
     }
 
     #[test]

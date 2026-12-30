@@ -2008,6 +2008,41 @@ fn keys_and_the_wheel_leave_a_value_beyond_the_range_unless_they_lead_back(
 }
 
 #[gpui::test]
+fn a_drag_from_beyond_the_range_starts_at_its_end(cx: &mut TestAppContext) {
+    let (host, cx) = pair(cx, 0.0, ValueRange::new(-8.0, 8.0, 0.5), Fill::FromZero);
+    let changes = |cx: &mut VisualTestContext| {
+        host.read_with(cx, |host, _| host.state.gesture.changes.clone())
+    };
+    let by = |x: f32| point(px(x), px(0.0));
+    for control in ["slider", "number"] {
+        set_value(cx, &host, 12.0);
+        let area = bounds(cx, control);
+        // The knob of the slider sits at the end of its track.
+        let at = match control {
+            "slider" => point(area.right() - px(6.0), area.center().y),
+            _ => area.center(),
+        };
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        assert!(changes(cx).is_empty(), "{control}: a press moved it");
+
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        for away in [5.0, 60.0] {
+            drag_to(cx, at + by(away));
+            assert!(changes(cx).is_empty(), "{control}: {away} px moved it");
+        }
+        drag_to(cx, at + by(-30.0));
+        let toward = changes(cx);
+        assert_eq!(toward.len(), 1, "{control}");
+        assert!((-8.0..8.0).contains(&toward[0]), "{control}: {toward:?}");
+        cx.simulate_mouse_up(at + by(-30.0), MouseButton::Left, Modifiers::none());
+        host.read_with(cx, |host, _| {
+            assert_eq!(host.state.gesture.ends.last(), toward.last(), "{control}");
+        });
+    }
+}
+
+#[gpui::test]
 fn key_combinations_are_not_for_the_control(cx: &mut TestAppContext) {
     let (host, cx) = pair(cx, 50.0, PERCENT, Fill::FromMin);
     for control in ["slider", "number"] {
