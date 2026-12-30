@@ -388,6 +388,7 @@ pub(crate) struct ReferenceModel {
     status: String,
     /// The last message of the job that is running.
     job_message: String,
+    measurements_fetched: u64,
 
     fit: Option<(FitId, FitFor)>,
     fits_started: u64,
@@ -450,6 +451,7 @@ impl ReferenceModel {
             catalogue: None,
             status: String::new(),
             job_message: String::new(),
+            measurements_fetched: 0,
             fit: None,
             fits_started: 0,
             tune: TuneStage::Idle,
@@ -930,6 +932,23 @@ impl ReferenceModel {
         !self.jobs.is_empty()
     }
 
+    /// Whether a measurement asked for with [`fetch_measurement`](Self::fetch_measurement)
+    /// is still on its way.
+    pub(crate) fn is_fetching_measurement(&self) -> bool {
+        self.jobs.contains(&Job::Measurement)
+    }
+
+    /// How many downloaded measurements were shown so far: a dialog that waits for one
+    /// sees it arrive when this grows.
+    pub(crate) const fn measurements_fetched(&self) -> u64 {
+        self.measurements_fetched
+    }
+
+    /// Target downloads that have not arrived yet; they arrive in the order asked for.
+    pub(crate) fn targets_on_their_way(&self) -> usize {
+        self.jobs.iter().filter(|job| **job == Job::Target).count()
+    }
+
     /// The downloader's last message.
     pub(crate) fn download_status(&self) -> &str {
         &self.status
@@ -1079,6 +1098,7 @@ impl ReferenceModel {
             }
             Job::Catalogue | Job::Sources | Job::Target | Job::Settled => return None,
         }
+        self.measurements_fetched += 1;
         Some(RefUpdate::MeasurementLoaded { name })
     }
 
@@ -1359,6 +1379,14 @@ impl ReferenceModel {
     pub(crate) fn on_profile_deleted(&mut self, name: &str) {
         self.state.remove_profile_meas(name);
         self.unsaved = true;
+    }
+
+    /// For tests of views: requests go to the returned receiver instead of a worker thread.
+    #[cfg(test)]
+    pub(crate) fn fake_downloader(&mut self) -> std::sync::mpsc::Receiver<DlCmd> {
+        let (commands, requests) = std::sync::mpsc::channel();
+        self.downloads = Some(commands);
+        requests
     }
 
     // ── Demo ───────────────────────────────────────────────────────────────
