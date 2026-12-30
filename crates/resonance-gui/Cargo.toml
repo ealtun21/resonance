@@ -24,6 +24,10 @@ resonance-autoeq = { path = "../resonance-autoeq" }
 # Linux needs only the two display-server features (text is cosmic-text, drawing is wgpu).
 gpui = { version = "=0.3.0", default-features = false, features = ["wayland", "x11"] }
 gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
+# Worker thread -> UI channel (gpui re-exports none), gpui's log output, text input cursor movement.
+async-channel = "2"
+log = "0.4"
+unicode-segmentation = "1"
 serde = { workspace = true }
 serde_json = { workspace = true }
 postcard = { workspace = true }
@@ -31,6 +35,10 @@ toml = { workspace = true }
 anyhow = { workspace = true }
 # squig.link measurement downloader (background thread).
 ureq = { workspace = true }
+
+[dev-dependencies]
+# Headless test platform (TestAppContext, simulated input).
+gpui = { version = "=0.3.0", default-features = false, features = ["test-support"] }
 
 [lints]
 workspace = true
