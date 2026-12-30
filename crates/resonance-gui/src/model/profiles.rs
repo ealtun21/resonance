@@ -2,7 +2,9 @@
 //! list of changes since the last save.
 
 use super::{format, labels};
-use resonance_ipc::{BandState, BandType, ChannelMask, DaemonState, EffectsState, FxEffectId};
+use resonance_ipc::{
+    BandState, BandType, ChannelMask, ConvolutionState, DaemonState, EffectsState, FxEffectId,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::HashMap;
 use std::io::{self, Read};
@@ -91,6 +93,15 @@ pub(crate) struct IrRef {
     pub(crate) enabled: bool,
 }
 
+impl From<&ConvolutionState> for IrRef {
+    fn from(c: &ConvolutionState) -> Self {
+        Self {
+            path: c.path.clone(),
+            enabled: c.enabled,
+        }
+    }
+}
+
 /// What a saved profile (or the live chain) contains.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ProfileSummary {
@@ -117,10 +128,7 @@ impl From<&DaemonState> for ProfileSummary {
             bands: s.bands.clone(),
             effects: s.effects.clone(),
             phase: Phase::from_linear(s.phase_mode_linear),
-            convolution: s.convolution.as_ref().map(|c| IrRef {
-                path: c.path.clone(),
-                enabled: c.enabled,
-            }),
+            convolution: s.convolution.as_ref().map(IrRef::from),
             dither_bits: s.dither_bits,
         }
     }

@@ -7,10 +7,11 @@ use gpui::{
     AnyElement, App, Context, Div, FocusHandle, Focusable, IntoElement, Render, SharedString,
     Window, div, prelude::*, relative,
 };
-use resonance_ipc::{AbSlot, ConvolutionState, DaemonState, EffectsState, FxEffectId};
+use resonance_ipc::{ConvolutionState, DaemonState, EffectsState, FxEffectId};
 
 use self::measure::{Picture, Plot, Width};
 use super::card_columns;
+use super::presets::slot_controls;
 use crate::app::AppHandle;
 use crate::dialogs;
 use crate::icons::{Icon, icon};
@@ -23,6 +24,7 @@ use crate::model::browser::Purpose;
 use crate::model::event::Changes;
 use crate::model::format;
 use crate::model::labels::AdvancedFeature;
+use crate::model::library::slot_name;
 use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint};
 
 const AMOUNT_STEP: f64 = 0.01;
@@ -152,17 +154,14 @@ impl Effects {
             .child(div().debug_selector(|| "reset-effects".into()).child(reset))
     }
 
-    /// The A / B button and the card with the two slots.
+    /// The A/B button and the card with the two slots.
     fn compare(&self, cx: &App) -> impl IntoElement + use<> {
-        let label = match self.app.model(cx).active_slot() {
-            Some(slot) => format!("A / B compare · {}", letter(slot)),
-            None => "A / B compare".to_owned(),
-        };
+        let playing = slot_name(self.app.model(cx).playing_slot());
         let app = self.app.clone();
         Popover::new(
             "compare",
             div().debug_selector(|| "compare".into()).child(
-                Button::new("compare-button", label)
+                Button::new("compare-button", format!("A/B compare · {playing}"))
                     .icon(Icon::ArrowsLeftRight)
                     .pill(),
             ),
@@ -170,17 +169,30 @@ impl Effects {
         .align(Align::End)
         .content(move |_, cx| {
             let t = cx.theme();
+            let slots = slot_controls(&app, None, cx);
             div()
+                .debug_selector(|| "slots".into())
                 .flex()
                 .flex_col()
                 .gap(t.space.s10)
                 .w(t.size.toast_w)
                 .p(t.space.s14)
-                .child(slot_row(&app, AbSlot::A, cx))
-                .child(slot_row(&app, AbSlot::B, cx))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(slots.switch)
+                        .child(
+                            div()
+                                .debug_selector(|| "store-slot".into())
+                                .child(slots.store),
+                        ),
+                )
+                .child(div().text_spec(t.role(TextRole::Caption)).child(slots.hint))
                 .child(div().text_spec(t.role(TextRole::Help)).child(
-                    "Store the whole sound (EQ, preamp and effects) twice, then switch \
-                     between the two. Undo goes back to what played before.",
+                    "A slot holds the whole sound: EQ, preamp and effects. Undo goes back to \
+                     what played before a switch.",
                 ))
         })
     }
@@ -409,76 +421,6 @@ impl Effects {
                 dialogs::file_browser::open(&app, Purpose::LoadIr, window, cx);
             })
     }
-}
-
-const fn letter(slot: AbSlot) -> &'static str {
-    match slot {
-        AbSlot::A => "A",
-        AbSlot::B => "B",
-    }
-}
-
-/// One slot: its letter, what is in it, and the two things to do with it.
-fn slot_row(app: &AppHandle, slot: AbSlot, cx: &App) -> impl IntoElement + use<> {
-    let t = cx.theme();
-    let model = app.model(cx);
-    let filled = model.has_slot(slot);
-    let (status, color) = if model.active_slot() == Some(slot) {
-        ("playing now", t.accent)
-    } else if filled {
-        ("stored", t.neutral.s300)
-    } else {
-        ("empty", t.text_muted)
-    };
-    let store = {
-        let app = app.clone();
-        Button::new("store", "Store")
-            .size(ControlSize::H26)
-            .tooltip(format!("Put the current sound in {}", letter(slot)))
-            .on_click(move |_, window, cx| {
-                let action = app.update(cx, |session| session.model.store_slot(slot));
-                dialogs::confirm::resolve(&app, action, window, cx);
-            })
-    };
-    let recall = {
-        let app = app.clone();
-        Button::new("recall", "Recall")
-            .size(ControlSize::H26)
-            .primary()
-            .when(!filled, Button::disabled)
-            .on_click(move |_, window, cx| {
-                let action = app.update(cx, |session| session.model.recall_slot(slot));
-                dialogs::confirm::resolve(&app, action, window, cx);
-            })
-    };
-    div()
-        .id(letter(slot))
-        .flex()
-        .items_center()
-        .gap(t.space.s8)
-        .child(
-            div()
-                .w(t.size.icon_nav)
-                .text_spec(t.role(TextRole::AbLetter))
-                .child(letter(slot)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .text_spec(t.role(TextRole::Control))
-                .text_color(color)
-                .child(status),
-        )
-        .child(
-            div()
-                .debug_selector(move || format!("store-{}", letter(slot)))
-                .child(store),
-        )
-        .child(
-            div()
-                .debug_selector(move || format!("recall-{}", letter(slot)))
-                .child(recall),
-        )
 }
 
 /// Icon and name at the left; what is added goes to the right.

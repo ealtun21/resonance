@@ -15,7 +15,7 @@ use resonance_reference::reference::{
 };
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
@@ -26,6 +26,8 @@ const MORPH: Duration = Duration::from_millis(350);
 const AUTO_EQ_BANDS: usize = 10;
 const AUTO_EQ_STEPS: usize = 3000;
 const CAPTURE_POINTS: usize = 240;
+/// Far above any real measurement; it only stops a wrong pick from filling the memory.
+const MAX_CURVE_BYTES: u64 = 8 * 1024 * 1024;
 const DEFAULT_OVER_EAR_TARGET: &str = "Harman OE 2018";
 const DEFAULT_IN_EAR_TARGET: &str = "Harman IE 2019";
 
@@ -59,6 +61,10 @@ pub(crate) enum RefError {
     ReadCurve { path: PathBuf, source: io::Error },
     #[error("{} is not a curve file", path.display())]
     NotACurve { path: PathBuf },
+    #[error("{} is too large for a curve file", path.display())]
+    CurveTooLarge { path: PathBuf },
+    #[error("the demo saves nothing")]
+    Demo,
     #[error("could not write the target \"{name}\"")]
     WriteTarget { name: String },
     #[error("could not delete the target \"{name}\"")]
@@ -618,7 +624,10 @@ impl ReferenceModel {
 
     /// Delete a user target, or hide a built-in one until the library is reset.
     pub(crate) fn remove_target(&mut self, label: &str) -> Result<(), RefError> {
-        self.state.remove_target_label(label);
+        match self.store {
+            Store::File(_) | Store::Protected(_) => self.state.remove_target_label(label),
+            Store::Memory => self.hide_in_demo(label)?,
+        }
         self.fit_inputs_changed();
         if self.library().iter().any(|entry| entry.label == label) {
             return Err(RefError::RemoveTarget {
@@ -639,16 +648,71 @@ impl ReferenceModel {
 
     /// Show every built-in target again. User targets are kept.
     pub(crate) fn reset_library(&mut self) {
-        self.state.reset_targets_to_defaults();
+        match self.store {
+            Store::File(_) | Store::Protected(_) => self.state.reset_targets_to_defaults(),
+            Store::Memory => self.state.hidden.clear(),
+        }
     }
 
+    /// A demo shows the user's real library: it hides a built-in target in memory only, and
+    /// never deletes a file.
+    fn hide_in_demo(&mut self, label: &str) -> Result<(), RefError> {
+        if self
+            .library()
+            .iter()
+            .any(|e| e.label == label && !e.builtin)
+        {
+            return Err(RefError::Demo);
+        }
+        self.state.hidden.insert(label.to_owned());
+        if self.target_label() == label {
+            self.state.set_target(TargetSel::None);
+        }
+        Ok(())
+    }
+
+    /// A running fit goes on: the new target has its own name, so the selected curve stays.
     fn add_target(&mut self, name: &str, curve: &RefCurve) -> Result<String, RefError> {
-        let written = self.state.write_target(name, curve);
-        // Overwriting the selected target's file changes the resolved curve.
-        self.fit_inputs_changed();
-        written.ok_or_else(|| RefError::WriteTarget {
-            name: name.to_owned(),
-        })
+        if matches!(self.store, Store::Memory) {
+            return Err(RefError::Demo);
+        }
+        let name = self.free_target_name(name);
+        self.unsaved = true;
+        self.state
+            .write_target(&name, curve)
+            .ok_or(RefError::WriteTarget { name })
+    }
+
+    /// `name` as the library will store it, numbered when a target or a file already has it.
+    fn free_target_name(&self, name: &str) -> String {
+        let mut name = match name.replace(['/', '\\'], "_").trim() {
+            "" => "Custom Target".to_owned(),
+            name => name.to_owned(),
+        };
+        let generated = [TargetSel::DiamondBeta, TargetSel::Ultra];
+        if generated
+            .iter()
+            .any(|t| ReferenceState::label_for(t) == name)
+            || self
+                .state
+                .targets
+                .iter()
+                .any(|t| t.builtin && t.name == name)
+        {
+            name.push_str(" (added)");
+        }
+        let dir = resonance_ipc::paths::user_curve_dir();
+        let taken = |name: &str| {
+            self.state.targets.iter().any(|t| t.name == name)
+                || dir.join(format!("{name}.txt")).exists()
+        };
+        let mut free = name.clone();
+        let mut number = 2;
+        while taken(&free) {
+            free = format!("{name} {number}");
+            number += 1;
+        }
+        free
     }
 
     fn add_and_select_target(&mut self, name: &str, curve: &RefCurve) -> Result<String, RefError> {
@@ -1353,10 +1417,16 @@ impl ReferenceModel {
         if let Some(name) = profile
             && !first
         {
-            self.abandon_fetches();
-            self.state.restore_measurement_for(name);
-            self.fit_inputs_changed();
+            self.on_profile_loaded(name);
         }
+    }
+
+    /// `profile` was loaded, perhaps again to go back to what is saved.
+    pub(crate) fn on_profile_loaded(&mut self, profile: &str) {
+        self.last_profile = LastProfile::Seen(Some(profile.to_owned()));
+        self.abandon_fetches();
+        self.state.restore_measurement_for(profile);
+        self.fit_inputs_changed();
     }
 
     /// Call this before [`on_profile_changed`](Self::on_profile_changed) for the state that
@@ -1486,10 +1556,26 @@ fn fitted_band(filter: &resonance_autoeq::EqFilter) -> BandState {
 }
 
 fn read_curve(path: &Path) -> Result<RefCurve, RefError> {
-    let bytes = std::fs::read(path).map_err(|source| RefError::ReadCurve {
+    let failed = |source| RefError::ReadCurve {
         path: path.to_owned(),
         source,
-    })?;
+    };
+    // Opening a pipe would wait for its writer.
+    if !std::fs::metadata(path).map_err(failed)?.is_file() {
+        return Err(RefError::NotACurve {
+            path: path.to_owned(),
+        });
+    }
+    // shortcut: a dead network mount still blocks the window, read on the file worker if it matters
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_CURVE_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(failed)?;
+    if bytes.len() as u64 > MAX_CURVE_BYTES {
+        return Err(RefError::CurveTooLarge {
+            path: path.to_owned(),
+        });
+    }
     // Exports from other tools are not always UTF-8; only the numbers matter.
     RefCurve::parse(&String::from_utf8_lossy(&bytes)).ok_or_else(|| RefError::NotACurve {
         path: path.to_owned(),

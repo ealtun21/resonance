@@ -3,10 +3,10 @@
 use super::labels::{self, AdvancedFeature, DevicePresence};
 use super::pending::Pending;
 use super::prefs::UiMode;
-use super::profiles::Phase;
+use super::profiles::{IrRef, Phase};
 use super::service::{ServiceAction, ServiceManager, ServiceRequest};
 use super::undo::Snapshot;
-use super::worker::Request;
+use super::worker::{Op, Request};
 use super::{Changes, Model, Source};
 use resonance_ipc::tray::TrayConfig;
 use resonance_ipc::{
@@ -196,7 +196,7 @@ impl Model {
         ) else {
             return;
         };
-        if !self.check_connected() {
+        if !self.check_editable() {
             return;
         }
         let mut bands = self.state().map_or_default(|s| s.bands.clone());
@@ -226,7 +226,7 @@ impl Model {
 
     /// Remove a band. The selection and the axis lock stay on their bands.
     pub(crate) fn remove_band(&mut self, index: usize) {
-        if !self.check_connected() || self.band(index).is_none() {
+        if !self.check_editable() || self.band(index).is_none() {
             return;
         }
         let mut bands = self.state().map_or_default(|s| s.bands.clone());
@@ -418,7 +418,7 @@ impl Model {
         effect: FxEffectId,
         change: impl FnOnce((f64, bool)) -> (f64, bool),
     ) -> Option<EffectsState> {
-        if !self.check_connected() {
+        if !self.check_editable() {
             return None;
         }
         let before = &self.state()?.effects;
@@ -439,27 +439,43 @@ impl Model {
     }
 
     pub(crate) fn clear_convolution(&mut self) {
-        self.send(Command::ClearConvolutionIr);
+        self.edit_with(Command::ClearConvolutionIr, [Pending::Convolution(None)]);
     }
 
     pub(crate) fn set_convolution_enabled(&mut self, switch: Switch) {
         let enabled = switch.is_on();
-        self.send(Command::SetConvolutionEnabled { enabled });
+        let ir = self.state().and_then(|s| s.convolution.as_ref());
+        let ir = ir.map(|c| IrRef {
+            path: c.path.clone(),
+            enabled,
+        });
+        self.edit_with(
+            Command::SetConvolutionEnabled { enabled },
+            ir.map(|ir| Pending::Convolution(Some(ir))),
+        );
     }
 
     pub(crate) fn load_convolution(&mut self, path: PathBuf) {
         if let Some(path) = self.utf8_path(path)
-            && self.check_connected()
+            && self.check_editable()
         {
-            self.send(Command::SetConvolutionIr { path });
+            let ir = IrRef {
+                path: path.clone(),
+                enabled: true,
+            };
+            self.edit_with(
+                Command::SetConvolutionIr { path },
+                [Pending::Convolution(Some(ir))],
+            );
             self.say("Loading impulse response…");
         }
     }
 
     pub(crate) fn set_phase(&mut self, phase: Phase) {
-        self.send(Command::SetPhaseMode {
-            linear: phase == Phase::Linear,
-        });
+        let linear = phase == Phase::Linear;
+        if self.state().is_none_or(|s| s.phase_mode_linear != linear) {
+            self.edit_with(Command::SetPhaseMode { linear }, [Pending::Phase(phase)]);
+        }
     }
 
     // ── Outputs, channels, devices ───────────────────────────────────────────
@@ -504,8 +520,15 @@ impl Model {
 
     /// Load `profile` whenever this device becomes active (at once if it is).
     pub(crate) fn map_device(&mut self, node_name: String, profile: String) {
-        self.send(Command::MapOutputFor { node_name, profile });
-        self.request(Request::RefreshMeta);
+        let Some(before) = self.chain_snapshot() else {
+            return;
+        };
+        // The status line already reports a refusal.
+        let _shown = self.run_op(Op::MapDevice {
+            node: node_name,
+            profile,
+            before,
+        });
     }
 
     pub(crate) fn unmap_device(&mut self, node_name: String) {
@@ -595,14 +618,16 @@ impl Model {
         if self.tray != before {
             self.changes |= Changes::SERVICE;
             if self.source == Source::Daemon {
+                self.tray_saves += 1;
                 self.request_service(ServiceRequest::SaveTray(self.tray.clone()));
             }
         }
     }
 
-    /// Pick up tray settings changed elsewhere. Call when the settings page opens.
+    /// Pick up tray settings changed elsewhere. Call when the settings page opens. The file
+    /// is behind while a save waits.
     pub(crate) fn reload_tray(&mut self) {
-        if self.source == Source::Daemon {
+        if self.source == Source::Daemon && self.tray_saves == 0 {
             self.tray = TrayConfig::load();
             self.changes |= Changes::SERVICE;
         }

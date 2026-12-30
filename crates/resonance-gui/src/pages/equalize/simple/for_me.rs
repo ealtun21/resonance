@@ -101,12 +101,16 @@ pub(super) fn tune_error_text(error: &TuneError) -> String {
             RefError::Spawn(_) | RefError::DownloaderStopped => {
                 "The download helper is not running. Restart Resonance and try again.".to_owned()
             }
-            RefError::ReadCurve { .. } | RefError::NotACurve { .. } | RefError::NoMeasurement => {
+            RefError::ReadCurve { .. }
+            | RefError::NotACurve { .. }
+            | RefError::CurveTooLarge { .. }
+            | RefError::NoMeasurement => {
                 "The measurement could not be read. Try another model.".to_owned()
             }
-            RefError::WriteTarget { .. } | RefError::RemoveTarget { .. } | RefError::NoTarget => {
-                "The target sound could not be set up. Try again.".to_owned()
-            }
+            RefError::WriteTarget { .. }
+            | RefError::RemoveTarget { .. }
+            | RefError::NoTarget
+            | RefError::Demo => "The target sound could not be set up. Try again.".to_owned(),
         },
     }
 }

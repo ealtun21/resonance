@@ -1,7 +1,7 @@
 use super::actions::{Axis, Switch};
 use super::browser::ExportSource;
 use super::labels::AdvancedFeature;
-use super::library::QuitDecision;
+use super::library::{Accept, QuitDecision};
 use super::prefs::{Loaded, UiMode};
 use super::profiles::{Change, Phase, ProfileSummary};
 use super::service::ServiceManager;
@@ -16,6 +16,8 @@ struct Rig {
     model: Model,
     workers: Workers,
     daemon: DaemonState,
+    /// The slots of the daemon played by [`Rig::serve`].
+    stored: [Option<DaemonState>; 2],
 }
 
 fn near(a: f64, b: f64) -> bool {
@@ -29,6 +31,7 @@ impl Rig {
             model,
             workers,
             daemon: demo::state(),
+            stored: [None, None],
         }
     }
 
@@ -64,7 +67,7 @@ impl Rig {
             .into_iter()
             .filter_map(|r| match r {
                 Request::Send(cmd) => Some(cmd),
-                Request::Run { .. } | Request::RefreshMeta | Request::RefreshPresets => None,
+                _ => None,
             })
             .collect()
     }
@@ -84,18 +87,75 @@ impl Rig {
         })
     }
 
-    /// Agree to every queued operation, in order.
-    fn finish_all(&mut self) {
-        for request in self.requests() {
-            if let Request::Run { op, revision } = request {
-                let result = Ok(OpOutput::Done);
-                self.daemon(DaemonEvent::OpDone {
-                    op,
-                    revision,
-                    result,
-                });
+    /// Do everything that was asked the way the daemon does, then report the state.
+    fn serve(&mut self) {
+        loop {
+            let requests = self.requests();
+            if requests.is_empty() {
+                break;
+            }
+            for request in requests {
+                match request {
+                    Request::Send(command) => self.obey(command),
+                    Request::Run { op, revision } => {
+                        let result = self.run(&op);
+                        self.daemon(DaemonEvent::OpDone {
+                            op,
+                            revision,
+                            result,
+                        });
+                    }
+                    _ => {}
+                }
             }
         }
+        self.poll();
+    }
+
+    fn obey(&mut self, command: Command) {
+        let d = &mut self.daemon;
+        match command {
+            Command::ApplyState {
+                preamp_db,
+                enabled,
+                bands,
+                effects,
+            } => {
+                (d.preamp_db, d.enabled) = (preamp_db, enabled);
+                (d.bands, d.effects) = (bands, effects);
+            }
+            Command::SetPreamp { db } => d.preamp_db = db,
+            Command::SetPhaseMode { linear } => d.phase_mode_linear = linear,
+            Command::SetDither { bits } => d.dither_bits = bits,
+            Command::ClearConvolutionIr => d.convolution = None,
+            Command::SetConvolutionIr { path } => d.convolution = Some(impulse(&path)),
+            Command::SetConvolutionEnabled { enabled } => {
+                d.convolution.as_mut().unwrap().enabled = enabled;
+            }
+            other => panic!("not played: {other:?}"),
+        }
+    }
+
+    fn run(&mut self, op: &Op) -> Result<OpOutput, CommandError> {
+        let index = |slot: AbSlot| usize::from(slot == AbSlot::B);
+        match op {
+            Op::StoreSlot { slot, .. } => self.stored[index(*slot)] = Some(self.daemon.clone()),
+            Op::RecallSlot { slot, .. } => match &self.stored[index(*slot)] {
+                Some(sound) => self.daemon = sound.clone(),
+                None => return Err(CommandError::Daemon("slot is empty".into())),
+            },
+            Op::Load { name, .. } => {
+                self.daemon.preamp_db = -9.0;
+                self.daemon.current_preset = Some(name.clone());
+            }
+            Op::MapDevice { .. } => self.daemon.preamp_db = -9.0,
+            other => panic!("not played: {other:?}"),
+        }
+        Ok(OpOutput::Done)
+    }
+
+    fn preamp(&self) -> f64 {
+        self.model.state().unwrap().preamp_db
     }
 
     fn bands(&self) -> &[BandState] {
@@ -108,6 +168,18 @@ impl Rig {
 
     fn text(&self) -> &str {
         self.model.status().map_or("", |s| s.text.as_str())
+    }
+}
+
+fn impulse(path: &str) -> ConvolutionState {
+    ConvolutionState {
+        path: path.into(),
+        name: "x".into(),
+        ir_sample_rate: 48_000.0,
+        ir_channels: 1,
+        taps: 64,
+        latency_frames: 128,
+        enabled: true,
     }
 }
 
@@ -165,6 +237,20 @@ fn a_short_loss_keeps_the_state_but_takes_no_edits() {
 }
 
 #[test]
+fn a_drag_cut_off_by_a_lost_connection_does_not_swallow_later_edits() {
+    let mut rig = Rig::new();
+    rig.model.begin_gesture();
+    rig.model.set_preamp(-1.0);
+    rig.serve();
+    rig.daemon(DaemonEvent::Reconnecting);
+    rig.poll();
+    rig.wait(1000);
+    rig.model.set_preamp(-2.0);
+    rig.model.undo();
+    assert!(near(rig.preamp(), -1.0));
+}
+
+#[test]
 fn every_action_is_refused_without_a_daemon() {
     let mut rig = Rig::offline();
     let m = &mut rig.model;
@@ -175,7 +261,7 @@ fn every_action_is_refused_without_a_daemon() {
     m.undo();
     m.set_output("x".into());
     assert_eq!(m.save_profile("New"), Action::Refused);
-    assert_eq!(m.recall_slot(AbSlot::A), Action::Refused);
+    assert_eq!(m.switch_slot(AbSlot::B), Action::Refused);
     assert!(rig.commands().is_empty());
 }
 
@@ -213,12 +299,39 @@ fn a_failed_command_takes_the_shown_value_back() {
     let mut rig = Rig::new();
     let before = rig.model.state().unwrap().preamp_db;
     rig.model.set_preamp(-3.0);
-    rig.daemon(DaemonEvent::CommandFailed(CommandError::Daemon(
-        "bad".into(),
-    )));
+    rig.daemon(DaemonEvent::CommandFailed {
+        command: Command::SetPreamp { db: -3.0 },
+        error: CommandError::Daemon("bad".into()),
+    });
     assert!(near(rig.model.state().unwrap().preamp_db, before));
     assert_eq!(rig.text(), "Daemon: bad");
     assert_eq!(rig.model.status().unwrap().kind, StatusKind::Error);
+}
+
+#[test]
+fn a_value_that_returns_to_the_last_report_does_not_flicker() {
+    let mut rig = Rig::new();
+    let start = rig.daemon.preamp_db;
+    rig.model.set_preamp(start + 1.0);
+    rig.model.set_preamp(start);
+    // Taken between the two commands.
+    rig.daemon.preamp_db = start + 1.0;
+    rig.poll();
+    assert!(near(rig.model.state().unwrap().preamp_db, start));
+}
+
+#[test]
+fn a_failed_command_leaves_other_values_alone() {
+    let mut rig = Rig::new();
+    let before = rig.daemon.preamp_db;
+    rig.model.set_preamp(-3.0);
+    rig.model.set_app_volume("firefox.41", 0.5);
+    rig.daemon(DaemonEvent::CommandFailed {
+        command: Command::SetPreamp { db: -3.0 },
+        error: CommandError::Daemon("bad".into()),
+    });
+    let state = rig.model.state().unwrap();
+    assert!(near(state.preamp_db, before) && near(state.apps[0].volume, 0.5));
 }
 
 #[test]
@@ -269,15 +382,12 @@ fn plain_sends_are_neither_undoable_nor_unsaved() {
     let mut rig = Rig::new();
     rig.model.set_output("bluez.hd660s".into());
     rig.model.follow_default_output();
-    rig.model.set_phase(Phase::Linear);
     rig.model.swap_channels(0, 1);
     rig.model.clear_routing();
-    rig.model.clear_convolution();
-    rig.model.set_convolution_enabled(Switch::Off);
     rig.model.set_app_volume("firefox.41", 9.0);
     rig.model
         .set_sink_mute("bluez_output.AC_12_2F.1", Switch::On);
-    assert_eq!(rig.commands().len(), 9);
+    assert_eq!(rig.commands().len(), 6);
     assert!(!rig.model.is_dirty() && !rig.model.can_undo());
     let state = rig.model.state().unwrap();
     assert!(near(state.apps[0].volume, 4.0));
@@ -566,6 +676,52 @@ fn a_load_is_announced_once_whoever_made_it() {
 }
 
 #[test]
+fn undo_after_a_load_brings_the_edits_back() {
+    let mut rig = Rig::new();
+    rig.model.set_preamp(-3.0);
+    rig.serve();
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+    rig.serve();
+    assert!(near(rig.preamp(), -9.0) && !rig.model.can_redo());
+    rig.model.undo();
+    rig.serve();
+    assert!(near(rig.preamp(), -3.0));
+}
+
+#[test]
+fn a_load_made_elsewhere_can_be_undone_and_is_clean() {
+    let mut rig = Rig::new();
+    rig.model.set_preamp(-3.0);
+    rig.requests();
+    rig.daemon.preamp_db = -7.0;
+    rig.daemon.current_preset = Some("Bass Heavy".into());
+    rig.poll();
+    assert!(near(rig.preamp(), -7.0) && !rig.model.is_dirty());
+    rig.model.undo();
+    assert!(near(rig.preamp(), -3.0));
+}
+
+#[test]
+fn mapping_the_device_in_use_is_a_load() {
+    let mut rig = Rig::new();
+    rig.daemon.active_output = Some("bluez.hd660s".into());
+    rig.poll();
+    rig.model.set_preamp(-3.0);
+    rig.model
+        .map_device("bluez.wh1000xm5".into(), "Late Night".into());
+    let edited = rig.finish(Ok(OpOutput::Done));
+    assert!(!edited.contains(Changes::PROFILE_EVENTS) && rig.model.is_dirty());
+
+    rig.model
+        .map_device("bluez.hd660s".into(), "Late Night".into());
+    rig.serve();
+    assert_eq!(rig.model.current_profile(), Some("Late Night"));
+    assert!(!rig.model.is_dirty() && near(rig.preamp(), -9.0));
+    rig.model.undo();
+    assert!(near(rig.preamp(), -3.0));
+}
+
+#[test]
 fn rename_duplicate_and_delete_report_after_the_daemon_agrees() {
     let mut rig = Rig::new();
     assert_eq!(
@@ -623,6 +779,30 @@ fn an_import_loads_under_the_name_the_daemon_chose() {
     rig.finish(Ok(OpOutput::Imported("My Rock".into())));
     assert_eq!(rig.model.current.as_deref(), Some("My Rock"));
     assert_eq!(rig.text(), "Imported 'My Rock'");
+    assert!(rig.model.can_undo());
+}
+
+#[test]
+fn an_import_never_takes_the_name_of_a_saved_profile() {
+    let mut rig = Rig::new();
+    rig.model.profiles.push("Rumble copy".into());
+    rig.model.profiles.push("Rumble".into());
+    let mut import = |path: &str| {
+        assert_eq!(rig.model.import_preset(path.into()), Action::Started);
+        match rig.requests().pop() {
+            Some(Request::Run {
+                op: Op::Import { name, .. },
+                ..
+            }) => name,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(import("/x/Rock.fac").as_deref(), Some("Rock"));
+    assert_eq!(
+        import("/x/Late Night.fac").as_deref(),
+        Some("Late Night copy")
+    );
+    assert_eq!(import("/x/Rumble.fac").as_deref(), Some("Rumble copy 2"));
 }
 
 #[test]
@@ -637,43 +817,229 @@ fn changes_since_the_last_save_are_listed() {
     assert_eq!(rig.model.recent_changes(), None);
 }
 
-#[test]
-fn an_ab_recall_is_undoable_only_when_it_worked() {
+// ── A/B slots ────────────────────────────────────────────────────────────────
+
+/// A holds a sound at -1 dB, B one at -2 dB, and A is edited.
+fn two_sounds() -> Rig {
     let mut rig = Rig::new();
-    assert_eq!(rig.model.recall_slot(AbSlot::A), Action::Started);
-    rig.finish(denied());
-    assert!(!rig.model.can_undo() && !rig.model.is_dirty());
-    assert_eq!(rig.model.store_slot(AbSlot::A), Action::Started);
-    rig.finish(Ok(OpOutput::Done));
-    assert!(rig.model.has_slot(AbSlot::A) && !rig.model.has_slot(AbSlot::B));
-    assert_eq!(rig.model.recall_slot(AbSlot::A), Action::Started);
-    rig.finish(Ok(OpOutput::Done));
-    assert!(rig.model.can_undo() && rig.model.is_dirty());
-    assert_eq!(rig.model.active_slot(), Some(AbSlot::A));
-    rig.model.set_preamp(-3.0);
-    assert_eq!(rig.model.active_slot(), None);
+    rig.model.set_preamp(-2.0);
+    assert_eq!(rig.model.store_in_other_slot(), Action::Started);
+    rig.wait(1000);
+    rig.model.set_preamp(-1.0);
+    rig.serve();
+    assert_eq!(rig.model.edited_slot(), AbSlot::A);
+    assert_eq!(rig.text(), "Stored in B");
+    rig
+}
+
+#[test]
+fn switching_slots_keeps_both_sounds() {
+    let mut rig = two_sounds();
+    assert_eq!(rig.model.switch_slot(AbSlot::A), Action::Refused);
+    assert_eq!(rig.model.switch_slot(AbSlot::B), Action::Started);
+    // A second click, or an edit, before the daemon has switched would hit the wrong slot.
+    assert_eq!(rig.model.switch_slot(AbSlot::B), Action::Refused);
+    rig.model.set_preamp(5.0);
+    rig.serve();
+    assert_eq!(rig.model.edited_slot(), AbSlot::B);
+    assert!(near(rig.preamp(), -2.0) && rig.model.is_dirty());
+
+    // Undo leads back to A's sound, so the edits belong to A again.
+    rig.model.undo();
+    rig.serve();
+    assert_eq!(rig.model.edited_slot(), AbSlot::A);
+    assert!(near(rig.preamp(), -1.0));
+    assert_eq!(rig.model.switch_slot(AbSlot::B), Action::Started);
+    rig.serve();
+    assert!(near(rig.preamp(), -2.0));
+    assert_eq!(rig.model.switch_slot(AbSlot::A), Action::Started);
+    rig.serve();
+    assert!(near(rig.preamp(), -1.0));
+}
+
+#[test]
+fn an_empty_slot_starts_as_a_copy() {
+    let mut rig = Rig::new();
+    rig.model.set_preamp(-1.0);
+    assert_eq!(rig.model.slot_content(AbSlot::B), SlotContent::Unknown);
+    assert_eq!(rig.model.switch_slot(AbSlot::B), Action::Started);
+    rig.serve();
+    assert_eq!(rig.text(), "B starts as a copy of A");
+    assert_eq!(rig.model.edited_slot(), AbSlot::B);
+    rig.wait(1000);
+    rig.model.set_preamp(-2.0);
+    assert_eq!(rig.model.switch_slot(AbSlot::A), Action::Started);
+    rig.serve();
+    assert!(near(rig.preamp(), -1.0));
+}
+
+#[test]
+fn slots_the_daemon_kept_survive_a_stall_and_a_new_gui() {
+    let mut rig = two_sounds();
     rig.daemon(DaemonEvent::Reconnecting);
-    assert!(!rig.model.has_slot(AbSlot::A));
+    rig.poll();
+    assert_eq!(rig.model.slot_content(AbSlot::B), SlotContent::Unknown);
+    assert_eq!(rig.model.switch_slot(AbSlot::B), Action::Started);
+    rig.serve();
+    assert!(near(rig.preamp(), -2.0));
+
+    // The next run of the GUI knows that B is the edited one.
+    let loaded = Loaded {
+        prefs: rig.model.prefs().clone(),
+        ..Loaded::default()
+    };
+    (rig.model, rig.workers) = Model::new(Source::Daemon, loaded, None);
+    rig.poll();
+    assert_eq!(rig.model.playing_slot(), AbSlot::B);
+    assert_eq!(rig.model.switch_slot(AbSlot::A), Action::Started);
+    rig.serve();
+    assert!(near(rig.preamp(), -1.0));
+}
+
+#[test]
+fn a_lost_switch_changes_nothing() {
+    let mut rig = two_sounds();
+    assert_eq!(rig.model.switch_slot(AbSlot::B), Action::Started);
+    rig.requests();
+    rig.daemon(DaemonEvent::Reconnecting);
+    rig.poll();
+    assert_eq!(rig.model.edited_slot(), AbSlot::A);
+    assert_eq!(rig.model.switch_slot(AbSlot::B), Action::Started);
 }
 
 #[test]
 fn hearing_a_slot_for_a_moment_leaves_no_trace() {
     let mut rig = Rig::new();
-    assert_eq!(rig.model.start_peek(AbSlot::A, AbSlot::B), Action::Refused);
-    assert_eq!(rig.model.store_slot(AbSlot::B), Action::Started);
-    rig.finish_all();
-    assert_eq!(rig.model.start_peek(AbSlot::A, AbSlot::B), Action::Started);
-    rig.finish_all();
-    assert_eq!(rig.text(), "Playing B");
-    assert_eq!(rig.model.end_peek(), Action::Started);
-    rig.finish_all();
-    assert!(!rig.model.can_undo() && !rig.model.is_dirty());
-    assert_eq!(rig.model.end_peek(), Action::Refused);
+    // Only the daemon knows that B is empty.
+    assert_eq!(rig.model.start_peek(), Action::Started);
+    rig.serve();
+    assert_eq!(rig.text(), "B is empty: store a sound in it first");
+    assert!(!rig.model.is_peeking());
+    assert_eq!(rig.model.start_peek(), Action::Refused);
 
-    // Switching for good is an edit.
-    assert_eq!(rig.model.switch_slot(AbSlot::A, AbSlot::B), Action::Started);
-    rig.finish_all();
-    assert!(rig.model.can_undo() && rig.model.is_dirty());
+    let mut rig = two_sounds();
+    rig.model.dirty = false;
+    let changes = rig.model.recent_changes();
+    assert!(changes.as_ref().is_some_and(|c| !c.is_empty()));
+    assert_eq!(rig.model.start_peek(), Action::Started);
+    rig.serve();
+    assert_eq!(rig.text(), "Playing B");
+    assert!(near(rig.preamp(), -2.0));
+    assert_eq!(rig.model.playing_slot(), AbSlot::B);
+    assert_eq!(rig.model.edited_slot(), AbSlot::A);
+    assert_eq!(rig.model.recent_changes(), changes);
+
+    // What plays is not the user's: nothing may change, save or replace it.
+    rig.model.set_preamp(3.0);
+    rig.model.undo();
+    assert_eq!(rig.model.save_profile("New"), Action::Refused);
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Refused);
+    assert_eq!(rig.text(), "Let go of Space first");
+    assert!(rig.requests().is_empty());
+
+    assert_eq!(rig.model.end_peek(), Action::Started);
+    rig.serve();
+    assert!(near(rig.preamp(), -1.0));
+    assert!(!rig.model.is_dirty() && !rig.model.is_peeking());
+    assert_eq!(rig.model.playing_slot(), AbSlot::A);
+    assert_eq!(rig.model.end_peek(), Action::Refused);
+}
+
+#[test]
+fn a_peek_cut_off_by_a_stall_ends_with_the_right_sound() {
+    let mut rig = two_sounds();
+    assert_eq!(rig.model.start_peek(), Action::Started);
+    rig.serve();
+    rig.daemon(DaemonEvent::Reconnecting);
+    assert_eq!(rig.model.end_peek(), Action::Refused);
+    rig.poll();
+    rig.serve();
+    assert!(near(rig.preamp(), -1.0) && !rig.model.is_peeking());
+
+    // The daemon restarted and lost the slots while B was heard.
+    assert_eq!(rig.model.start_peek(), Action::Started);
+    rig.serve();
+    rig.stored = [None, None];
+    assert_eq!(rig.model.end_peek(), Action::Started);
+    rig.serve();
+    assert!(near(rig.preamp(), -1.0) && !rig.model.is_peeking());
+}
+
+#[test]
+fn a_profile_loaded_elsewhere_ends_a_peek() {
+    let mut rig = two_sounds();
+    assert_eq!(rig.model.start_peek(), Action::Started);
+    rig.serve();
+    rig.daemon.current_preset = Some("Bass Heavy".into());
+    rig.poll();
+    assert!(!rig.model.is_peeking());
+    assert_eq!(rig.model.end_peek(), Action::Refused);
+    assert!(rig.requests().is_empty());
+}
+
+#[test]
+fn undo_after_a_switch_brings_back_phase_and_impulse_response() {
+    let mut rig = two_sounds();
+    let other = rig.stored[1].as_mut().unwrap();
+    other.phase_mode_linear = true;
+    other.convolution = Some(impulse("/b.wav"));
+    assert_eq!(rig.model.switch_slot(AbSlot::B), Action::Started);
+    rig.serve();
+    assert!(rig.daemon.phase_mode_linear && rig.daemon.convolution.is_some());
+
+    rig.model.undo();
+    let commands = rig.commands();
+    assert!(matches!(
+        commands.as_slice(),
+        [
+            Command::ClearConvolutionIr,
+            Command::ApplyState { .. },
+            Command::SetPhaseMode { linear: false }
+        ]
+    ));
+    for command in commands {
+        rig.obey(command);
+    }
+    rig.poll();
+    rig.model.redo();
+    rig.serve();
+    let ir = rig.daemon.convolution.as_ref().unwrap();
+    assert!(rig.daemon.phase_mode_linear && ir.path == "/b.wav" && ir.enabled);
+}
+
+#[test]
+fn phase_and_impulse_response_are_unsaved_edits_and_can_be_undone() {
+    let mut rig = Rig::new();
+    rig.model.set_phase(Phase::Linear);
+    assert!(rig.model.is_dirty() && rig.model.state().unwrap().phase_mode_linear);
+    rig.model.dirty = false;
+    rig.wait(1000);
+    rig.model.load_convolution("/x.wav".into());
+    // Undone before the file was even loaded.
+    rig.model.undo();
+    rig.serve();
+    assert!(rig.daemon.convolution.is_none() && rig.daemon.phase_mode_linear);
+
+    rig.model.redo();
+    rig.serve();
+    rig.wait(1000);
+    rig.model.dirty = false;
+    rig.model.set_convolution_enabled(Switch::Off);
+    assert!(rig.model.is_dirty());
+    rig.serve();
+    assert!(!rig.daemon.convolution.as_ref().unwrap().enabled);
+    rig.model.undo();
+    rig.serve();
+    assert!(rig.daemon.convolution.as_ref().unwrap().enabled);
+    rig.wait(1000);
+    rig.model.dirty = false;
+    rig.model.clear_convolution();
+    assert!(rig.model.is_dirty());
+    rig.serve();
+    rig.model.undo();
+    rig.model.undo();
+    rig.serve();
+    assert!(rig.daemon.convolution.is_none());
 }
 
 // ── Dialogs, services, preferences ───────────────────────────────────────────
@@ -708,7 +1074,7 @@ fn exports_ask_before_replacing_a_file() {
         browser::Missing::UseParent,
     ));
     settle(&mut rig);
-    let Action::Confirm(confirm) = rig.model.accept_dialog() else {
+    let Action::Confirm(confirm) = rig.model.accept_dialog(Accept::Key) else {
         panic!("must ask");
     };
     assert_eq!(confirm.title(), "Overwrite file");
@@ -720,6 +1086,19 @@ fn exports_ask_before_replacing_a_file() {
         rig.requests().as_slice(),
         [Request::Run { op: Op::ExportLive { path: p }, .. }] if *p == path
     ));
+
+    // The button says "Overwrite": clicking it is the answer.
+    rig.model.dialog = Some(FileDialog::open_at(
+        rig.model.file_jobs.clone(),
+        Purpose::Export(ExportSource::Saved("Late Night".into())),
+        "Reference".into(),
+        dir.path().to_owned(),
+        browser::Missing::UseParent,
+    ));
+    settle(&mut rig);
+    assert_eq!(rig.model.accept_dialog(Accept::Button), Action::Started);
+    rig.finish(Ok(OpOutput::Done));
+    assert_eq!(rig.text(), format!("Exported 'Late Night' to {path}"));
 }
 
 #[test]
@@ -735,7 +1114,7 @@ fn a_picked_measurement_is_handed_over_not_sent() {
         browser::Missing::UseParent,
     ));
     settle(&mut rig);
-    assert_eq!(rig.model.accept_dialog(), Action::Refused);
+    assert_eq!(rig.model.accept_dialog(Accept::Key), Action::Refused);
     assert_eq!(rig.model.activate_dialog_row(1), Action::Started);
     let picked = (Purpose::LoadMeasurement, dir.path().join("m.csv"));
     assert_eq!(rig.model.take_picked_file(), Some(picked));
@@ -772,6 +1151,23 @@ fn a_failed_start_is_remembered_until_the_daemon_answers() {
 }
 
 #[test]
+fn a_tray_setting_still_waiting_to_be_saved_is_not_read_back() {
+    let mut rig = Rig::new();
+    let poll = rig.model.tray().poll_secs + 1;
+    rig.model.update_tray(|tray| tray.poll_secs = poll);
+    rig.model.reload_tray();
+    assert_eq!(rig.model.tray().poll_secs, poll);
+    assert_eq!(rig.model.tray_saves, 1);
+    for result in [Ok(()), Err(io::Error::other("full"))] {
+        rig.model.tray_saves = 1;
+        rig.model
+            .apply_event(AppEvent::Service(ServiceEvent::TraySaved(result)));
+        assert_eq!(rig.model.tray_saves, 0);
+    }
+    assert_eq!(rig.text(), "Could not save the tray settings: full");
+}
+
+#[test]
 fn without_a_service_manager_the_daemon_is_stopped_directly() {
     let mut rig = Rig::new();
     let snapshot = ServiceSnapshot {
@@ -792,15 +1188,7 @@ fn without_a_service_manager_the_daemon_is_stopped_directly() {
 fn hidden_but_active_features_are_named() {
     let mut rig = Rig::new();
     rig.daemon.dither_bits = Some(24);
-    rig.daemon.convolution = Some(ConvolutionState {
-        path: "/x.wav".into(),
-        name: "x".into(),
-        ir_sample_rate: 48_000.0,
-        ir_channels: 1,
-        taps: 64,
-        latency_frames: 128,
-        enabled: true,
-    });
+    rig.daemon.convolution = Some(impulse("/x.wav"));
     for band in &mut rig.daemon.bands {
         band.channels = ChannelMask::ALL;
         band.slope_db_oct = 12;

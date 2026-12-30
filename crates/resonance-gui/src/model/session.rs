@@ -2,10 +2,9 @@
 //! them. The UI owns one [`Session`], feeds it every [`AppEvent`] and a tick, makes its
 //! changes through it, and redraws what [`Session::settle`] reports afterwards.
 
-use super::actions::Switch;
 use super::browser::Purpose;
 use super::event::{AppEvent, Changes};
-use super::library::ProfileEvent;
+use super::library::{Action, ProfileEvent};
 use super::pending::Pending;
 use super::prefs::{Page, UiMode};
 use super::profiles::{ProfileName, with_causes};
@@ -15,9 +14,9 @@ use super::tone::{
     self, Choice, EditPhase, ListeningTest, StartingPoint, ToneSlot, ToneValues, Variant,
 };
 use super::undo::Snapshot;
-use super::{Connection, Model};
+use super::{Connection, Hold, Model};
 use async_channel::Sender as EventSender;
-use resonance_ipc::Command;
+use resonance_ipc::{Command, DaemonState};
 use serde::de::DeserializeOwned;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -28,7 +27,6 @@ const THEME_ENV: &str = "RESONANCE_THEME";
 const DEMO_REF_ENV: &str = "RESONANCE_DEMO_REF";
 /// The reference state is written at most this often, and only when it changed.
 const SAVE_EVERY: Duration = Duration::from_secs(5);
-const TEST_RUNNING: &str = "Finish or stop the listening test first";
 
 /// Values the environment forces for one run, for screenshots. A run with any of them
 /// never writes `gui.toml`.
@@ -109,6 +107,9 @@ pub(crate) struct Session {
     /// Changes made through the session that the model does not know about.
     pending: Changes,
     test: Option<TestRun>,
+    /// The chain from before a test the connection was lost in. The daemon may still play
+    /// the variant, or bring it back when it restarts.
+    put_back: Option<Snapshot>,
     /// Whether the reference layer knows which profile was loaded before the GUI started.
     profile_baseline: bool,
     last_save: Instant,
@@ -163,6 +164,7 @@ impl Session {
             reference,
             pending: Changes::NONE,
             test: None,
+            put_back: None,
             profile_baseline: false,
             last_save,
             save_failed: false,
@@ -173,10 +175,17 @@ impl Session {
 
     /// Take over the reference state the previous GUI kept, on the run that imports it.
     fn import_legacy(&mut self) {
-        if let Some(json) = self.model.take_legacy_reference()
-            && self.reference.needs_import()
-            && let Err(e) = self.reference.import_legacy(&json)
-        {
+        let Some(json) = self.model.take_legacy_reference() else {
+            return;
+        };
+        if !self.reference.needs_import() {
+            return;
+        }
+        if let Err(e) = self.reference.import_legacy(&json) {
+            self.model.say_error(with_causes(&e));
+        } else if let Err(e) = self.reference.save() {
+            // `gui.toml` marks the import as done, so without the result it must not exist.
+            self.model.prefs_path = None;
             self.model.say_error(with_causes(&e));
         }
     }
@@ -212,6 +221,8 @@ impl Session {
     }
 
     pub(crate) fn go_to(&mut self, page: Page) {
+        // A slider that is being dragged goes with its page and reports no end.
+        self.model.end_gesture();
         self.model.update_prefs(|prefs| prefs.last_page = page);
     }
 
@@ -251,11 +262,12 @@ impl Session {
     fn absorb(&mut self, fresh: Changes) {
         let fresh = fresh | self.model.take_changes();
         self.pending |= fresh;
-        if fresh.contains(Changes::CONNECTION) {
-            self.on_connection();
-        }
+        // First: after a loss it tells whether something else was loaded meanwhile.
         if fresh.contains(Changes::PROFILE_EVENTS) {
             self.on_profile_events();
+        }
+        if fresh.contains(Changes::CONNECTION) {
+            self.on_connection();
         }
         if fresh.contains(Changes::FILES) {
             self.on_picked_file();
@@ -264,14 +276,27 @@ impl Session {
         self.pending |= self.model.take_changes();
     }
 
-    /// Before the program exits: end a running listening test, write the reference state
-    /// and the settings.
+    /// Before the program exits: end a peek or a running listening test, write the reference
+    /// state and the settings.
     pub(crate) fn shutdown(&mut self) {
+        // Refused only when there is no peek or no daemon to end it.
+        let _ended = self.model.end_peek();
         self.stop_listening_test();
         if let Err(e) = self.reference.save() {
             eprintln!("GUI: reference state not saved: {}", with_causes(&e));
         }
         self.model.flush_prefs();
+    }
+
+    /// Resolves once the commands and tray settings sent so far have left the program. The
+    /// quit hook awaits it after [`Self::shutdown`]; gpui ends that wait after 200 ms.
+    pub(crate) fn flush(&self) -> impl Future<Output = ()> + use<> {
+        let waits = self.model.flush();
+        async move {
+            for done in waits {
+                let _closed = done.recv().await;
+            }
+        }
     }
 
     fn save_reference(&mut self) {
@@ -295,11 +320,17 @@ impl Session {
                     let loaded = self.model.current.as_deref().map(daemon_name);
                     self.reference.on_profile_changed(loaded.as_deref());
                 }
+                if let Some(before) = self.put_back.take() {
+                    self.model.play(before);
+                    self.model
+                        .say("The listening test ended: the sound from before is back");
+                } else if let Some(run) = &self.test {
+                    self.play_variant(run.playing);
+                }
             }
-            // The daemon that played the test is gone: nothing to put back.
             Connection::Disconnected => {
-                if self.test.take().is_some() {
-                    self.pending |= Changes::STATE;
+                if let Some(run) = self.end_test() {
+                    self.put_back = Some(run.before);
                 }
             }
             Connection::Connecting | Connection::Reconnecting(_) => {}
@@ -333,7 +364,10 @@ impl Session {
 
     fn on_reference(&mut self, event: RefEvent) {
         self.pending |= Changes::REFERENCE;
-        match self.reference.handle(event, self.model.state()) {
+        // While reconnecting the state is still shown, but takes no edits.
+        let connection = self.model.connection();
+        let daemon = connection.state().filter(|_| connection.is_connected());
+        match self.reference.handle(event, daemon) {
             None | Some(RefUpdate::Changed) => {}
             Some(RefUpdate::MeasurementLoaded { name }) => {
                 self.model.mark_measurement_changed();
@@ -343,8 +377,9 @@ impl Session {
                 self.model.say(format!("added target: {name}"));
             }
             Some(RefUpdate::Fitted { command, bands }) => {
-                self.replace_chain(command);
-                self.model.say(format!("Auto-EQ: fitted {bands} bands"));
+                if self.replace_chain(command) == Action::Started {
+                    self.model.say(format!("Auto-EQ: fitted {bands} bands"));
+                }
             }
             Some(RefUpdate::NothingToCorrect) => self.model.say("Auto-EQ: nothing to correct"),
             Some(RefUpdate::Failed(e)) => self.model.say_error(failure_text(&e)),
@@ -415,7 +450,10 @@ impl Session {
                     self.reference.on_profile_deleted(&daemon_name(&name));
                 }
                 ProfileEvent::Activated { name } => {
-                    self.reference.on_profile_changed(Some(&daemon_name(&name)));
+                    // The test's variants are gone, and so is the reason to go back.
+                    self.end_test();
+                    self.put_back = None;
+                    self.reference.on_profile_loaded(&daemon_name(&name));
                 }
             }
         }
@@ -437,11 +475,14 @@ impl Session {
     // ── Chain edits that span the models ─────────────────────────────────────
 
     /// Send a command that replaces the chain as one undo step of its own.
-    fn replace_chain(&mut self, command: Command) {
+    fn replace_chain(&mut self, command: Command) -> Action {
+        if !self.model.check_editable() {
+            return Action::Refused;
+        }
         let Some(current) = self.model.chain_snapshot() else {
-            return;
+            return Action::Refused;
         };
-        match chain_of(command, current.dither_bits) {
+        match chain_of(command, current) {
             Ok(target) => self.model.restore(target),
             Err(other) => {
                 self.model.begin_gesture();
@@ -449,6 +490,7 @@ impl Session {
                 self.model.end_gesture();
             }
         }
+        Action::Started
     }
 
     // ── Tone sliders ─────────────────────────────────────────────────────────
@@ -461,7 +503,7 @@ impl Session {
     /// Move one tone slider. A drag sends `Live` edits between `model.begin_gesture()` and
     /// `model.end_gesture()` and one `Commit` at its end; buttons and keys send `Commit`.
     pub(crate) fn set_tone(&mut self, slot: ToneSlot, db: f64, phase: EditPhase) {
-        if self.refuse_during_test() {
+        if !self.model.check_editable() {
             return;
         }
         let Some(state) = self.model.state() else {
@@ -492,25 +534,14 @@ impl Session {
 
     /// Set all eight sliders to a starting point, as one undo step.
     pub(crate) fn use_starting_point(&mut self, point: StartingPoint) {
-        if self.refuse_during_test() {
-            return;
-        }
         if let Some(command) = self.model.state().map(|state| point.command(state)) {
-            self.replace_chain(command);
+            // The status line already reports a refusal.
+            let _shown = self.replace_chain(command);
         }
-    }
-
-    fn refuse_during_test(&mut self) -> bool {
-        let running = self.test.is_some();
-        if running {
-            self.model.say_error(TEST_RUNNING);
-        }
-        running
     }
 
     // ── Listening test ───────────────────────────────────────────────────────
-    // While a test runs the chain belongs to it: whatever else edits the chain is
-    // overwritten when the test ends.
+    // While a test runs the chain belongs to it: the model refuses other edits.
 
     pub(crate) fn listening_test(&self) -> Option<&ListeningTest> {
         self.test.as_ref().map(|run| &run.test)
@@ -523,15 +554,23 @@ impl Session {
 
     /// Start a test and play variant A of its first round.
     pub(crate) fn start_listening_test(&mut self) {
-        if self.test.is_some() {
+        if self.test.is_some() || !self.model.check_editable() {
             return;
         }
-        // With the power off both variants sound the same.
-        self.model.set_power(Switch::On);
+        if self.reference.is_fitting() {
+            self.model
+                .say_error("Auto-EQ is still running: wait for it first");
+            return;
+        }
         let Some(before) = self.model.chain_snapshot() else {
             return;
         };
-        let Some(test) = self.model.state().map(ListeningTest::start) else {
+        // With the power off both variants sound the same.
+        let audible = self.model.state().map(|state| DaemonState {
+            enabled: true,
+            ..state.clone()
+        });
+        let Some(test) = audible.as_ref().map(ListeningTest::start) else {
             return;
         };
         self.test = Some(TestRun {
@@ -539,11 +578,15 @@ impl Session {
             before,
             playing: Variant::A,
         });
+        self.model.hold = Hold::Test;
         self.play_variant(Variant::A);
     }
 
     /// Make a variant of the current round audible. Not an undo step.
     pub(crate) fn play_variant(&mut self, variant: Variant) {
+        if !self.can_steer_test() {
+            return;
+        }
         let Some(run) = &mut self.test else {
             return;
         };
@@ -556,6 +599,9 @@ impl Session {
     /// Answer the current round and play variant A of the next one, or the result once
     /// [`ListeningTest::progress`] is finished.
     pub(crate) fn answer(&mut self, choice: Choice) {
+        if !self.can_steer_test() {
+            return;
+        }
         if let Some(run) = &mut self.test {
             run.test.choose(choice);
             self.play_variant(Variant::A);
@@ -564,6 +610,9 @@ impl Session {
 
     /// Start over from the chain before the test.
     pub(crate) fn redo_listening_test(&mut self) {
+        if !self.can_steer_test() {
+            return;
+        }
         if let Some(run) = self.test.take() {
             self.test = Some(TestRun {
                 test: run.test.redo(),
@@ -575,29 +624,42 @@ impl Session {
 
     /// Keep the result. One undo step leads back to the chain before the test.
     pub(crate) fn apply_listening_test(&mut self) {
-        let Some(run) = self.test.take() else {
-            return;
-        };
-        self.pending |= Changes::STATE;
-        if self.model.chain_snapshot().is_none() {
+        if !self.can_steer_test() {
             return;
         }
-        match chain_of(run.test.apply(), run.before.dither_bits) {
+        let Some(run) = self.end_test() else {
+            return;
+        };
+        match chain_of(run.test.apply(), run.before.clone()) {
             Ok(result) if result != run.before => {
                 // Not `restore`: that would undo to the last variant played.
                 self.model.history.record_alone(run.before);
                 self.model.apply_snapshot(result);
             }
-            Ok(_) | Err(_) => self.model.send(run.test.discard()),
+            Ok(_) | Err(_) => self.model.play(run.before),
         }
     }
 
     /// End the test and put back the chain from before it. Not an undo step.
     pub(crate) fn stop_listening_test(&mut self) {
-        if let Some(run) = self.test.take() {
-            self.model.send(run.test.discard());
-            self.pending |= Changes::STATE;
+        if self.can_steer_test()
+            && let Some(run) = self.end_test()
+        {
+            self.model.play(run.before);
         }
+    }
+
+    /// Whether a test runs and the daemon can hear about it: the answers and the way back
+    /// must not get lost in a short connection loss.
+    fn can_steer_test(&mut self) -> bool {
+        self.test.is_some() && self.model.check_connected()
+    }
+
+    fn end_test(&mut self) -> Option<TestRun> {
+        let run = self.test.take()?;
+        self.model.hold = Hold::Free;
+        self.pending |= Changes::STATE;
+        Some(run)
     }
 }
 
@@ -608,7 +670,8 @@ fn daemon_name(name: &str) -> String {
 }
 
 /// The chain a whole-chain command leads to, or the command back if it is another kind.
-fn chain_of(command: Command, dither_bits: Option<u32>) -> Result<Snapshot, Command> {
+/// What such a command leaves alone comes from `current`.
+fn chain_of(command: Command, current: Snapshot) -> Result<Snapshot, Command> {
     match command {
         Command::ApplyState {
             preamp_db,
@@ -620,7 +683,7 @@ fn chain_of(command: Command, dither_bits: Option<u32>) -> Result<Snapshot, Comm
             enabled,
             bands,
             effects,
-            dither_bits,
+            ..current
         }),
         other => Err(other),
     }

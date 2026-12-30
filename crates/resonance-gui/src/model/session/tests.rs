@@ -2,7 +2,7 @@ use super::*;
 use crate::model::prefs::Loaded;
 use crate::model::reference::RefOption;
 use crate::model::worker::{DaemonEvent, Op, OpOutput, Request};
-use crate::model::{Source, StatusKind, demo};
+use crate::model::{Source, StatusKind, TEST_RUNNING, demo};
 use resonance_ipc::DaemonState;
 use resonance_reference::reference::TargetSel;
 use std::path::PathBuf;
@@ -44,16 +44,17 @@ impl Session {
             .into_iter()
             .filter_map(|request| match request {
                 Request::Send(command) => Some(command),
-                Request::Run { .. } | Request::RefreshMeta | Request::RefreshPresets => None,
+                _ => None,
             })
             .collect()
     }
 
     /// The one whole-chain command that was sent.
     fn sent_chain(&self) -> Snapshot {
-        let mut commands = self.commands();
+        let commands = self.commands();
         assert_eq!(commands.len(), 1, "one command expected: {commands:?}");
-        chain_of(commands.remove(0), None).expect("a whole-chain command")
+        let shown = self.model.shown().unwrap();
+        chain_of(commands[0].clone(), shown).expect("a whole-chain command")
     }
 
     /// Answer the one queued operation with success.
@@ -164,6 +165,47 @@ fn the_old_reference_state_is_imported_once() {
 }
 
 #[test]
+fn settings_are_not_written_before_the_import_is_safe() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("gui.toml");
+    let start = |reference_path: PathBuf| {
+        let loaded = Loaded {
+            legacy_reference: Some(
+                r#"{"enabled":true,"show_measurement":true,"normalized":false,"channel":0,
+                "iem":false,"smoothing_oct":0.0416,"meas_name":"Acme One",
+                "meas_left":{"points":[[20.0,80.0],[20000.0,70.0]]},"meas_right":null,
+                "target_kind":0,"target_name":"","adj":[0.0,0.0,0.0,0.0]}"#
+                    .to_owned(),
+            ),
+            ..Loaded::default()
+        };
+        let (mut model, workers) = Model::new(Source::Daemon, loaded, Some(prefs.clone()));
+        model.save_prefs_soon();
+        let (reference, _) = ReferenceModel::open(reference_path, |_| {});
+        let mut session = Session::assemble(model, reference);
+        session.workers = Some(workers);
+        session
+    };
+
+    // A file where the folder should be: the state cannot be saved.
+    let mut session = start(dir.path().join("data").join("reference.json"));
+    std::fs::write(dir.path().join("data"), "").unwrap();
+    session.import_legacy();
+    assert_eq!(session.reference().measurement_name(), Some("Acme One"));
+    session.model.skew = Duration::from_secs(1);
+    session.tick();
+    assert!(!prefs.exists());
+
+    let saved = dir.path().join("reference.json");
+    let mut session = start(saved.clone());
+    session.import_legacy();
+    assert!(saved.exists());
+    session.model.skew = Duration::from_secs(1);
+    session.tick();
+    assert!(prefs.exists());
+}
+
+#[test]
 fn the_reference_state_is_saved_on_a_timer() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("reference.json");
@@ -190,10 +232,7 @@ fn a_profile_keeps_its_measurement() {
     assert!(session.model.is_dirty());
 
     // The name is stored the way the daemon cleans it.
-    assert_eq!(
-        session.model.save_profile("Night/1"),
-        crate::model::library::Action::Started
-    );
+    assert_eq!(session.model.save_profile("Night/1"), Action::Started);
     assert!(session.finish().contains(Changes::REFERENCE));
     assert!(!session.model.is_dirty());
 
@@ -278,6 +317,8 @@ fn a_fit_is_one_undo_step_of_its_own() {
     assert!(session.reference().is_fitting());
 
     let event = fitted.recv_timeout(Duration::from_secs(120)).unwrap();
+    session.start_listening_test();
+    assert!(session.listening_test().is_none());
     let changes = session.feed(AppEvent::Reference(event));
     assert!(changes.contains(Changes::REFERENCE | Changes::STATE | Changes::STATUS));
     let fit = session.sent_chain();
@@ -294,6 +335,24 @@ fn a_fit_is_one_undo_step_of_its_own() {
     assert_eq!(session.sent_chain().bands, fit.bands);
     session.model.undo();
     assert_eq!(session.sent_chain().bands, demo::state().bands);
+}
+
+#[test]
+fn a_fit_that_ends_while_reconnecting_is_not_reported_as_applied() {
+    let dir = tempfile::tempdir().unwrap();
+    let (events, fitted) = mpsc::channel();
+    let (model, workers) = Model::new(Source::Daemon, Loaded::default(), None);
+    let reference = ReferenceModel::in_memory(move |event| events.send(event).unwrap());
+    let mut session = Session::assemble(model, reference);
+    session.workers = Some(workers);
+    session.connect(demo::state());
+    session.load_measurement(&curve_file(&dir));
+    session.reference_mut().select_target(TargetSel::Ultra);
+    session.auto_eq();
+    let event = fitted.recv_timeout(Duration::from_secs(120)).unwrap();
+    session.feed(AppEvent::Daemon(DaemonEvent::Reconnecting));
+    session.feed(AppEvent::Reference(event));
+    assert_eq!(session.status_text(), Some("no daemon connection"));
 }
 
 #[test]
@@ -324,7 +383,7 @@ fn tone_sliders_edit_their_own_bands() {
 }
 
 #[test]
-fn a_listening_test_turns_the_power_on_and_is_one_undo_step() {
+fn a_listening_test_plays_with_the_power_on_and_is_one_undo_step() {
     let mut session = Session::offline();
     session.connect(DaemonState {
         enabled: false,
@@ -338,11 +397,9 @@ fn a_listening_test_turns_the_power_on_and_is_one_undo_step() {
     let commands = session.commands();
     assert!(matches!(
         commands.as_slice(),
-        [
-            Command::SetPower { enabled: true },
-            Command::ApplyState { enabled: true, .. }
-        ]
+        [Command::ApplyState { enabled: true, .. }]
     ));
+    assert!(!session.model.is_dirty() && !session.model.can_undo());
 
     session.set_tone(ToneSlot::Bass, 2.0, EditPhase::Commit);
     assert_eq!(session.status_text(), Some(TEST_RUNNING));
@@ -367,7 +424,18 @@ fn a_listening_test_turns_the_power_on_and_is_one_undo_step() {
     // Undo leads to the chain before the test, not to the last variant played.
     session.model.undo();
     let undone = session.sent_chain();
-    assert!(undone.bands == before && undone.enabled);
+    assert!(undone.bands == before && !undone.enabled);
+    assert!(!session.model.can_undo());
+
+    // Stopping puts the power back too.
+    session.connect(DaemonState {
+        enabled: false,
+        ..demo::state()
+    });
+    session.start_listening_test();
+    session.commands();
+    session.stop_listening_test();
+    assert!(!session.sent_chain().enabled);
 }
 
 #[test]
@@ -383,14 +451,77 @@ fn a_stopped_listening_test_leaves_no_trace() {
     assert_eq!(back.bands, demo::state().bands);
     assert!((back.preamp_db - demo::state().preamp_db).abs() < 1e-9);
     assert!(!session.model.can_undo() && !session.model.is_dirty());
+}
 
-    // A test the daemon did not survive has nothing to put back.
+#[test]
+fn a_lost_connection_does_not_cost_the_chain_before_a_test() {
+    let lost = || AppEvent::Daemon(DaemonEvent::Reconnecting);
+    let mut session = connected();
+    session.start_listening_test();
+    session.answer(Choice::PreferB);
+    session.requests();
+
+    // Nothing is given up while nothing can be sent.
+    session.feed(lost());
+    session.stop_listening_test();
+    session.apply_listening_test();
+    session.answer(Choice::PreferA);
+    let round = session.listening_test().unwrap().progress();
+    assert_eq!(round, tone::TestProgress::Round { round: 2, total: 8 });
+    assert!(session.commands().is_empty());
+    // The test goes on where it was.
+    session.connect(demo::state());
+    assert!(session.sent_chain().enabled && session.listening_test().is_some());
+
+    session.feed(lost());
+    session.feed(AppEvent::Daemon(DaemonEvent::Disconnected));
+    assert!(session.listening_test().is_none());
+    // The daemon comes back with the variant it saved last.
+    session.connect(DaemonState {
+        preamp_db: -11.0,
+        ..demo::state()
+    });
+    let back = session.sent_chain();
+    assert_eq!(back.bands, demo::state().bands);
+    assert!((back.preamp_db - demo::state().preamp_db).abs() < 1e-9);
+    assert!(!session.model.is_dirty());
+}
+
+#[test]
+fn a_test_keeps_its_chain_to_itself_until_a_profile_is_loaded_elsewhere() {
+    let mut session = connected();
     session.start_listening_test();
     session.requests();
-    let changes = session.feed(AppEvent::Daemon(DaemonEvent::Disconnected));
-    assert!(changes.contains(Changes::CONNECTION | Changes::STATE));
+    session.model.set_preamp(3.0);
+    session.model.undo();
+    assert_eq!(session.model.save_profile("New"), Action::Refused);
+    assert_eq!(session.model.load_profile("Late Night"), Action::Refused);
+    assert_eq!(session.status_text(), Some(TEST_RUNNING));
+    assert!(session.requests().is_empty());
+
+    session.daemon_loads("Rock");
     assert!(session.listening_test().is_none());
+    assert!(session.requests().is_empty());
+    assert_eq!(session.model.save_profile("New"), Action::Started);
+
+    // Also when that happened during a longer loss.
+    session.start_listening_test();
+    session.requests();
+    session.feed(AppEvent::Daemon(DaemonEvent::Reconnecting));
+    session.feed(AppEvent::Daemon(DaemonEvent::Disconnected));
+    session.daemon_loads("Bass Heavy");
     assert!(session.commands().is_empty());
+}
+
+#[test]
+fn loading_the_same_profile_again_brings_its_measurement_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = connected();
+    session.load_measurement(&curve_file(&dir));
+    assert_eq!(session.model.load_profile("Reference"), Action::Started);
+    session.finish();
+    assert!(!session.model.is_dirty());
+    assert_eq!(session.reference().measurement_name(), None);
 }
 
 #[test]
@@ -403,6 +534,28 @@ fn a_running_listening_test_ends_with_the_program() {
         session.commands().as_slice(),
         [Command::ApplyState { .. }]
     ));
+}
+
+#[test]
+fn a_flush_waits_for_the_threads_and_not_for_stopped_ones() {
+    use std::task::{Context, Poll, Waker};
+    let mut session = connected();
+    session.start_listening_test();
+    session.shutdown();
+    let mut flush = std::pin::pin!(session.flush());
+    let mut cx = Context::from_waker(Waker::noop());
+    assert_eq!(flush.as_mut().poll(&mut cx), Poll::Pending);
+    assert!(matches!(
+        session.requests().as_slice(),
+        [
+            ..,
+            Request::Send(Command::ApplyState { .. }),
+            Request::Flush(_)
+        ]
+    ));
+    // The threads are gone.
+    session.workers = None;
+    assert_eq!(flush.as_mut().poll(&mut cx), Poll::Ready(()));
 }
 
 #[test]

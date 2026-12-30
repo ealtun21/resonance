@@ -78,10 +78,11 @@ impl AppHandle {
 
         let session = app.session.clone();
         cx.on_app_quit(move |cx| {
-            session.update(cx, |session, _| session.shutdown());
-            // Every way out of the app awaits this future: the place to wait until the
-            // worker has sent its last commands.
-            async {}
+            // Every way out of the app awaits this: the last commands must reach the daemon.
+            session.update(cx, |session, _| {
+                session.shutdown();
+                session.flush()
+            })
         })
         .detach();
         app

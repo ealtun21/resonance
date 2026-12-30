@@ -1,6 +1,7 @@
 //! Undo and redo history of the editable chain.
 
-use resonance_ipc::{BandState, EffectsState};
+use super::profiles::{IrRef, Phase};
+use resonance_ipc::{AbSlot, BandState, EffectsState};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -15,6 +16,10 @@ pub(crate) struct Snapshot {
     pub(crate) bands: Vec<BandState>,
     pub(crate) effects: EffectsState,
     pub(crate) dither_bits: Option<u32>,
+    pub(crate) phase: Phase,
+    pub(crate) convolution: Option<IrRef>,
+    /// The A/B slot these edits belong to.
+    pub(crate) slot: AbSlot,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -136,6 +141,9 @@ mod tests {
             bands: Vec::new(),
             effects: EffectsState::default(),
             dither_bits: None,
+            phase: Phase::Minimum,
+            convolution: None,
+            slot: AbSlot::A,
         }
     }
 

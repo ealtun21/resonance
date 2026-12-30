@@ -1,6 +1,7 @@
 //! Worker thread for the daemon service and the tray, whose calls can take seconds.
 
 use super::event::AppEvent;
+use super::worker::Flushed;
 use async_channel::Sender;
 use resonance_ipc::service;
 use resonance_ipc::tray::{TrayConfig, autostart, control};
@@ -62,6 +63,8 @@ impl ServiceAction {
 pub(crate) enum ServiceRequest {
     Run(ServiceAction),
     SaveTray(TrayConfig),
+    /// Everything queued before this has been dealt with.
+    Flush(Flushed),
 }
 
 /// How the daemon's service can be controlled here.
@@ -84,7 +87,7 @@ pub(crate) enum ServiceEvent {
         action: ServiceAction,
         result: io::Result<()>,
     },
-    TraySaveFailed(io::Error),
+    TraySaved(io::Result<()>),
 }
 
 /// The system calls, separated so tests never touch the real service.
@@ -158,11 +161,10 @@ fn run(
                 action,
                 result: backend.run(action),
             }),
-            Ok(ServiceRequest::SaveTray(config)) => backend
-                .save_tray(&config)
-                .err()
-                .map(ServiceEvent::TraySaveFailed),
-            Err(RecvTimeoutError::Timeout) => None,
+            Ok(ServiceRequest::SaveTray(config)) => {
+                Some(ServiceEvent::TraySaved(backend.save_tray(&config)))
+            }
+            Ok(ServiceRequest::Flush(_)) | Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return,
         };
         if let Some(event) = event
@@ -242,7 +244,9 @@ mod tests {
                 AppEvent::Service(ServiceEvent::Finished { action, result }) => {
                     format!("{action:?} {}", result.is_ok())
                 }
-                AppEvent::Service(ServiceEvent::TraySaveFailed(e)) => e.to_string(),
+                AppEvent::Service(ServiceEvent::TraySaved(result)) => {
+                    result.unwrap_err().to_string()
+                }
                 _ => "other".into(),
             })
             .collect();

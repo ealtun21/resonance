@@ -33,7 +33,28 @@ pub(crate) enum Request {
     },
     RefreshMeta,
     RefreshPresets,
+    /// Everything queued before this has been dealt with.
+    Flush(Flushed),
 }
+
+/// Tells whoever holds the other end that a thread's queue is empty, also by being dropped.
+#[derive(Debug, Clone)]
+pub(crate) struct Flushed(Sender<()>);
+
+impl Flushed {
+    pub(super) fn channel() -> (Self, async_channel::Receiver<()>) {
+        let (done, wait) = async_channel::bounded(1);
+        (Self(done), wait)
+    }
+}
+
+impl PartialEq for Flushed {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.same_channel(&other.0)
+    }
+}
+
+impl Eq for Flushed {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AfterSave {
@@ -49,6 +70,7 @@ pub(crate) enum Op {
     },
     Load {
         name: String,
+        before: Snapshot,
     },
     Rename {
         from: String,
@@ -66,6 +88,9 @@ pub(crate) enum Op {
     /// Store a preset file as a profile, then load it.
     Import {
         path: String,
+        /// A free profile name; `None` leaves the choice to the daemon.
+        name: Option<String>,
+        before: Snapshot,
     },
     /// Apply a preset file without storing it.
     LoadFile {
@@ -83,11 +108,60 @@ pub(crate) enum Op {
     ExportApo {
         path: String,
     },
-    StoreSlot(AbSlot),
+    StoreSlot {
+        slot: AbSlot,
+        step: SlotStep,
+    },
     RecallSlot {
         slot: AbSlot,
+        step: SlotStep,
         before: Snapshot,
     },
+    /// Load `profile` whenever `node` becomes active, and now if it is.
+    MapDevice {
+        node: String,
+        profile: String,
+        before: Snapshot,
+    },
+}
+
+/// What a slot is stored or recalled for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlotStep {
+    /// Only keep the sound there.
+    Store,
+    /// Go on editing in the other slot.
+    Switch,
+    /// Hear the other slot for a moment.
+    Hear,
+    /// Back from hearing it.
+    Return,
+}
+
+impl Op {
+    /// Whether it saves, exports or replaces what plays now. The steps of an A/B switch
+    /// check that themselves.
+    pub(super) const fn uses_live_chain(&self) -> bool {
+        match self {
+            Self::Save { .. }
+            | Self::Load { .. }
+            | Self::Import { .. }
+            | Self::LoadFile { .. }
+            | Self::ExportLive { .. }
+            | Self::ExportApo { .. }
+            | Self::MapDevice { .. }
+            | Self::StoreSlot {
+                step: SlotStep::Store,
+                ..
+            } => true,
+            Self::Rename { .. }
+            | Self::Duplicate { .. }
+            | Self::Delete { .. }
+            | Self::ExportSaved { .. }
+            | Self::StoreSlot { .. }
+            | Self::RecallSlot { .. } => false,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -122,7 +196,10 @@ pub(crate) enum DaemonEvent {
     },
     Mappings(Vec<(String, String)>),
     Presets(Vec<String>),
-    CommandFailed(CommandError),
+    CommandFailed {
+        command: Command,
+        error: CommandError,
+    },
     OpDone {
         op: Op,
         revision: u64,
@@ -157,6 +234,8 @@ const fn is_slow(cmd: &Command) -> bool {
             | Command::MapOutputFor { .. }
             | Command::SetConvolutionIr { .. }
             | Command::RecallSlot { .. }
+            // Rebuilds the chain with its impulse response.
+            | Command::ApplyState { .. }
     )
 }
 
@@ -174,9 +253,12 @@ pub(crate) fn spawn(requests: Receiver<Request>, events: Sender<AppEvent>) -> io
         .map(drop)
 }
 
-enum LinkState<L> {
+/// What the UI was told about the daemon last. Only an answered round makes it `Up`:
+/// a daemon that accepts connections may still answer nothing.
+#[derive(Clone, Copy)]
+enum Health {
     Never,
-    Up(L),
+    Up,
     Lost { since: Instant },
     Down,
 }
@@ -196,7 +278,8 @@ enum Halt {
 
 struct Worker<L, C> {
     connect: C,
-    link: LinkState<L>,
+    link: Option<L>,
+    health: Health,
     requests: Receiver<Request>,
     events: Sender<AppEvent>,
     reader: ProfileReader,
@@ -214,7 +297,8 @@ impl<L: Link, C: FnMut() -> Result<L, TransportError>> Worker<L, C> {
     ) -> Self {
         Self {
             connect,
-            link: LinkState::Never,
+            link: None,
+            health: Health::Never,
             requests,
             events,
             reader: ProfileReader::new(profiles),
@@ -226,42 +310,44 @@ impl<L: Link, C: FnMut() -> Result<L, TransportError>> Worker<L, C> {
 
     /// One round: connect if needed, send what is queued, poll.
     fn step(&mut self, now: Instant) -> Next {
-        if !matches!(self.link, LinkState::Up(_)) {
+        let mut link = if let Some(link) = self.link.take() {
+            link
+        } else {
             if self.reject_queued().is_err() {
                 return Next::Stop;
             }
             let Ok(link) = (self.connect)() else {
                 return self.still_down(now);
             };
-            self.link = LinkState::Up(link);
             self.last_meta = None;
-        }
-        let LinkState::Up(mut link) =
-            std::mem::replace(&mut self.link, LinkState::Lost { since: now })
-        else {
-            return Next::Wait(RECONNECT_INTERVAL);
+            link
         };
-        match self.serve(&mut link, now) {
-            Ok(()) => {
-                self.link = LinkState::Up(link);
+        match (self.serve(&mut link, now), self.health) {
+            (Ok(()), _) => {
+                self.link = Some(link);
+                self.health = Health::Up;
                 Next::Wait(STATE_INTERVAL)
             }
-            Err(Halt::LinkLost) => match self.emit(DaemonEvent::Reconnecting) {
-                Ok(()) => Next::Wait(STATE_INTERVAL),
-                Err(_) => Next::Stop,
-            },
-            Err(Halt::Stop) => Next::Stop,
+            (Err(Halt::LinkLost), Health::Up) => {
+                self.health = Health::Lost { since: now };
+                match self.emit(DaemonEvent::Reconnecting) {
+                    Ok(()) => Next::Wait(STATE_INTERVAL),
+                    Err(_) => Next::Stop,
+                }
+            }
+            (Err(Halt::LinkLost), _) => self.still_down(now),
+            (Err(Halt::Stop), _) => Next::Stop,
         }
     }
 
     fn still_down(&mut self, now: Instant) -> Next {
-        let report = match self.link {
-            LinkState::Never => true,
-            LinkState::Lost { since } => now.saturating_duration_since(since) >= CONN_GRACE,
-            LinkState::Up(_) | LinkState::Down => false,
+        let report = match self.health {
+            Health::Never => true,
+            Health::Lost { since } => now.saturating_duration_since(since) >= CONN_GRACE,
+            Health::Up | Health::Down => false,
         };
         if report {
-            self.link = LinkState::Down;
+            self.health = Health::Down;
             if self.emit(DaemonEvent::Disconnected).is_err() {
                 return Next::Stop;
             }
@@ -273,15 +359,16 @@ impl<L: Link, C: FnMut() -> Result<L, TransportError>> Worker<L, C> {
     fn reject_queued(&mut self) -> Result<(), Halt> {
         while let Some(request) = self.next_request()? {
             match request {
-                Request::Send(_) => {
-                    self.emit(DaemonEvent::CommandFailed(CommandError::NotConnected))?;
-                }
+                Request::Send(command) => self.emit(DaemonEvent::CommandFailed {
+                    command,
+                    error: CommandError::NotConnected,
+                })?,
                 Request::Run { op, revision } => self.emit(DaemonEvent::OpDone {
                     op,
                     revision,
                     result: Err(CommandError::NotConnected),
                 })?,
-                Request::RefreshMeta | Request::RefreshPresets => {}
+                Request::RefreshMeta | Request::RefreshPresets | Request::Flush(_) => {}
             }
         }
         Ok(())
@@ -321,10 +408,10 @@ impl<L: Link, C: FnMut() -> Result<L, TransportError>> Worker<L, C> {
 
     fn handle(&mut self, link: &mut L, request: Request) -> Result<(), Halt> {
         match request {
-            Request::Send(cmd) => {
-                if let Err(error) = expect_ok(link, cmd) {
+            Request::Send(command) => {
+                if let Err(error) = expect_ok(link, command.clone()) {
                     let lost = matches!(error, CommandError::Lost(_));
-                    self.emit(DaemonEvent::CommandFailed(error))?;
+                    self.emit(DaemonEvent::CommandFailed { command, error })?;
                     if lost {
                         return Err(Halt::LinkLost);
                     }
@@ -344,6 +431,8 @@ impl<L: Link, C: FnMut() -> Result<L, TransportError>> Worker<L, C> {
                 }
             }
             Request::RefreshMeta => self.last_meta = None,
+            // Dropping it is the answer.
+            Request::Flush(_) => {}
             Request::RefreshPresets => match link.request(Command::ListPresets { dir: None }) {
                 Ok(Response::PresetList(list)) => self.emit(DaemonEvent::Presets(list))?,
                 Ok(_) => {}
@@ -359,7 +448,7 @@ impl<L: Link, C: FnMut() -> Result<L, TransportError>> Worker<L, C> {
             Op::Save { name, .. } => Command::SaveProfile {
                 name: name.to_string(),
             },
-            Op::Load { name } => Command::LoadProfile { name },
+            Op::Load { name, .. } => Command::LoadProfile { name },
             Op::Rename { from, to } => Command::RenameProfile {
                 from,
                 to: to.to_string(),
@@ -372,17 +461,22 @@ impl<L: Link, C: FnMut() -> Result<L, TransportError>> Worker<L, C> {
             Op::ExportLive { path } => Command::ExportProfile { path },
             Op::ExportSaved { name, path } => Command::ExportProfileNamed { name, path },
             Op::ExportApo { path } => Command::ExportApo { path },
-            Op::StoreSlot(slot) => Command::StoreSlot { slot },
+            Op::StoreSlot { slot, .. } => Command::StoreSlot { slot },
             Op::RecallSlot { slot, .. } => Command::RecallSlot { slot },
-            Op::Import { path } => return Ok(import(link, path)),
+            Op::MapDevice { node, profile, .. } => Command::MapOutputFor {
+                node_name: node,
+                profile,
+            },
+            Op::Import { path, name, .. } => return Ok(import(link, path, name)),
             Op::Delete { name, mapped } => {
                 if let Err(e) = expect_ok(link, Command::DeleteProfile { name }) {
                     return Ok(Err(e));
                 }
                 // Mappings go only once the profile is really gone.
                 for node_name in mapped {
-                    if let Err(e) = expect_ok(link, Command::UnmapOutputFor { node_name }) {
-                        self.emit(DaemonEvent::CommandFailed(e))?;
+                    let command = Command::UnmapOutputFor { node_name };
+                    if let Err(error) = expect_ok(link, command.clone()) {
+                        self.emit(DaemonEvent::CommandFailed { command, error })?;
                     }
                 }
                 return Ok(Ok(OpOutput::Done));
@@ -426,8 +520,12 @@ fn expect_ok(link: &mut impl Link, cmd: Command) -> Result<(), CommandError> {
     }
 }
 
-fn import(link: &mut impl Link, path: String) -> Result<OpOutput, CommandError> {
-    let name = match link.request(Command::ImportPreset { path, name: None }) {
+fn import(
+    link: &mut impl Link,
+    path: String,
+    name: Option<String>,
+) -> Result<OpOutput, CommandError> {
+    let name = match link.request(Command::ImportPreset { path, name }) {
         Ok(Response::Imported(name)) => name,
         Ok(Response::Error(message)) => return Err(CommandError::Daemon(message)),
         Ok(_) => return Err(CommandError::UnexpectedReply),
@@ -479,6 +577,19 @@ mod tests {
                 Command::ImportPreset { .. } => Response::Imported("Rock".into()),
                 _ => Response::Ok,
             })
+        }
+    }
+
+    fn before() -> Snapshot {
+        Snapshot {
+            preamp_db: 0.0,
+            enabled: true,
+            bands: Vec::new(),
+            effects: resonance_ipc::EffectsState::default(),
+            dither_bits: None,
+            phase: crate::model::profiles::Phase::Minimum,
+            convolution: None,
+            slot: AbSlot::A,
         }
     }
 
@@ -550,7 +661,7 @@ mod tests {
             DaemonEvent::Profiles { .. } => "profiles".into(),
             DaemonEvent::Mappings(_) => "mappings".into(),
             DaemonEvent::Presets(_) => "presets".into(),
-            DaemonEvent::CommandFailed(e) => format!("failed: {e}"),
+            DaemonEvent::CommandFailed { error, .. } => format!("failed: {error}"),
             DaemonEvent::OpDone {
                 revision, result, ..
             } => match result {
@@ -622,13 +733,70 @@ mod tests {
         assert!(reported[0] >= CONN_GRACE && reported[0] < CONN_GRACE + RECONNECT_INTERVAL * 2);
     }
 
+    /// A daemon that accepts connections but answers nothing, such as an old one.
+    #[test]
+    fn a_daemon_that_never_answers_counts_as_disconnected() {
+        let script = Script::default();
+        script.up.set(true);
+        script.lose_on.set(Some("GetState"));
+        let mut rig = rig(&script);
+        let start = rig.now;
+        assert_eq!(rig.step(), ["disconnected"]);
+        assert!(rig.now - start >= RECONNECT_INTERVAL);
+        assert!(rig.step().is_empty());
+
+        script.lose_on.set(None);
+        assert_eq!(rig.step(), ["state", "profiles", "mappings"]);
+        script.lose_on.set(Some("GetState"));
+        assert_eq!(rig.step(), ["reconnecting"]);
+        let lost = rig.now;
+        let mut events = Vec::new();
+        while rig.now - lost < CONN_GRACE + RECONNECT_INTERVAL * 2 {
+            events.extend(rig.step());
+        }
+        assert_eq!(events, ["disconnected"]);
+    }
+
+    #[test]
+    fn a_flush_is_answered_after_the_commands_before_it() {
+        for up in [true, false] {
+            let script = Script::default();
+            script.up.set(up);
+            let mut rig = rig(&script);
+            rig.step();
+            rig.log();
+            let (flushed, wait) = Flushed::channel();
+            rig.send(Request::Send(Command::SetPower { enabled: false }));
+            rig.send(Request::Flush(flushed));
+            assert_eq!(wait.try_recv(), Err(async_channel::TryRecvError::Empty));
+            rig.step();
+            assert_eq!(wait.try_recv(), Err(async_channel::TryRecvError::Closed));
+            assert_eq!(rig.log().contains(&"SetPower".to_owned()), up);
+        }
+    }
+
+    #[test]
+    fn a_whole_chain_command_gets_the_patient_connection() {
+        let state = demo::state();
+        assert!(is_slow(&Command::ApplyState {
+            preamp_db: state.preamp_db,
+            enabled: state.enabled,
+            bands: state.bands,
+            effects: state.effects,
+        }));
+        assert!(!is_slow(&Command::GetState));
+    }
+
     #[test]
     fn commands_issued_while_disconnected_are_rejected_not_replayed() {
         let script = Script::default();
         let mut rig = rig(&script);
         rig.step();
         rig.send(Request::Send(Command::SetPower { enabled: false }));
-        rig.run(Op::Load { name: "A".into() });
+        rig.run(Op::Load {
+            name: "A".into(),
+            before: before(),
+        });
         script.up.set(true);
         let events = rig.step();
         assert_eq!(
@@ -672,12 +840,17 @@ mod tests {
         let mut rig = rig(&script);
         rig.step();
         rig.log();
-        rig.run(Op::Import { path: "r".into() });
+        let import = Op::Import {
+            path: "r".into(),
+            name: None,
+            before: before(),
+        };
+        rig.run(import.clone());
         assert_eq!(rig.step(), ["op 7: Imported(\"Rock\")", "state"]);
         assert_eq!(rig.log()[..2], ["ImportPreset", "LoadProfile"]);
 
         script.reject.set(Some("ImportPreset"));
-        rig.run(Op::Import { path: "r".into() });
+        rig.run(import.clone());
         assert_eq!(rig.step(), ["op 7: no", "state"]);
         assert!(!rig.log().contains(&"LoadProfile".to_owned()));
     }
