@@ -7,10 +7,11 @@
 
 use gpui::{
     AccessibleAction, App, Bounds, DispatchPhase, Div, ElementId, Entity, FocusHandle, Hitbox,
-    HitboxBehavior, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Orientation, ParentElement, Pixels, Point,
-    RenderOnce, Role, ScrollDelta, ScrollEvent, SharedString, Stateful, StatefulInteractiveElement,
-    StyleRefinement, Styled, Window, canvas, div, prelude::FluentBuilder, relative,
+    HitboxBehavior, HoverListenerMode, InteractiveElement, IntoElement, KeyDownEvent, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Orientation, ParentElement, Pixels,
+    Point, RenderOnce, Role, ScrollDelta, ScrollEvent, SharedString, Stateful,
+    StatefulInteractiveElement, StyleRefinement, Styled, Window, canvas, div,
+    prelude::FluentBuilder, relative,
 };
 
 use super::scroll::wheel_is_free;
@@ -481,6 +482,8 @@ fn slider_root(
             let state = state.clone();
             move |_, _, cx| state.update(cx, |state, _| state.wheel.point(true))
         })
+        // A key press must not take the wheel away from the control under the pointer.
+        .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
         .on_hover({
             let state = state.clone();
             move |hovered, _, cx| {

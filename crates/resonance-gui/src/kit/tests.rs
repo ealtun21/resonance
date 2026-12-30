@@ -1701,3 +1701,19 @@ fn shift_and_the_wheel_make_fine_steps(cx: &mut TestAppContext) {
         assert!(close(value, 50.1), "{control}: {value}");
     }
 }
+
+#[gpui::test]
+fn the_wheel_still_works_after_a_key_press(cx: &mut TestAppContext) {
+    let (host, cx) = pair(cx, 50.0, PERCENT, Fill::FromMin);
+    for control in ["slider", "number"] {
+        let at = center(cx, control);
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.simulate_click(at, Modifiers::none());
+        set_value(cx, &host, 50.0);
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        wheel(cx, at, NOTCH);
+        let value = host.read_with(cx, |host, _| host.state.gesture.value);
+        assert!(close(value, 52.0), "{control}: {value}");
+    }
+}

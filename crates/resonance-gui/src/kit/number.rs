@@ -4,9 +4,10 @@ use std::rc::Rc;
 
 use gpui::{
     App, AppContext, CursorStyle, DispatchPhase, ElementId, Entity, FocusHandle, Hitbox,
-    HitboxBehavior, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, Role, ScrollEvent,
-    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder,
+    HitboxBehavior, HoverListenerMode, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, Role,
+    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div,
+    prelude::FluentBuilder,
 };
 
 use super::scroll::wheel_is_free;
@@ -476,6 +477,8 @@ impl RenderOnce for NumberField {
                 let state = state.clone();
                 move |_, _, cx| state.update(cx, |state, _| state.wheel.point(true))
             })
+            // A key press must not take the wheel away from the control under the pointer.
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .on_hover({
                 let state = state.clone();
                 move |hovered, _, cx| {
