@@ -4,11 +4,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Entity, Focusable, KeyBinding, Modifiers, TestAppContext, VisualTestContext, actions, point,
+    AppContext, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, Modifiers,
+    MouseButton, Render, TestAppContext, VisualTestContext, Window, actions, div, point,
+    prelude::*,
 };
 
 use super::{Opened, Shell};
 use crate::app::AppHandle;
+use crate::kit::{Dialog, dialog};
 use crate::model::browser::Purpose;
 use crate::model::demo;
 use crate::model::event::AppEvent;
@@ -432,4 +435,62 @@ fn page_shortcuts_work_while_their_page_is_on_screen(cx: &mut TestAppContext) {
     assert!(!reaches_page(cx));
     cx.simulate_keystrokes("escape");
     assert!(reaches_page(cx));
+}
+
+#[gpui::test]
+fn the_keyboard_stays_in_the_dialog_when_its_control_lets_go(cx: &mut TestAppContext) {
+    let (app, shell, cx) = shell(cx, Session::sample());
+    let dialogs =
+        |cx: &mut VisualTestContext| cx.read(|cx| shell.read(cx).dialogs.read(cx).open_dialogs());
+    let page = |cx: &mut VisualTestContext| cx.read(|cx| app.read(cx).page());
+
+    // The search field has the focus, and any button outside takes it away.
+    for button in [MouseButton::Right, MouseButton::Middle, MouseButton::Left] {
+        shell.update_in(cx, |shell, window, cx| {
+            shell.open(Opened::ManageTargets, window, cx);
+        });
+        cx.run_until_parked();
+        let scrim = point(gpui::px(5.0), gpui::px(5.0));
+        cx.simulate_mouse_down(scrim, button, Modifiers::none());
+        cx.simulate_mouse_up(scrim, button, Modifiers::none());
+        cx.simulate_keystrokes(with_modifier!("3"));
+        assert_eq!(page(cx), Page::Equalize, "{button:?}: a page shortcut ran");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(dialogs(cx), 0, "{button:?}: Escape did not close");
+        assert!(page_has_focus(&shell, Page::Equalize, cx));
+    }
+
+    // The focused control is gone at the next draw.
+    let gone = Rc::new(Cell::new(false));
+    cx.update(|window, cx| {
+        let content = cx.new(|cx| Vanishing {
+            focus: cx.focus_handle(),
+            gone: gone.clone(),
+        });
+        let focus = content.read(cx).focus.clone();
+        dialog::open(Dialog::new("Rows").content(content), window, cx);
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked();
+    gone.set(true);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    cx.simulate_keystrokes(with_modifier!("3"));
+    assert_eq!(page(cx), Page::Equalize);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(dialogs(cx), 0);
+}
+
+/// A dialog body whose only control can be taken away.
+struct Vanishing {
+    focus: FocusHandle,
+    gone: Rc<Cell<bool>>,
+}
+
+impl Render for Vanishing {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().when(!self.gone.get(), |body| {
+            body.child(div().track_focus(&self.focus).child("row"))
+        })
+    }
 }

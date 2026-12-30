@@ -224,6 +224,17 @@ impl DialogLayer {
         self.dialogs.len()
     }
 
+    /// Keeps the keyboard in the top dialog. Whether there is one.
+    pub(crate) fn focus_top(&self, window: &mut Window, cx: &mut App) -> bool {
+        let Some(top) = self.dialogs.last() else {
+            return false;
+        };
+        if !top.focus.contains_focused(window, cx) {
+            window.focus(&top.focus, cx);
+        }
+        true
+    }
+
     #[cfg(test)]
     pub(crate) const fn toasts(&self) -> usize {
         self.toasts.len()
