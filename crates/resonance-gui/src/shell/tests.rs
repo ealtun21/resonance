@@ -611,3 +611,39 @@ fn a_held_enter_never_answers_the_dialog_it_opened(cx: &mut TestAppContext) {
     });
     assert_eq!((dialogs(cx), saved.get()), (1, 1));
 }
+
+#[gpui::test]
+fn save_and_quit_waits_for_a_name(cx: &mut TestAppContext) {
+    let (app, _shell, cx) = shell(cx, Session::sample());
+    let said = |cx: &mut VisualTestContext| {
+        cx.read(|cx| app.model(cx).status().map(|status| status.text.clone()))
+    };
+    click(cx, "power");
+    assert!(!cx.simulate_close());
+    cx.simulate_keystrokes("backspace");
+    press(cx, "enter");
+    cx.run_until_parked();
+    assert!(shown(cx, "profile-name"));
+    assert_eq!(said(cx), None, "it asked the model without a name");
+    cx.simulate_input("Evening");
+    press(cx, "enter");
+    cx.run_until_parked();
+    // The sample session refuses, which shows that the model was asked.
+    assert_eq!(
+        said(cx).as_deref(),
+        Some("Demo mode: nothing is saved or loaded")
+    );
+}
+
+#[gpui::test]
+fn a_newer_result_takes_the_error_toast_away(cx: &mut TestAppContext) {
+    let (app, shell, cx) = shell(cx, Session::sample());
+    let toasts =
+        |cx: &mut VisualTestContext| cx.read(|cx| shell.read(cx).dialogs.read(cx).toasts());
+    cx.update(|_, cx| app.update(cx, |s| s.model.say_error("Enter a profile name")));
+    cx.run_until_parked();
+    assert_eq!(toasts(cx), 1);
+    cx.update(|_, cx| app.update(cx, |s| s.model.say("Saved 'Evening'")));
+    cx.run_until_parked();
+    assert_eq!(toasts(cx), 0);
+}

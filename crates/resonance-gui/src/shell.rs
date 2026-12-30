@@ -390,6 +390,7 @@ impl Shell {
             .filter(|status| matches!(status.kind, StatusKind::Error))
             .map(|status| status.text.clone());
         if error != self.toasted {
+            dialog::clear_error_toasts(cx);
             if let Some(text) = &error {
                 dialog::toast(text.clone(), ToastTone::Error, cx);
             }
