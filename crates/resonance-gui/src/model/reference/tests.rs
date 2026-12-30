@@ -513,10 +513,10 @@ fn library_removes_and_resets() {
         let name = m.import_target(&file).unwrap();
         m.load_measurement(&file).unwrap();
         std::fs::write(&file, "nothing here").unwrap();
-        assert!(matches!(
-            m.import_target(&file),
-            Err(RefError::NotACurve { .. })
-        ));
+        let refused = m.import_target(&file).unwrap_err();
+        assert!(matches!(refused, RefError::NotACurve { .. }));
+        let short = file.file_name().unwrap().to_str().unwrap();
+        assert_eq!(refused.to_string(), format!("{short} is not a curve file"));
         std::fs::remove_file(&file).unwrap();
         assert!(matches!(
             m.load_measurement(&file),
