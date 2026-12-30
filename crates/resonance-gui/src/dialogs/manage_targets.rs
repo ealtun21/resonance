@@ -4,8 +4,8 @@
 use std::collections::VecDeque;
 
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Render, Window, div,
-    prelude::*,
+    App, AppContext, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Render, SharedString,
+    Window, div, prelude::*,
 };
 use resonance_reference::reference::LibEntry;
 
@@ -25,13 +25,19 @@ use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt};
 /// Open the target library.
 pub(crate) fn open(app: &AppHandle, window: &mut Window, cx: &mut App) {
     let content = cx.new(|cx| ManageTargets::new(app.clone(), window, cx));
-    let search = content.read(cx).targets.clone();
+    let focus = {
+        let view = content.read(cx);
+        view.search().map_or_else(
+            || view.focus.clone(),
+            |search| search.read(cx).focus_handle().clone(),
+        )
+    };
     let dialog = Dialog::new("Manage targets")
         .width(cx.theme().size.dialog_wide_w)
         .content(content)
         .action(DialogAction::cancel("Close"));
     dialog::open(dialog, window, cx);
-    search.read(cx).focus_handle().clone().focus(window, cx);
+    focus.focus(window, cx);
 }
 
 /// Hide a built-in target at once; ask before a user's file is deleted for good.
@@ -86,6 +92,16 @@ impl Tab {
     }
 }
 
+/// The tab and the searches as they were left: the library opens with them again.
+#[derive(Clone)]
+struct LastView {
+    tab: Tab,
+    targets: SharedString,
+    models: SharedString,
+}
+
+impl gpui::Global for LastView {}
+
 pub(crate) struct ManageTargets {
     app: AppHandle,
     focus: FocusHandle,
@@ -117,6 +133,15 @@ impl ManageTargets {
             results: Results::new(),
             adding: VecDeque::new(),
         };
+        if let Some(last) = cx.try_global::<LastView>().cloned() {
+            dialog.tab = last.tab;
+            for (search, text) in [(&dialog.targets, last.targets), (&dialog.models, last.models)] {
+                search.update(cx, |search, cx| {
+                    search.set_text(text, cx);
+                    search.select_all(cx);
+                });
+            }
+        }
         let items = dialog.matching(cx);
         dialog.results.refresh(items.into_iter());
         dialog
@@ -131,7 +156,7 @@ impl ManageTargets {
         }
     }
 
-    fn query(&self, cx: &App) -> gpui::SharedString {
+    fn query(&self, cx: &App) -> SharedString {
         self.search()
             .map_or_default(|search| search.read(cx).text())
     }
@@ -165,6 +190,12 @@ impl ManageTargets {
     }
 
     fn search_changed(&mut self, cx: &mut Context<Self>) {
+        let last = LastView {
+            tab: self.tab,
+            targets: self.targets.read(cx).text(),
+            models: self.models.read(cx).text(),
+        };
+        cx.set_global(last);
         let items = self.matching(cx);
         self.results.replace(items.into_iter());
         cx.notify();
@@ -410,7 +441,7 @@ impl Render for ManageTargets {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, px, size};
+    use gpui::{AppContext, TestAppContext, px, size};
 
     use super::{ManageTargets, Tab};
     use crate::dialogs::squig::tests::{asked, hear_catalogue, session};
@@ -427,6 +458,25 @@ mod tests {
         let asked = asked(&requests);
         assert!(asked.contains(&"target JM-1".to_owned()), "{asked:?}");
         assert_eq!(asked.len(), 2, "{asked:?}");
+    }
+
+    #[gpui::test]
+    fn the_tab_and_searches_come_back(cx: &mut TestAppContext) {
+        let (session, _requests) = session();
+        let (app, page, cx) = testing::open(cx, session, ManageTargets::new);
+        cx.update(|window, cx| {
+            page.update(cx, |page, cx| {
+                page.models
+                    .update(cx, |search, cx| search.set_text("hd 600", cx));
+                page.show_tab(Tab::Measurements as usize, window, cx);
+            });
+        });
+        let again = cx.update(|window, cx| cx.new(|cx| ManageTargets::new(app, window, cx)));
+        cx.read(|cx| {
+            let again = again.read(cx);
+            assert_eq!(again.tab, Tab::Measurements);
+            assert_eq!(again.models.read(cx).text(), "hd 600");
+        });
     }
 
     #[gpui::test]
