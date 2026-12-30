@@ -99,9 +99,6 @@ pub(crate) enum Op {
         name: String,
         path: String,
     },
-    ExportApo {
-        path: String,
-    },
     StoreSlot {
         slot: AbSlot,
         step: SlotStep,
@@ -141,7 +138,6 @@ impl Op {
             | Self::Load { .. }
             | Self::Import { .. }
             | Self::ExportLive { .. }
-            | Self::ExportApo { .. }
             | Self::MapDevice { .. }
             | Self::StoreSlot {
                 step: SlotStep::Store,
@@ -446,7 +442,6 @@ impl<L: Link, C: FnMut() -> Result<L, TransportError>> Worker<L, C> {
             },
             Op::ExportLive { path } => Command::ExportProfile { path },
             Op::ExportSaved { name, path } => Command::ExportProfileNamed { name, path },
-            Op::ExportApo { path } => Command::ExportApo { path },
             Op::StoreSlot { slot, .. } => Command::StoreSlot { slot },
             Op::RecallSlot { slot, .. } => Command::RecallSlot { slot },
             Op::MapDevice { node, profile, .. } => Command::MapOutputFor {

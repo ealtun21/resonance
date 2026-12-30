@@ -975,7 +975,6 @@ fn step_label(op: &Op, result: &Result<OpOutput, CommandError>) -> Option<Label>
         | Op::Delete { .. }
         | Op::ExportLive { .. }
         | Op::ExportSaved { .. }
-        | Op::ExportApo { .. }
         | Op::StoreSlot { .. } => None,
     }
 }

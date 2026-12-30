@@ -443,7 +443,7 @@ impl Model {
     pub(crate) fn open_dialog(&mut self, purpose: Purpose) {
         let filename = match &purpose {
             Purpose::Export(ExportSource::Saved(name)) => name.clone(),
-            Purpose::Export(ExportSource::Live | ExportSource::Apo) => {
+            Purpose::Export(ExportSource::Live) => {
                 self.current_profile().unwrap_or("resonance").to_owned()
             }
             Purpose::LoadPreset
@@ -562,7 +562,6 @@ impl Model {
         self.run_op(match source {
             ExportSource::Live => Op::ExportLive { path },
             ExportSource::Saved(name) => Op::ExportSaved { name, path },
-            ExportSource::Apo => Op::ExportApo { path },
         })
     }
 
@@ -680,7 +679,7 @@ impl Model {
                 self.emit(ProfileEvent::Deleted { name });
             }
             Op::ExportSaved { name, path } => self.say(format!("Exported '{name}' to {path}")),
-            Op::ExportLive { path } | Op::ExportApo { path } => {
+            Op::ExportLive { path } => {
                 let text = match self.current_profile() {
                     Some(name) => format!("Exported '{name}' to {path}"),
                     None => format!("Exported to {path}"),
@@ -890,7 +889,7 @@ fn failure_text(op: &Op, error: &CommandError) -> String {
         Op::Duplicate { from, .. } => format!("Could not duplicate '{from}'"),
         Op::Delete { name, .. } => format!("Could not delete '{name}'"),
         Op::Import { path, .. } => return file_failure(path, "import", error),
-        Op::ExportLive { path } | Op::ExportSaved { path, .. } | Op::ExportApo { path } => {
+        Op::ExportLive { path } | Op::ExportSaved { path, .. } => {
             return file_failure(path, "export", error);
         }
         Op::StoreSlot { slot, .. } => format!("Could not store {}", slot_name(*slot)),
