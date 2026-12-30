@@ -4,10 +4,11 @@
 
 use super::event::AppEvent;
 use super::format;
-use super::profiles::{ProfileName, read_profile, with_causes};
+use super::profiles::{ProfileName, default_band, read_profile, with_causes};
+use crate::curve::{CurvePoint, Response, ViewRange};
 use async_channel::Sender as EventSender;
 use resonance_dsp::filter::FilterType;
-use resonance_ipc::{BandState, BandType, paths};
+use resonance_ipc::{BandState, paths};
 use resonance_preset::{apo::parse_apo, fac::parse_fac, graphic::graphic_eq_summary};
 use std::collections::HashSet;
 use std::io::{self, Read};
@@ -19,6 +20,9 @@ const PRESET_EXTS: &[&str] = &["fac", "txt", "toml"];
 pub(crate) const IR_EXTS: &[&str] = &["wav"];
 const PREVIEW_BANDS: usize = 16;
 const PREVIEW_LINES: usize = 30;
+const PREVIEW_CURVE_POINTS: usize = 160;
+/// The rate a preview's curve is drawn for; the file does not name one.
+const PREVIEW_RATE: f64 = 48_000.0;
 const MAX_PREVIEW_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,7 +151,15 @@ enum FsBody {
     Listed(Listing),
     TypedFile(PathBuf),
     Failed(String),
-    Previewed(Vec<String>),
+    Previewed(Preview),
+}
+
+/// What the preview pane shows for a file.
+#[derive(Debug, Default)]
+struct Preview {
+    lines: Vec<String>,
+    /// Response of the file's bands; empty when it has none to draw.
+    curve: Vec<CurvePoint>,
 }
 
 #[derive(Debug)]
@@ -166,7 +178,7 @@ pub(crate) struct Browser {
     names: HashSet<String>,
     entries: Vec<Item>,
     cursor: usize,
-    preview: Vec<String>,
+    preview: Preview,
     search: String,
     error: Option<String>,
     next_ticket: u64,
@@ -190,7 +202,7 @@ impl Browser {
             names: HashSet::new(),
             entries: Vec::new(),
             cursor: 0,
-            preview: Vec::new(),
+            preview: Preview::default(),
             search: String::new(),
             error: None,
             next_ticket: 0,
@@ -219,7 +231,12 @@ impl Browser {
     }
 
     pub(crate) fn preview(&self) -> &[String] {
-        &self.preview
+        &self.preview.lines
+    }
+
+    /// The previewed file's response as `(log10 Hz, dB)` over 20 Hz to 20 kHz.
+    pub(crate) fn preview_curve(&self) -> &[CurvePoint] {
+        &self.preview.curve
     }
 
     pub(crate) fn search(&self) -> &str {
@@ -313,10 +330,10 @@ impl Browser {
     /// Take a worker answer. Returns the file when the typed path named one.
     pub(crate) fn apply(&mut self, event: FsEvent) -> Option<PathBuf> {
         let FsEvent { ticket, body } = event;
-        if let FsBody::Previewed(lines) = body {
+        if let FsBody::Previewed(preview) = body {
             if self.preview_ticket == Some(ticket) {
                 self.preview_ticket = None;
-                self.preview = lines;
+                self.preview = preview;
             }
             return None;
         }
@@ -387,7 +404,8 @@ impl Browser {
 
     fn request_preview(&mut self) {
         self.preview_ticket = None;
-        self.preview = match self.entries.get(self.cursor) {
+        self.preview.curve.clear();
+        self.preview.lines = match self.entries.get(self.cursor) {
             Some(item) => match item.kind {
                 ItemKind::Parent => vec!["↑ parent directory".to_owned()],
                 ItemKind::Folder => vec![format!("▸ {}/", item.name)],
@@ -510,7 +528,7 @@ pub(crate) fn spawn(jobs: Receiver<FsJob>, events: EventSender<AppEvent>) -> io:
         .map(drop)
 }
 
-fn run_job(job: FsJob) -> FsEvent {
+pub(super) fn run_job(job: FsJob) -> FsEvent {
     match job {
         FsJob::List {
             ticket,
@@ -542,7 +560,7 @@ fn run_job(job: FsJob) -> FsEvent {
         }
         FsJob::Preview { ticket, path } => FsEvent {
             ticket,
-            body: FsBody::Previewed(preview_file(&path)),
+            body: FsBody::Previewed(read_preview(&path)),
         },
     }
 }
@@ -605,10 +623,14 @@ fn has_ext(path: &Path, exts: &[&str]) -> bool {
         .is_some_and(|e| exts.iter().any(|ext| e.eq_ignore_ascii_case(ext)))
 }
 
-/// Plain-text summary of a preset, profile or impulse response.
-pub(crate) fn preview_file(path: &Path) -> Vec<String> {
+/// Summary and response of a preset, profile or impulse response.
+fn read_preview(path: &Path) -> Preview {
+    let text_only = |lines| Preview {
+        lines,
+        curve: Vec::new(),
+    };
     if has_ext(path, IR_EXTS) {
-        return preview_wav(path);
+        return text_only(preview_wav(path));
     }
     if has_ext(path, &["toml"]) {
         return match read_profile(path) {
@@ -619,20 +641,23 @@ pub(crate) fn preview_file(path: &Path) -> Vec<String> {
                     String::new(),
                 ];
                 push_bands(&mut out, &p.bands);
-                out
+                Preview {
+                    lines: out,
+                    curve: preview_curve(&p.bands),
+                }
             }
-            Err(e) => vec![format!("({})", with_causes(&e))],
+            Err(e) => text_only(vec![format!("({})", with_causes(&e))]),
         };
     }
     let mut text = String::new();
     let read = std::fs::File::open(path)
         .and_then(|file| file.take(MAX_PREVIEW_BYTES).read_to_string(&mut text));
     if read.is_err() {
-        return vec!["(cannot read file)".to_owned()];
+        return text_only(vec!["(cannot read file)".to_owned()]);
     }
     // Importing a GraphicEQ curve runs a slow fit, so only describe it here.
     if let Some(lines) = preview_graphic_eq(&text) {
-        return lines;
+        return text_only(lines);
     }
     let parsed = if has_ext(path, &["fac"]) {
         parse_fac(&text).map_err(|e| with_causes(&e))
@@ -640,12 +665,39 @@ pub(crate) fn preview_file(path: &Path) -> Vec<String> {
         parse_apo(&text).map_err(|e| with_causes(&e))
     };
     match parsed {
-        Ok(preset) => preview_preset(&preset),
-        Err(e) => [format!("(parse error: {e})"), String::new()]
-            .into_iter()
-            .chain(text.lines().take(PREVIEW_LINES).map(str::to_owned))
-            .collect(),
+        Ok(preset) => Preview {
+            lines: preview_preset(&preset),
+            curve: preview_curve(&preset_bands(&preset)),
+        },
+        Err(e) => text_only(
+            [format!("(parse error: {e})"), String::new()]
+                .into_iter()
+                .chain(text.lines().take(PREVIEW_LINES).map(str::to_owned))
+                .collect(),
+        ),
     }
+}
+
+fn preview_curve(bands: &[BandState]) -> Vec<CurvePoint> {
+    if bands.is_empty() {
+        return Vec::new();
+    }
+    Response::of(bands, PREVIEW_RATE).sample(ViewRange::FULL, PREVIEW_CURVE_POINTS)
+}
+
+fn preset_bands(preset: &resonance_preset::model::Preset) -> Vec<BandState> {
+    preset
+        .bands
+        .iter()
+        .map(|b| BandState {
+            band_type: FilterType::from(b.filter_type).into(),
+            freq: b.freq,
+            gain_db: b.gain_db,
+            q: b.q,
+            enabled: b.enabled && preset.eq_enabled,
+            ..default_band()
+        })
+        .collect()
 }
 
 fn preview_wav(path: &Path) -> Vec<String> {
@@ -718,52 +770,13 @@ fn preview_preset(preset: &resonance_preset::model::Preset) -> Vec<String> {
         ));
     }
     out.push(String::new());
-    let bands: Vec<BandLine> = preset
-        .bands
-        .iter()
-        .map(|b| BandLine {
-            band_type: FilterType::from(b.filter_type).into(),
-            freq: b.freq,
-            gain_db: b.gain_db,
-            q: b.q,
-        })
-        .collect();
-    push_bands(&mut out, &bands);
+    push_bands(&mut out, &preset_bands(preset));
     out
 }
 
-#[derive(Clone, Copy)]
-struct BandLine {
-    band_type: BandType,
-    freq: f64,
-    gain_db: f64,
-    q: f64,
-}
-
-impl From<&BandState> for BandLine {
-    fn from(b: &BandState) -> Self {
-        Self {
-            band_type: b.band_type,
-            freq: b.freq,
-            gain_db: b.gain_db,
-            q: b.q,
-        }
-    }
-}
-
-impl From<&Self> for BandLine {
-    fn from(b: &Self) -> Self {
-        *b
-    }
-}
-
-fn push_bands<'a, T>(out: &mut Vec<String>, bands: &'a [T])
-where
-    BandLine: From<&'a T>,
-{
+fn push_bands(out: &mut Vec<String>, bands: &[BandState]) {
     out.push(format!("EQ bands: {}", bands.len()));
     out.extend(bands.iter().take(PREVIEW_BANDS).map(|b| {
-        let b = BandLine::from(b);
         format!(
             " {:2} {:>7} {:>5} dB Q{:.2}",
             b.band_type.abbrev(),
@@ -952,7 +965,7 @@ mod tests {
         let file = |name: &str, text: &str| {
             let path = dir.path().join(name);
             fs::write(&path, text).unwrap();
-            preview_file(&path)
+            read_preview(&path).lines
         };
         let band = "[[bands]]\nfreq = 1000.0\ngain_db = 3.0\nq = 1.41\n";
         let toml = file("p.TOML", &band.repeat(18));
@@ -960,12 +973,15 @@ mod tests {
         assert_eq!(toml[3], "EQ bands: 18");
         assert_eq!(toml[4], " PK  1.0kHz  +3.0 dB Q1.41");
         assert_eq!(toml.last().unwrap(), " … (+2 more)");
+        let curve = read_preview(&dir.path().join("p.TOML")).curve;
+        assert_eq!(curve.len(), PREVIEW_CURVE_POINTS);
+        assert!(curve.iter().any(|(_, db)| *db > 50.0));
         let graphic = file("g.txt", "GraphicEQ: 20 -1; 20000 4\n");
         assert_eq!(graphic[1], "2 points  20Hz–20.0kHz");
         assert_eq!(graphic[2], "gain \u{2212}1.0 … +4.0 dB");
         assert!(file("bad.wav", "x")[0].starts_with("(cannot read WAV"));
         assert_eq!(
-            preview_file(&dir.path().join("none.txt")),
+            read_preview(&dir.path().join("none.txt")).lines,
             ["(cannot read file)"]
         );
 
@@ -982,7 +998,7 @@ mod tests {
         }
         writer.finalize().unwrap();
         assert_eq!(
-            preview_file(&wav),
+            read_preview(&wav).lines,
             [
                 "WAV impulse response",
                 "1 ch · 48000 Hz · 32-bit float",
