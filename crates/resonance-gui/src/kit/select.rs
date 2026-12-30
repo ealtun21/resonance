@@ -9,7 +9,7 @@ use gpui::{
     StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
 };
 
-use super::popover::{Popover, dismiss};
+use super::popover::{Popover, PopoverState, dismiss};
 use super::{Handler, TextInput, TextInputState, focus_handle, focus_ring};
 use crate::icons::{Icon, icon};
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint};
@@ -394,7 +394,7 @@ impl RenderOnce for Select {
             nav: ListNav::new(),
             search: searchable.then(|| cx.new(|cx| TextInputState::new(window, cx))),
         });
-        let popover = Popover::state(self.id.clone(), window, cx);
+        let popover = window.use_keyed_state(self.id.clone(), cx, |_, cx| PopoverState::new(cx));
         let open = popover.read(cx).is_open();
         let selected = self.selected;
         let search = state.read(cx).search.clone();
@@ -635,6 +635,7 @@ impl RenderOnce for Select {
         };
         let search_focus = search.map(|search| search.read(cx).focus_handle().clone());
         let mut popover = Popover::new(self.id, control)
+            .state(&popover)
             .match_width()
             .on_key(on_key)
             .content(content)

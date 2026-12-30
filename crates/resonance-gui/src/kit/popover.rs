@@ -188,7 +188,7 @@ pub(crate) struct PopoverState {
 }
 
 impl PopoverState {
-    fn new(cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(cx: &mut Context<Self>) -> Self {
         Self {
             open: false,
             anchor: Bounds::default(),
@@ -276,6 +276,7 @@ pub(crate) struct Popover {
     match_width: bool,
     initial_focus: Option<FocusHandle>,
     on_key: Option<KeyHandler>,
+    state: Option<Entity<PopoverState>>,
 }
 
 impl Popover {
@@ -291,16 +292,16 @@ impl Popover {
             match_width: false,
             initial_focus: None,
             on_key: None,
+            state: None,
         }
     }
 
-    /// The state of the popover `id`, to read whether it is open or to open it in code.
-    pub(crate) fn state(
-        id: impl Into<ElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Entity<PopoverState> {
-        window.use_keyed_state(id, cx, |_, cx| PopoverState::new(cx))
+    /// Uses a state the caller keeps, to read whether the popover is open or to open and
+    /// close it in code. A view makes one with `cx.new(PopoverState::new)`.
+    #[must_use]
+    pub(crate) fn state(mut self, state: &Entity<PopoverState>) -> Self {
+        self.state = Some(state.clone());
+        self
     }
 
     /// Builds what the card shows. Called only while the popover is open.
@@ -368,7 +369,11 @@ impl Styled for Popover {
 
 impl RenderOnce for Popover {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = Self::state(self.id.clone(), window, cx);
+        // A component has its own id scope, so only a state handed in is the caller's too.
+        let state = match self.state {
+            Some(state) => state,
+            None => window.use_keyed_state(self.id.clone(), cx, |_, cx| PopoverState::new(cx)),
+        };
         let (open, anchor, focus, end) = {
             let state = state.read(cx);
             let anchor = state.at.map_or(state.anchor, |at| {

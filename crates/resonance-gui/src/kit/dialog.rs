@@ -219,6 +219,16 @@ impl DialogLayer {
         }
     }
 
+    #[cfg(test)]
+    pub(super) const fn open_dialogs(&self) -> usize {
+        self.dialogs.len()
+    }
+
+    #[cfg(test)]
+    pub(super) const fn toasts(&self) -> usize {
+        self.toasts.len()
+    }
+
     fn push(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
         dismiss(window, cx);
         let focus = cx.focus_handle();
@@ -404,9 +414,14 @@ impl DialogLayer {
             }))
             .children(actions)
             .child(div().track_focus(&open.end));
+        let card_focus = open.focus.clone();
         div()
             .id(("dialog", level))
             .occlude()
+            // A press on the scrim keeps the keyboard in the dialog.
+            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                window.focus(&card_focus, cx);
+            })
             .absolute()
             .top_0()
             .left_0()

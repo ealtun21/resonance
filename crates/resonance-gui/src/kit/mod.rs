@@ -10,7 +10,11 @@
 //!   gets the new one through a callback. The kit keeps interaction state only (focus,
 //!   drag origin, open flag, edit buffer) under the widget id, for as long as the widget
 //!   stays on screen. The exceptions are entities a view owns: `TextInputState` (one per
-//!   text field) and `DialogLayer` (one per window, mounted by the shell).
+//!   text field), `DialogLayer` (one per window, mounted by the shell) and, only when the
+//!   page wants to read or drive the open flag, `PopoverState` (`Popover::state`).
+//! - Composing: gpui gives every component its own id scope, so keyed state made in one
+//!   component is not the state a child component finds under the same id. Hand shared
+//!   state down as an entity, as `Select` and `Menu` do with their popover.
 //! - Callbacks: `Fn(&T, &mut Window, &mut App)` with the new value, so
 //!   `cx.listener(|this, value, window, cx| …)` fits. Sliders and number fields also
 //!   report `on_begin` and `on_end`, so one gesture can be one undo step. The kit never
@@ -18,6 +22,7 @@
 //! - Keyboard: every control is a tab stop and works from the keyboard. Call
 //!   [`init`] once at startup; it binds Tab and Shift-Tab. Text fields carry the key
 //!   context `TextInput`: bind single-key app shortcuts with the predicate `!TextInput`.
+//!   A text field gives up focus when the pointer is pressed outside it.
 //! - Accessibility: every control has a role, and its label is its accessible name.
 //!   Icon-only controls take a tooltip, which is also their name.
 //! - Floating things: tooltips, popovers, menus and selects paint above the window
@@ -61,7 +66,7 @@ pub(crate) use display::{
 pub(crate) use list::{Accordion, ListRow, VirtualList};
 pub(crate) use menu::{Menu, MenuItem};
 pub(crate) use number::{NumberField, Sign, format_number, parse_number};
-pub(crate) use popover::{Align, Popover, Side};
+pub(crate) use popover::{Align, Popover, PopoverState, Side};
 pub(crate) use scroll::ScrollArea;
 pub(crate) use select::{Select, SelectItem, SelectStyle};
 pub(crate) use slider::{Fill, Slider, SliderStyle, VSlider, ValueRange};

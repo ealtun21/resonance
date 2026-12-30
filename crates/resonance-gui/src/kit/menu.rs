@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::Callback;
-use super::popover::{Align, Popover, dismiss};
+use super::popover::{Align, Popover, PopoverState, dismiss};
 use super::select::{ListKey, ListNav, Typing, find_typed, list_key, list_row};
 use crate::icons::{Icon, icon};
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint};
@@ -133,9 +133,8 @@ impl Styled for Menu {
 impl RenderOnce for Menu {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let nav = window.use_keyed_state(self.id.clone(), cx, |_, _| ListNav::new());
-        let open = Popover::state(self.id.clone(), window, cx)
-            .read(cx)
-            .is_open();
+        let popover = window.use_keyed_state(self.id.clone(), cx, |_, cx| PopoverState::new(cx));
+        let open = popover.read(cx).is_open();
         if nav.update(cx, |nav, _| nav.just_opened(open)) {
             nav.update(cx, |nav, _| nav.highlight = None);
         }
@@ -253,6 +252,7 @@ impl RenderOnce for Menu {
                 .children(rows)
         };
         let mut popover = Popover::new(self.id, self.trigger)
+            .state(&popover)
             .align(self.align)
             .on_key(on_key)
             .content(content)

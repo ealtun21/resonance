@@ -15,10 +15,10 @@ use crate::icons::{Icon, icon};
 use crate::kit::{
     Accordion, Align, Badge, Button, ButtonStyle, Card, Checkbox, Chip, Dialog, DialogAction,
     DialogLayer, Divider, EmptyState, Field, Fill, FormRow, IconButton, Kicker, Link, ListRow,
-    Menu, MenuItem, Meter, NumberField, Pill, Popover, ProgressBar, ScrollArea, SearchBox,
-    Segmented, Select, SelectItem, SelectStyle, Side, Sign, Slider, SliderStyle, Spinner, Tag,
-    TagTone, TextInput, TextInputState, ToastTone, Toggle, VSlider, ValueRange, VirtualList,
-    chrome, dialog, format_number, parse_number,
+    Menu, MenuItem, Meter, NumberField, Pill, Popover, PopoverState, ProgressBar, ScrollArea,
+    SearchBox, Segmented, Select, SelectItem, SelectStyle, Side, Sign, Slider, SliderStyle,
+    Spinner, Tag, TagTone, TextInput, TextInputState, ToastTone, Toggle, VSlider, ValueRange,
+    VirtualList, chrome, dialog, format_number, parse_number,
 };
 use crate::theme::{self, ActiveTheme, ControlSize, TextRole, TextStyleExt, Theme, Tint, Tokens};
 
@@ -308,6 +308,8 @@ struct Gallery {
     speech_muted: bool,
     measurements: UniformListScrollHandle,
     page: ScrollHandle,
+    /// Kept here so the trigger can show whether its popover is open.
+    width_popover: Entity<PopoverState>,
 }
 
 impl Gallery {
@@ -363,6 +365,7 @@ impl Gallery {
             speech_muted: true,
             measurements: UniformListScrollHandle::new(),
             page: ScrollHandle::new(),
+            width_popover: cx.new(PopoverState::new),
         }
     }
 
@@ -1452,8 +1455,15 @@ impl Gallery {
                 .child(
                     Popover::new(
                         "width",
-                        Button::new("width-button", "Stereo width").trailing_icon(Icon::CaretDown),
+                        Button::new("width-button", "Stereo width").trailing_icon(
+                            if self.width_popover.read(cx).is_open() {
+                                Icon::CaretUp
+                            } else {
+                                Icon::CaretDown
+                            },
+                        ),
                     )
+                    .state(&self.width_popover)
                     .content(move |_, cx| {
                         let t = cx.theme();
                         div()

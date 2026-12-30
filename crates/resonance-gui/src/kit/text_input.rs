@@ -1103,6 +1103,15 @@ impl RenderOnce for TextInput {
                     state.update(cx, |state, cx| state.mouse_down(event, window, cx));
                 }
             })
+            // gpui keeps focus when empty space is clicked; a text field must let go of it.
+            .on_mouse_down_out({
+                let focus = focus.clone();
+                move |_, window, cx| {
+                    if focus.is_focused(window) {
+                        window.blur(cx);
+                    }
+                }
+            })
             .on_key_down(move |event, window, cx| {
                 if state.update(cx, |state, cx| state.key_down(event, window, cx)) {
                     cx.stop_propagation();

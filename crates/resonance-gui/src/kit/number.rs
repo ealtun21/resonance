@@ -406,25 +406,37 @@ impl RenderOnce for NumberField {
             });
             let on_enter = Rc::clone(&commit);
             let (back, back_again) = (focus.clone(), focus.clone());
-            return field.text_color(t.text).child(
-                TextInput::new(&input)
-                    .bare()
-                    .centered()
-                    .text_role(TextRole::MonoValue)
-                    .select_on_focus()
-                    .on_submit(move |text, window, cx| {
-                        on_enter(text, window, cx);
-                        window.focus(&back, cx);
-                    })
-                    .on_blur(move |text, window, cx| commit(text, window, cx))
-                    .on_cancel(move |window, cx| {
-                        state.update(cx, |state, cx| {
-                            state.editing = false;
-                            cx.notify();
-                        });
-                        window.focus(&back_again, cx);
-                    }),
-            );
+            return field
+                .text_color(t.text)
+                // Keeps the box as wide as it was while the text is typed over it.
+                .child(div().invisible().child(shown))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .px(t.space.s4)
+                        .child(
+                            TextInput::new(&input)
+                                .bare()
+                                .centered()
+                                .text_role(TextRole::MonoValue)
+                                .select_on_focus()
+                                .on_submit(move |text, window, cx| {
+                                    on_enter(text, window, cx);
+                                    window.focus(&back, cx);
+                                })
+                                .on_blur(move |text, window, cx| commit(text, window, cx))
+                                .on_cancel(move |window, cx| {
+                                    state.update(cx, |state, cx| {
+                                        state.editing = false;
+                                        cx.notify();
+                                    });
+                                    window.focus(&back_again, cx);
+                                }),
+                        ),
+                );
         }
         let hover = t.accent_ramp.s700;
         let speed = self.speed.unwrap_or_else(|| range.step());
