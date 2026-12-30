@@ -614,6 +614,8 @@ impl Render for SquigBrowser {
             .flex_col()
             .gap(t.space.s8)
             .h(content_height(window, cx))
+            // Where the window is lower still, every tab shrinks alike.
+            .min_h_0()
             .child(
                 div()
                     .flex()

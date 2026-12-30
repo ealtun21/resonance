@@ -424,6 +424,8 @@ impl Render for ManageTargets {
             .flex_col()
             .gap(t.space.s8)
             .h(content_height(window, cx))
+            // Where the window is lower still, every tab shrinks alike.
+            .min_h_0()
             .child(div().flex_none().child(tabs))
             .child(
                 div()
@@ -446,8 +448,9 @@ impl Render for ManageTargets {
 mod tests {
     use gpui::{AppContext, TestAppContext, px, size};
 
-    use super::{ManageTargets, Tab};
+    use super::{ManageTargets, Tab, open};
     use crate::dialogs::squig::tests::{asked, hear_catalogue, session};
+    use crate::pages::equalize::reference::ReferenceBar;
     use crate::testing;
 
     #[gpui::test]
@@ -461,6 +464,27 @@ mod tests {
         let asked = asked(&requests);
         assert!(asked.contains(&"target JM-1".to_owned()), "{asked:?}");
         assert_eq!(asked.len(), 2, "{asked:?}");
+    }
+
+    #[gpui::test]
+    fn the_tab_row_stays_put_on_every_tab(cx: &mut TestAppContext) {
+        let (session, _requests) = session();
+        let (app, _bar, cx) = testing::open(cx, session, ReferenceBar::new);
+        for (width, height) in [(700.0, 500.0), (900.0, 700.0), (1400.0, 900.0)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.update(|window, cx| open(&app, window, cx));
+            cx.run_until_parked();
+            hear_catalogue(&app, cx);
+            let first = testing::bounds(cx, "dialog-manage-targets");
+            // The tabs have the focus after the search field: walk them by keyboard.
+            cx.simulate_keystrokes("shift-tab right");
+            for _ in 0..2 {
+                cx.run_until_parked();
+                assert_eq!(testing::bounds(cx, "dialog-manage-targets"), first);
+                cx.simulate_keystrokes("right");
+            }
+            cx.update(crate::kit::dialog::close);
+        }
     }
 
     #[gpui::test]
