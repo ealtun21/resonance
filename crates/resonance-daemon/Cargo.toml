@@ -87,10 +87,16 @@ assets = [
     { source = "contrib/systemd/resonanced.service", dest = "/usr/lib/systemd/user/resonanced.service", mode = "644" },
     { source = "LICENSE", dest = "/usr/share/licenses/resonance/LICENSE", mode = "644" },
     { source = "README.md", dest = "/usr/share/doc/resonance/README.md", mode = "644" },
+    { source = "crates/resonance-gui/assets/fonts/*LICENSE*", dest = "/usr/share/licenses/resonance/", mode = "644" },
+    { source = "crates/resonance-gui/assets/icons/LICENSE-phosphor.txt", dest = "/usr/share/licenses/resonance/", mode = "644" },
 ]
 
 [package.metadata.generate-rpm.requires]
 pipewire = "*"
+# The GUI opens these at run time, so rpm does not find them by itself.
+libwayland-client = "*"
+vulkan-loader = "*"
+fontconfig = "*"
 
 [lints]
 workspace = true
