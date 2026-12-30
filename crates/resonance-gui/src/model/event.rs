@@ -48,6 +48,17 @@ impl Changes {
     pub(crate) const fn is_empty(self) -> bool {
         self.0 == 0
     }
+
+    /// Whether any flag of `other` is set.
+    pub(crate) const fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    /// These flags with those of `other` cleared.
+    #[must_use]
+    pub(crate) const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
 }
 
 impl BitOr for Changes {
