@@ -117,6 +117,7 @@ pub(crate) struct Prefs {
     /// The A/B slot the edits belong to. The daemon keeps the stored sounds while the GUI
     /// is closed, so a new run must not store into the wrong one.
     pub(crate) edited_slot: AbSlot,
+    pub(crate) maximized: bool,
     // a table must come last in TOML
     pub(crate) window_size: Option<WindowSize>,
     pub(crate) tuned: Option<Tuned>,
@@ -139,6 +140,7 @@ impl Default for Prefs {
             tune_tab: TuneTab::default(),
             tour_seen: false,
             edited_slot: AbSlot::A,
+            maximized: false,
             window_size: None,
             tuned: None,
         }
@@ -265,6 +267,7 @@ fn from_table(mut table: toml::Table) -> Prefs {
         tune_tab: take(t, "tune_tab", d.tune_tab),
         tour_seen: take(t, "tour_seen", d.tour_seen),
         edited_slot: take(t, "edited_slot", d.edited_slot),
+        maximized: take(t, "maximized", d.maximized),
         window_size: take(t, "window_size", d.window_size).filter(|s: &WindowSize| {
             [s.width, s.height]
                 .iter()
@@ -402,6 +405,7 @@ mod tests {
             tune_tab: TuneTab::ByEar,
             tour_seen: true,
             edited_slot: AbSlot::B,
+            maximized: true,
             window_size: Some(WindowSize {
                 width: 1240.0,
                 height: 760.5,

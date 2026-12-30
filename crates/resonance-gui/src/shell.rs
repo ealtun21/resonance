@@ -401,18 +401,22 @@ impl Shell {
     /// Keep the size of the window in the settings, for the next start.
     pub(crate) fn remember_size(window: &mut Window, cx: &mut Context<Self>) {
         cx.observe_window_bounds(window, |this, window, cx| {
-            // shortcut: a maximised window comes back at its restored size, not
-            // maximised; store the state as well if that is missed.
-            let (WindowBounds::Windowed(bounds)
-            | WindowBounds::Maximized(bounds)
-            | WindowBounds::Fullscreen(bounds)) = window.window_bounds();
+            let (bounds, maximized) = match window.window_bounds() {
+                WindowBounds::Maximized(bounds) => (bounds, true),
+                WindowBounds::Windowed(bounds) | WindowBounds::Fullscreen(bounds) => {
+                    (bounds, false)
+                }
+            };
             let size = Some(WindowSize {
                 width: bounds.size.width.into(),
                 height: bounds.size.height.into(),
             });
-            if this.app.model(cx).prefs().window_size != size {
+            let prefs = this.app.model(cx).prefs();
+            if (prefs.window_size, prefs.maximized) != (size, maximized) {
                 this.app.update(cx, |session| {
-                    session.model.update_prefs(|prefs| prefs.window_size = size);
+                    session.model.update_prefs(|prefs| {
+                        (prefs.window_size, prefs.maximized) = (size, maximized);
+                    });
                 });
             }
         })
