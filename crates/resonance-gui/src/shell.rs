@@ -6,17 +6,15 @@ mod status_bar;
 mod top_bar;
 
 use gpui::{
-    AnyView, App, AppContext, Context, Div, ElementId, Entity, EntityId, FocusHandle, Focusable,
-    IntoElement, KeyBinding, Render, Role, SharedString, Stateful, StyleRefinement, Window,
-    WindowBounds, actions, div, prelude::*,
+    AnyView, App, AppContext, Context, Div, ElementId, Entity, FocusHandle, Focusable, IntoElement,
+    KeyBinding, Render, Role, SharedString, Stateful, Window, WindowBounds, actions, div,
+    prelude::*,
 };
 
 use crate::app::AppHandle;
 use crate::dialogs::{self, confirm};
 use crate::icons::{Icon, icon};
-use crate::kit::{
-    self, DialogLayer, FocusNext, FocusPrev, Spinner, TextInputState, ToastTone, chrome, dialog,
-};
+use crate::kit::{self, DialogLayer, FocusNext, FocusPrev, Spinner, ToastTone, chrome, dialog};
 use crate::model::browser::{ExportSource, Purpose};
 use crate::model::event::Changes;
 use crate::model::library::QuitDecision;
@@ -178,23 +176,7 @@ pub(crate) struct Shell {
 impl Shell {
     pub(crate) fn new(app: AppHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         bind_keys(cx);
-        // The page is drawn from its cache, which knows the page's own changes only. A text
-        // field is state of its own.
-        let shell = cx.weak_entity();
-        cx.observe_new::<TextInputState>(move |_, _, cx| {
-            let shell = shell.clone();
-            cx.observe_self(move |_, cx| {
-                if let Some(shell) = shell.upgrade() {
-                    let page = shell.read(cx).page_id(cx);
-                    App::notify(cx, page);
-                }
-            })
-            .detach();
-        })
-        .detach();
         app.subscribe_in(window, cx, |this, changes, window, cx| {
-            let page = this.page_id(cx);
-            App::notify(cx, page);
             let shown = Changes::STATE
                 | Changes::PROFILES
                 | Changes::CONNECTION
@@ -297,10 +279,6 @@ impl Shell {
             Page::Presets => self.presets.clone().into(),
             Page::Setup => self.setup.clone().into(),
         }
-    }
-
-    fn page_id(&self, cx: &App) -> EntityId {
-        self.page_view(self.app.read(cx).page()).entity_id()
     }
 
     /// Give the keyboard to the page on screen, so that its shortcuts work. A dialog in
@@ -579,11 +557,7 @@ impl Shell {
     fn page_area(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let area = div().flex_1().min_w_0().min_h_0();
         match self.body(cx) {
-            Body::Page(page) => area.child(
-                // The levels in the status bar redraw the window, but not the page.
-                self.page_view(page)
-                    .cached(StyleRefinement::default().size_full()),
-            ),
+            Body::Page(page) => area.child(self.page_view(page)),
             Body::Connecting => area
                 .flex()
                 .items_center()

@@ -1,5 +1,7 @@
 //! The status bar: what the audio runs on, the levels, and what just happened.
 
+use std::time::Duration;
+
 use gpui::{Context, Div, Hsla, IntoElement, Render, Task, Window, div, prelude::*};
 
 use crate::app::{AppHandle, Meters};
@@ -11,6 +13,9 @@ use crate::theme::{ActiveTheme, TextRole, TextStyleExt};
 /// DSP load from which the figure is drawn as a warning, and as too much.
 const LOAD_HIGH: f32 = 0.5;
 const LOAD_TOO_HIGH: f32 = 0.8;
+/// The figures change this often at the most: faster ones cannot be read, and each change
+/// redraws the window. The clip light does not wait.
+const FIGURES_EVERY: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Load {
@@ -63,6 +68,8 @@ impl Readout {
 pub(super) struct StatusBar {
     app: AppHandle,
     shown: Readout,
+    /// Runs while the figures shown are too new to be replaced.
+    waiting: Option<Task<()>>,
     /// The error that a toast shows now, which is then not repeated here.
     toasted: Option<(String, Task<()>)>,
     #[cfg(test)]
@@ -75,23 +82,38 @@ impl StatusBar {
             Changes::STATE | Changes::CONNECTION | Changes::STATUS | Changes::PREFS,
             cx,
         );
-        cx.observe(app.meters(), |this, meters, cx| {
-            let readout = Readout::of(meters.read(cx));
-            let redraw = this
-                .shown
-                .differs_on_screen(&readout, this.app.read(cx).mode());
-            this.shown = readout;
-            if redraw {
-                cx.notify();
-            }
-        })
-        .detach();
+        cx.observe(app.meters(), |this, _, cx| this.follow_meters(cx))
+            .detach();
         Self {
             app,
             shown: Readout::default(),
+            waiting: None,
             toasted: None,
             #[cfg(test)]
             draws: 0,
+        }
+    }
+
+    fn follow_meters(&mut self, cx: &mut Context<Self>) {
+        let readout = Readout::of(self.app.meters().read(cx));
+        let clip_changed = self.shown.clipping != readout.clipping;
+        if self.waiting.is_some() && !clip_changed {
+            return;
+        }
+        let redraw = self
+            .shown
+            .differs_on_screen(&readout, self.app.read(cx).mode());
+        self.shown = readout;
+        if redraw {
+            // Looks again afterwards, so that the last figures are not missed.
+            self.waiting = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(FIGURES_EVERY).await;
+                let _closed = this.update(cx, |this, cx| {
+                    this.waiting = None;
+                    this.follow_meters(cx);
+                });
+            }));
+            cx.notify();
         }
     }
 

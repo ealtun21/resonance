@@ -518,18 +518,6 @@ fn shift_tab_starts_at_the_end_and_a_page_shortcut_starts_in_the_page(cx: &mut T
 }
 
 #[gpui::test]
-fn the_page_cache_does_not_hold_back_what_is_typed(cx: &mut TestAppContext) {
-    let (_app, _shell, cx) = shell(cx, Session::sample());
-    click(cx, "rail-presets");
-    click(cx, "save-current");
-    // The note under the field goes away with the first letter.
-    let empty = bounds(cx, "save-field");
-    cx.simulate_input("Evening");
-    cx.run_until_parked();
-    assert_ne!(bounds(cx, "save-field"), empty);
-}
-
-#[gpui::test]
 fn the_bar_keeps_the_names_or_their_icons(cx: &mut TestAppContext) {
     let (_app, _shell, cx) = shell(cx, Session::sample());
     let mut at = |width: f32| {
@@ -570,10 +558,29 @@ fn meters_redraw_the_status_bar_only_when_it_shows_them(cx: &mut TestAppContext)
     let before = level(cx, 0.1);
     assert_eq!(level(cx, 0.2), before);
 
-    cx.update(|_, cx| app.update(cx, |session| session.set_mode(UiMode::Advanced)));
+    cx.update(|_, cx| {
+        app.update(cx, |session| {
+            session.set_mode(UiMode::Advanced);
+            // A page without meters of its own, which would redraw the window.
+            session.go_to(Page::Presets);
+        });
+    });
     cx.run_until_parked();
+    let settle = |cx: &mut VisualTestContext| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, cx| shell.status.read(cx).draws)
+    };
+    settle(cx);
     let before = level(cx, 0.3);
-    assert!(level(cx, 0.4) > before);
+    // Figures that follow at once wait for each other, and the last one is shown.
+    assert_eq!(level(cx, 0.4), before);
+    assert_eq!(level(cx, 0.6), before);
+    assert_eq!(settle(cx), before + 1);
+    settle(cx);
+    assert_eq!(settle(cx), before + 1);
+    assert_eq!(level(cx, 0.6), before + 1);
 }
 
 #[gpui::test]
