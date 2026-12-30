@@ -1,0 +1,251 @@
+#!/usr/bin/env bash
+# testd: a throwaway resonanced in a podman container with its own PipeWire, for testing clients.
+set -euo pipefail
+
+DEV=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)
+ROOT=$(cd -- "$DEV/../.." && pwd)
+BASE_IMAGE=localhost/resonance-e2e-linux
+IMAGE=localhost/resonance-gui-test
+SESSION=${UI_SESSION:-main}
+NAME=rsn-testd-$SESSION
+
+die() { printf 'testd: %s\n' "$*" >&2; exit 1; }
+
+# Podman keeps images and state under the XDG directories: it must not see a session's.
+podman() { env -u XDG_RUNTIME_DIR -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME podman "$@"; }
+
+# Sets RT CFG DATA CACHE FILES SOCK, refusing anything that belongs to the real session.
+session_env() {
+    if [[ -x $DEV/ui ]]; then
+        # Read in a subshell: 'ui env' also changes things this script must keep.
+        local out dirs
+        out=$(env -u UI_GPU "$DEV/ui" env) || die "'ui env' failed"
+        dirs=$(eval "$out" && printf '%s\n' "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME")
+        { read -r XDG_RUNTIME_DIR && read -r XDG_CONFIG_HOME && read -r XDG_DATA_HOME && read -r XDG_CACHE_HOME; } <<<"$dirs"
+    fi
+    local var
+    for var in XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME; do
+        [[ ${!var:-} == /* ]] || die "$var must be set to an absolute session directory"
+    done
+    RT=$(realpath -m -- "$XDG_RUNTIME_DIR")
+    CFG=$(realpath -m -- "$XDG_CONFIG_HOME")
+    DATA=$(realpath -m -- "$XDG_DATA_HOME")
+    CACHE=$(realpath -m -- "$XDG_CACHE_HOME")
+    # A directory equal to or above a real one would expose it.
+    [[ /run/user/$(id -u)/ != "${RT%/}"/* ]] || die "refusing the real runtime directory: $RT"
+    [[ $(realpath -m -- "$HOME/.config")/ != "${CFG%/}"/* ]] || die "refusing the real config directory: $CFG"
+    [[ $(realpath -m -- "$HOME/.local/share")/ != "${DATA%/}"/* ]] || die "refusing the real data directory: $DATA"
+    SOCK=$RT/resonance.sock
+    [[ $(realpath -m -- "$SOCK") != "/run/user/$(id -u)/resonance.sock" ]] || die "refusing the real daemon socket"
+    SOCK=$XDG_RUNTIME_DIR/resonance.sock # unresolved: a short link keeps it within the socket limit
+    ((${#SOCK} < 108)) || die "socket path is too long: $SOCK"
+    FILES=$DATA/testd-files
+}
+
+# The host-built CLI with a clean environment, so nothing of the desktop session leaks in.
+cli() {
+    case ${1:-} in
+        daemon | tray) die "'$1' manages host services and processes: not allowed here" ;;
+        verify) die "'verify' opens host audio devices: not allowed here" ;;
+    esac
+    env -i PATH="$PATH" HOME="$FILES" XDG_RUNTIME_DIR="${SOCK%/*}" XDG_CONFIG_HOME="$CFG" \
+        XDG_DATA_HOME="$DATA" XDG_CACHE_HOME="$CACHE" RESONANCE_SOCKET="$SOCK" \
+        "$ROOT/target/debug/resonance" "$@"
+}
+
+state() { podman container inspect -f '{{.State.Status}}' "$NAME" 2>/dev/null || echo absent; }
+
+own_container() {
+    [[ $(state) == absent ]] && return
+    local owner
+    owner=$(podman container inspect -f '{{index .Config.Labels "testd.runtime"}}' "$NAME")
+    [[ $owner == "$RT" ]] || die "$NAME belongs to another state directory ($owner)"
+}
+
+containerfile() {
+    printf '%s\n' "FROM $BASE_IMAGE" \
+        "RUN pacman -Syu --noconfirm --needed pipewire-audio && pacman -Scc --noconfirm"
+}
+
+build() {
+    # shortcut: the image is rebuilt only when this recipe changes; 'podman rmi' it to refresh packages.
+    local want have
+    want=$(containerfile | sha256sum | cut -c1-16)
+    have=$(podman image inspect -f '{{index .Labels "testd.recipe"}}' "$IMAGE" 2>/dev/null || true)
+    "${TESTD_CARGO:-cargo}" build --manifest-path "$ROOT/Cargo.toml" -p resonance-daemon -p resonance-cli
+    [[ $want == "$have" ]] && return
+    podman image exists "$BASE_IMAGE" || podman build -t "$BASE_IMAGE" "$ROOT/contrib/e2e/linux"
+    local empty
+    empty=$(mktemp -d)
+    containerfile | podman build -t "$IMAGE" --label "testd.recipe=$want" -f - "$empty"
+    rmdir "$empty"
+}
+
+# Runs inside the container, after the image entrypoint has started PipeWire.
+# shellcheck disable=SC2016
+INSIDE='
+set -eu
+sink() {
+    pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=$1 node.description=$1 media.class=Audio/Sink object.linger=true audio.channels=$2 audio.position=[$3] monitor.channel-volumes=false }" >/dev/null
+}
+sink Speakers 2 "FL FR"
+sink Headphones 2 "FL FR"
+default=Speakers
+if [ "$LAYOUT" = surround ]; then
+    sink Surround 6 "FL FR FC LFE RL RR"
+    default=Surround
+    export RESONANCE_CHANNELS=6
+fi
+i=0
+until pw-metadata 0 default.audio.sink 2>/dev/null | grep -q "\"$default\""; do
+    pw-metadata 0 default.configured.audio.sink "{ \"name\": \"$default\" }" >/dev/null
+    i=$((i + 1))
+    [ "$i" -lt 50 ] || { echo "default sink was not accepted" >&2; exit 1; }
+    sleep 0.1
+done
+play() {
+    while cat "$FILES/$2"; do :; done 2>/dev/null |
+        pw-cat --playback --raw --format s16 --rate 48000 --channels 2 \
+            -P "{ application.name=\"$1\" application.process.binary=$3 node.name=$3 }" - &
+}
+play "Test Music" noise-loud.raw music
+play "Test Browser" noise-soft.raw browser
+exec /rsn/resonanced
+'
+
+copy_fixtures() {
+    mkdir -p "$FILES"
+    cp -- "$DEV"/fixtures/* "$FILES/"
+    # Uniform noise at about -26 and -38 dBFS peak: s16 samples, one second, looped.
+    python3 -I - "$FILES" <<'PY'
+import array, random, sys
+for name, peak in (("noise-loud", 1600), ("noise-soft", 400)):
+    samples = array.array("h", (random.randint(-peak, peak) for _ in range(96000)))
+    with open(f"{sys.argv[1]}/{name}.raw", "wb") as out:
+        samples.tofile(out)
+PY
+}
+
+start() {
+    local layout=stereo
+    case ${1:-} in
+        '') ;;
+        --surround) layout=surround ;;
+        *) die "usage: testd start [--surround]" ;;
+    esac
+    own_container
+    if [[ $(state) == running ]]; then
+        local running
+        running=$(podman container inspect -f '{{index .Config.Labels "testd.layout"}}' "$NAME")
+        [[ $running == "$layout" ]] || die "$NAME is running as $running: 'testd stop' first"
+    else
+        [[ -x $ROOT/target/debug/resonanced && -x $ROOT/target/debug/resonance ]] &&
+            podman image exists "$IMAGE" || die "run 'testd build' first"
+        ! cli status >/dev/null 2>&1 || die "something else already answers on $SOCK"
+        mkdir -p "$RT" "$CFG" "$DATA"
+        chmod 700 "$RT"
+        copy_fixtures
+        [[ $(state) == absent ]] || podman rm "$NAME" >/dev/null
+        podman run -d --name "$NAME" --network none --security-opt label=disable \
+            --label "testd.runtime=$RT" --label "testd.layout=$layout" \
+            -v "$RT:/run/e2e" -v "$CFG:$CFG" -v "$DATA:$DATA" -v "$ROOT/target/debug:/rsn:ro" \
+            -e "XDG_CONFIG_HOME=$CFG" -e "XDG_DATA_HOME=$DATA" -e "FILES=$FILES" -e "LAYOUT=$layout" \
+            "$IMAGE" sh -c "$INSIDE" >/dev/null
+    fi
+    local i apps
+    for ((i = 0; i < 100; i++)); do
+        [[ $(state) == running ]] || break
+        if apps=$(cli apps 2>/dev/null) && [[ $apps == *"Test Music"* && $apps == *"Test Browser"* ]]; then
+            echo "testd: $NAME ready ($layout), socket $SOCK, files $FILES"
+            return
+        fi
+        sleep 0.2
+    done
+    podman logs --tail 30 "$NAME" >&2
+    die "daemon did not come up"
+}
+
+stop() {
+    [[ $(state) != absent ]] || return 0
+    local run f
+    run=$(podman container inspect -f '{{index .Config.Labels "testd.runtime"}}' "$NAME")
+    [[ -n $run ]] || die "$NAME was not started by testd"
+    podman stop -t 5 "$NAME" >/dev/null
+    podman rm "$NAME" >/dev/null
+    for f in resonance.sock pipewire-0 pipewire-0.lock pipewire-0-manager pipewire-0-manager.lock; do
+        rm -f -- "$run/$f"
+    done
+}
+
+seed() {
+    local layout=()
+    case ${1:-} in
+        '') ;;
+        --reset)
+            [[ $(podman container inspect -f '{{index .Config.Labels "testd.layout"}}' "$NAME" 2>/dev/null) != surround ]] || layout=(--surround)
+            stop
+            [[ ! -d $CFG/resonance ]] || find "$CFG/resonance" -xdev -type f -delete
+            ;;
+        *) die "usage: testd seed [--reset]" ;;
+    esac
+    [[ $(state) == running ]] || start "${layout[@]}"
+    own_container
+    copy_fixtures
+
+    cli reset
+    cli load "$FILES/rumble-cut.txt"
+    cli save "Rumble cut"
+    cli reset
+    cli load "$FILES/bass-shelf.txt"
+    cli save "Bass boost"
+    cli reset
+    cli load "$FILES/pop.fac"
+    cli save "Pop"
+    # Loading anything but a .fac leaves effects switched off, and the CLI cannot switch them on.
+    cli set bass 70
+    cli set ambience 35
+    cli save "Late night"
+    cli reset
+    cli ir "$FILES/impulse.wav"
+    cli set crossfeed 30
+    cli save "Room IR"
+    cli ir off
+    cli reset
+    cli load "$FILES/headphone-correction.txt"
+    cli band-scope 3 mid
+    cli band-dyn 7 -30 -4
+    cli save "Headphone correction"
+    cli map "Headphone correction"
+    cli profile "Headphone correction"
+    echo "testd: seeded 6 profiles and 1 device mapping"
+}
+
+status() {
+    echo "container $NAME: $(state)"
+    [[ $(state) == running ]] || return 1
+    own_container
+    cli status || die "daemon not reachable on $SOCK"
+    cli devices
+    cli sinks
+    cli apps
+    echo "PipeWire nodes inside the container:"
+    podman exec -e XDG_RUNTIME_DIR=/run/e2e "$NAME" pw-cli ls Node | grep -E 'id [0-9]+|node\.name'
+}
+
+usage="usage: testd build | start [--surround] | seed [--reset] | cli <args...> | status | logs [lines] | stop"
+cmd=${1:-}
+[[ $# -eq 0 ]] || shift
+case $cmd in
+    build) build ;;
+    stop) stop ;;
+    start | seed | cli | status)
+        session_env
+        "$cmd" "$@"
+        ;;
+    logs)
+        session_env
+        own_container
+        podman logs --tail "${1:-40}" "$NAME"
+        ;;
+    *) die "$usage" ;;
+esac
