@@ -620,7 +620,7 @@ fn paint_spectrum(
         return;
     }
     let pitch = bounds.size.width / count as f32;
-    let (quiet, loud) = (Tint::Spectrum.alpha(), Tint::Selection.alpha());
+    let (quiet, loud) = (Tint::Spectrum.alpha(), Tint::Segment.alpha());
     let round = Corners {
         top_left: t.radius.track,
         top_right: t.radius.track,
@@ -730,6 +730,8 @@ struct Plot {
     drawn: Drawn,
     /// The plot rectangle of the last paint, for the pointer.
     area: Bounds<Pixels>,
+    /// Where the last paint began: children placed by hand count from here.
+    origin: Point<Pixels>,
     /// When the pending step of the axis glide or the morph was asked for.
     stepping: Option<Instant>,
 }
@@ -768,6 +770,7 @@ impl Plot {
             revision: 0,
             drawn: Drawn::default(),
             area: Bounds::default(),
+            origin: Point::default(),
             stepping: None,
         }
     }
@@ -1259,7 +1262,9 @@ impl Plot {
                 let plot = plot.clone();
                 move |bounds, window, cx| {
                     let area = plot_area(bounds, cx.theme());
-                    plot.update(cx, |this, _| this.area = area);
+                    plot.update(cx, |this, _| {
+                        (this.area, this.origin) = (area, bounds.origin)
+                    });
                     window.insert_hitbox(bounds, HitboxBehavior::Normal)
                 }
             },
@@ -1350,6 +1355,22 @@ impl Plot {
                 .rounded(t.radius.control)
                 .children(rows),
         )
+    }
+
+    /// A hover target on the node under the pointer: it carries the node's tooltip.
+    fn node_tip(&self, t: &Tokens, cx: &App) -> Option<impl IntoElement + use<>> {
+        let index = self.hover.filter(|_| self.gesture == Gesture::Idle)?;
+        let at = self.frame().node(self.band(index, cx)?) - self.origin;
+        let reach = t.space.s14;
+        let target = div()
+            .id(("node-tip", index))
+            .debug_selector(|| "graph-node-tip".into())
+            .absolute()
+            .left(at.x - reach)
+            .top(at.y - reach)
+            .size(reach * 2.0);
+        let name = format!("Band {}", index + 1);
+        Some(kit::with_tooltip(target, Some(name.into()), cx))
     }
 
     /// The visible range with a way back to the full one.
@@ -1501,6 +1522,7 @@ impl Render for Plot {
             .size_full()
             .overflow_hidden()
             .child(Self::surface(cx))
+            .children(self.node_tip(&t, cx))
             .children(self.legend(&t, window, cx))
             .child(self.tour_pill(&t, cx))
             .children(self.zoom_readout(&t, cx))

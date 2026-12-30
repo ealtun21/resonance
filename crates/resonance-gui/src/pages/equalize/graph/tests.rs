@@ -557,10 +557,14 @@ fn the_pointer_lights_the_node_under_it(cx: &mut TestAppContext) {
     let node = bench.node(2);
     bench.cx.simulate_mouse_move(node, None, Modifiers::none());
     assert_eq!(hover(&bench), Some(2));
+    // Its tooltip hangs on a target around the node.
+    let tip = bounds(bench.cx, "graph-node-tip");
+    assert!(tip.contains(&node) && tip.size.width < px(40.0));
     bench
         .cx
         .simulate_mouse_move(node + offset(0.0, 60.0), None, Modifiers::none());
     assert_eq!(hover(&bench), None);
+    assert!(!shown(bench.cx, "graph-node-tip"));
 }
 
 #[gpui::test]
