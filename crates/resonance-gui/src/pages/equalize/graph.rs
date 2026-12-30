@@ -834,11 +834,17 @@ impl Plot {
     fn node_at(&self, at: Point<Pixels>, cx: &App) -> Option<usize> {
         let model = self.app.model(cx);
         let frame = self.frame();
+        // The reach of a node grows with the zoom: measure the plot at 100 %.
+        let (scale, size) = (f64::from(cx.theme().scale), frame.size());
+        let size = PlotSize {
+            width: size.width / scale,
+            height: size.height / scale,
+        };
         pick(
             &model.state()?.bands,
             model.selected_band().map(|(index, _)| index),
             &frame.axes,
-            frame.size(),
+            size,
             frame.unit(at),
         )
     }

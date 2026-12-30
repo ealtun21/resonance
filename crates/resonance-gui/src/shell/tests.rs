@@ -20,6 +20,7 @@ use crate::model::service::{ServiceAction, ServiceEvent};
 use crate::model::session::Session;
 use crate::model::worker::DaemonEvent;
 use crate::testing::{self, bounds, click, press, shown};
+use crate::theme::ActiveTheme;
 
 fn shell(
     cx: &mut TestAppContext,
@@ -403,6 +404,54 @@ fn meters_redraw_the_status_bar_only_when_it_shows_them(cx: &mut TestAppContext)
     cx.run_until_parked();
     let before = level(cx, 0.3);
     assert!(level(cx, 0.4) > before);
+}
+
+#[gpui::test]
+fn the_zoom_keys_work_everywhere_and_stop_at_the_limits(cx: &mut TestAppContext) {
+    let (app, shell, cx) = shell(cx, Session::sample());
+    let press = |cx: &mut VisualTestContext, key: &'static str| {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        let percent = cx.read(|cx| app.model(cx).prefs().zoom.percent());
+        assert_eq!(cx.read(|cx| cx.theme().scale), f32::from(percent) / 100.0);
+        percent
+    };
+    let (larger, smaller) = (with_modifier!("="), with_modifier!("-"));
+    let reset = with_modifier!("0");
+    let rail = bounds(cx, "rail-mixer").size;
+    assert_eq!(press(cx, larger), 110);
+    assert_eq!(
+        cx.read(|cx| app.model(cx).status().map(|status| status.text.clone()))
+            .as_deref(),
+        Some("Zoom 110 %")
+    );
+    assert_eq!(press(cx, with_modifier!("+")), 120);
+    assert!(bounds(cx, "rail-mixer").size.width > rail.width * 1.15);
+    for _ in 0..12 {
+        press(cx, larger);
+    }
+    assert_eq!(press(cx, larger), 200);
+    assert_eq!(press(cx, reset), 100);
+    for _ in 0..5 {
+        press(cx, smaller);
+    }
+    assert_eq!(press(cx, smaller), 70);
+    assert_eq!(press(cx, reset), 100);
+
+    // In a dialog, which grows too, and while typing a name in one.
+    shell.update_in(cx, |shell, window, cx| shell.open(Opened::Help, window, cx));
+    cx.run_until_parked();
+    let before = bounds(cx, "dialog-help").size.width;
+    assert_eq!(press(cx, smaller), 90);
+    assert!(bounds(cx, "dialog-help").size.width < before * 0.92);
+    cx.simulate_keystrokes("escape");
+    let offered = app.clone();
+    cx.update(|window, cx| super::save::ask_for_name(&offered, window, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "profile-name"));
+    assert_eq!(press(cx, larger), 100);
+    assert_eq!(press(cx, larger), 110);
+    assert_eq!(press(cx, reset), 100);
 }
 
 actions!(shell_tests, [Probe]);

@@ -211,7 +211,7 @@ impl RenderOnce for Button {
         let t = cx.theme();
         let paint = self.style.paint(t);
         let radius = if self.pill {
-            self.size.height() / 2.0
+            self.size.height(t) / 2.0
         } else {
             self.size.radius(&t.radius)
         };
@@ -234,8 +234,8 @@ impl RenderOnce for Button {
             } else {
                 t.space.s6
             })
-            .h(self.size.height())
-            .px(self.size.pad_x())
+            .h(self.size.height(t))
+            .px(self.size.pad_x(t))
             .rounded(radius)
             .border(t.size.border)
             .border_color(paint.border)

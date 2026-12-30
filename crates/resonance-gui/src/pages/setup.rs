@@ -10,14 +10,15 @@ use resonance_ipc::DaemonState;
 use resonance_ipc::tray::{LeftClick, RECENT_MAX};
 
 use crate::app::AppHandle;
+use crate::icons::Icon;
 use crate::kit::{
-    self, Button, Card, Checkbox, Kicker, Link, NumberField, Pill, ScrollArea, Select, Toggle,
-    ValueRange,
+    self, Button, Card, Checkbox, IconButton, Kicker, Link, NumberField, Pill, ScrollArea, Select,
+    Toggle, ValueRange,
 };
 use crate::model::event::Changes;
 use crate::model::format;
 use crate::model::labels::{self, AdvancedFeature};
-use crate::model::prefs::{Page, Prefs, UiMode};
+use crate::model::prefs::{Page, Prefs, UiMode, Zoom, ZoomStep};
 use crate::model::profiles::Phase;
 use crate::model::service::{ServiceAction, ServiceManager, ServiceSnapshot};
 use crate::theme::{self, ActiveTheme, TextRole, TextStyleExt, Theme};
@@ -208,6 +209,49 @@ impl Setup {
                  from a matugen / pywal colors file.",
                 cx,
             ))
+            .child(self.zoom(cx))
+    }
+
+    fn zoom(&self, cx: &App) -> impl IntoElement + use<> {
+        let t = cx.theme();
+        let zoom = self.app.model(cx).prefs().zoom;
+        let step = |step: ZoomStep| {
+            let app = self.app.clone();
+            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+                app.update(cx, |s| s.zoom(step));
+            }
+        };
+        let mark = |mark: &'static str| div().debug_selector(move || mark.into());
+        kit::FormRow::new("Interface size")
+            .child(
+                mark("zoom-out").child(
+                    IconButton::new("zoom-out", Icon::Minus, "Smaller")
+                        .when(zoom == Zoom::MIN, IconButton::disabled)
+                        .on_click(step(ZoomStep::Out)),
+                ),
+            )
+            .child(
+                // Room for three digits, so that the buttons stay under the pointer.
+                div()
+                    .min_w(t.size.icon_button * 1.5)
+                    .text_center()
+                    .text_spec(t.role(TextRole::MonoControl))
+                    .child(format!("{} %", zoom.percent())),
+            )
+            .child(
+                mark("zoom-in").child(
+                    IconButton::new("zoom-in", Icon::Plus, "Larger")
+                        .when(zoom == Zoom::MAX, IconButton::disabled)
+                        .on_click(step(ZoomStep::In)),
+                ),
+            )
+            .child(
+                mark("zoom-reset").child(
+                    Button::new("zoom-reset", "Reset")
+                        .when(zoom == Zoom::default(), Button::disabled)
+                        .on_click(step(ZoomStep::Reset)),
+                ),
+            )
     }
 
     fn phase(&self, cx: &App) -> Card {
@@ -737,6 +781,22 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(cx.read(theme::current), Theme::Nord);
         assert_eq!(cx.read(|cx| app.model(cx).prefs().theme.clone()), "Nord");
+    }
+
+    #[gpui::test]
+    fn the_interface_size_buttons_zoom_and_reset(cx: &mut TestAppContext) {
+        let (app, _page, cx) = testing::open(cx, Session::sample(), Setup::new);
+        let mut after = |button| {
+            click(cx, button);
+            cx.run_until_parked();
+            let percent = cx.read(|cx| app.model(cx).prefs().zoom.percent());
+            assert_eq!(cx.read(|cx| cx.theme().scale), f32::from(percent) / 100.0);
+            percent
+        };
+        assert_eq!(after("zoom-reset"), 100);
+        assert_eq!(after("zoom-in"), 110);
+        assert_eq!(after("zoom-reset"), 100);
+        assert_eq!(after("zoom-out"), 90);
     }
 
     #[gpui::test]

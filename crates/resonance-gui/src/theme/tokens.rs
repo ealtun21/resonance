@@ -62,6 +62,53 @@ impl Tint {
     }
 }
 
+/// A length, or a few, that grow with the interface.
+trait Scale {
+    fn scaled(self, by: f32) -> Self;
+}
+
+impl Scale for Pixels {
+    fn scaled(self, by: f32) -> Self {
+        self * by
+    }
+}
+
+impl<const N: usize> Scale for [Pixels; N] {
+    fn scaled(self, by: f32) -> Self {
+        self.map(|length| length * by)
+    }
+}
+
+/// Defines a table of lengths that scales as a whole, so that no field is forgotten.
+macro_rules! length_table {
+    (
+        $(#[$meta:meta])*
+        pub(crate) struct $name:ident {
+            $($(#[$doc:meta])* pub(crate) $field:ident: $length:ty,)*
+        }
+    ) => {
+        $(#[$meta])*
+        pub(crate) struct $name {
+            $($(#[$doc])* pub(crate) $field: $length,)*
+        }
+
+        impl Scale for $name {
+            fn scaled(self, by: f32) -> Self {
+                Self { $($field: self.$field.scaled(by),)* }
+            }
+        }
+
+        #[cfg(test)]
+        impl $name {
+            /// Every field with its name.
+            fn lengths(&self) -> Vec<(&'static str, Vec<Pixels>)> {
+                vec![$((stringify!($field), Vec::from(tests::AsSlice::as_lengths(&self.$field))),)*]
+            }
+        }
+    };
+}
+
+length_table! {
 /// Corner radii by role.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Radii {
@@ -82,7 +129,9 @@ pub(crate) struct Radii {
     /// 12: dialogs and the tour card.
     pub(crate) dialog: Pixels,
 }
+}
 
+length_table! {
 /// The gaps and paddings the mockup uses, by their pixel value.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Space {
@@ -108,7 +157,9 @@ pub(crate) struct Space {
     pub(crate) page: Pixels,
     pub(crate) card_gap: Pixels,
 }
+}
 
+length_table! {
 /// Heights of controls and fixed chrome.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Heights {
@@ -128,7 +179,9 @@ pub(crate) struct Heights {
     /// Tallest a dropdown or menu grows before it scrolls.
     pub(crate) menu_max: Pixels,
 }
+}
 
+length_table! {
 /// Fixed sizes of the small parts widgets are drawn from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Sizes {
@@ -211,6 +264,7 @@ pub(crate) struct Sizes {
     pub(crate) setup_card_min_w: Pixels,
     pub(crate) help_w: Pixels,
 }
+}
 
 /// Durations and the easing curve.
 #[derive(Debug, Clone, Copy)]
@@ -230,7 +284,7 @@ pub(crate) struct Motion {
     pub(crate) ease: fn(f32) -> f32,
 }
 
-/// The five control heights of the mockup: 26, 28 (the default), 30, 32 and 34.
+/// The five control heights of the mockup, at 100 % zoom: 26, 28 (the default), 30, 32 and 34.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum ControlSize {
     H26,
@@ -242,24 +296,24 @@ pub(crate) enum ControlSize {
 }
 
 impl ControlSize {
-    pub(crate) const fn height(self) -> Pixels {
-        match self {
+    pub(crate) fn height(self, t: &Tokens) -> Pixels {
+        t.scaled(match self {
             Self::H26 => px(26.0),
             Self::H28 => px(28.0),
             Self::H30 => px(30.0),
             Self::H32 => px(32.0),
             Self::H34 => px(34.0),
-        }
+        })
     }
 
     /// Horizontal padding of a text button of this height.
-    pub(crate) const fn pad_x(self) -> Pixels {
-        match self {
+    pub(crate) fn pad_x(self, t: &Tokens) -> Pixels {
+        t.scaled(match self {
             Self::H26 => px(11.0),
             Self::H28 | Self::H30 => px(12.0),
             Self::H32 => px(14.0),
             Self::H34 => px(16.0),
-        }
+        })
     }
 
     /// 7 up to 28 high, 8 above.
@@ -271,12 +325,12 @@ impl ControlSize {
     }
 
     /// Horizontal padding of a pill of this height.
-    pub(crate) const fn pill_pad_x(self) -> Pixels {
-        match self {
+    pub(crate) fn pill_pad_x(self, t: &Tokens) -> Pixels {
+        t.scaled(match self {
             Self::H28 => px(11.0),
             Self::H26 => px(12.0),
             Self::H30 | Self::H32 | Self::H34 => px(13.0),
-        }
+        })
     }
 
     /// 12 px text, 12.5 on the two tall sizes.
@@ -382,6 +436,8 @@ impl<T: Styled> TextStyleExt for T {}
 /// Everything a widget or page reads. Get it with `cx.theme()`.
 #[derive(Debug, Clone)]
 pub(crate) struct Tokens {
+    /// The interface zoom, 1.0 at 100 %. Every length below already includes it.
+    pub(crate) scale: f32,
     pub(crate) scheme: Scheme,
     /// Window background.
     pub(crate) bg: Hsla,
@@ -587,6 +643,7 @@ impl Tokens {
             Scheme::Light => Srgb::new(20, 24, 40).alpha(0.32),
         };
         Self {
+            scale: 1.0,
             scheme: palette.scheme,
             bg: bg.into(),
             card: card.into(),
@@ -624,6 +681,27 @@ impl Tokens {
             motion: MOTION,
             disabled_opacity: 0.45,
         }
+    }
+
+    /// These tokens, fresh from [`Self::resolve`], for an interface `scale` times as large.
+    /// Hairlines stay one pixel.
+    pub(crate) fn at_scale(self, scale: f32) -> Self {
+        Self {
+            scale,
+            radius: self.radius.scaled(scale),
+            space: self.space.scaled(scale),
+            height: self.height.scaled(scale),
+            size: Sizes {
+                border: self.size.border,
+                ..self.size.scaled(scale)
+            },
+            ..self
+        }
+    }
+
+    /// A length that is not in the tables, at the current zoom.
+    pub(crate) fn scaled(&self, length: Pixels) -> Pixels {
+        length * self.scale
     }
 
     /// The accent at one of the mockup's fixed opacities.
@@ -665,7 +743,7 @@ impl Tokens {
         let n = &self.neutral;
         let ui = |size: f32, weight: FontWeight, line_height: f32, color: Hsla| TextSpec {
             family: Family::Ui,
-            size: px(size),
+            size: self.scaled(px(size)),
             weight,
             line_height,
             tracking: px(0.0),
@@ -673,7 +751,7 @@ impl Tokens {
         };
         let mono = |size: f32, color: Hsla| TextSpec {
             family: Family::Mono,
-            size: px(size),
+            size: self.scaled(px(size)),
             weight: FontWeight::NORMAL,
             line_height: NORMAL_LINE,
             tracking: px(0.0),
@@ -683,7 +761,7 @@ impl Tokens {
             TextRole::Wordmark => ui(14.0, FontWeight::MEDIUM, 1.55, self.text),
             TextRole::Power => ui(13.0, FontWeight::SEMIBOLD, NORMAL_LINE, self.boost),
             TextRole::Kicker => TextSpec {
-                tracking: px(1.4),
+                tracking: self.scaled(px(1.4)),
                 ..ui(11.0, FontWeight::NORMAL, 1.55, n.s400)
             },
             TextRole::Caption => ui(11.0, FontWeight::NORMAL, 1.55, self.text_muted),
@@ -714,22 +792,27 @@ impl Tokens {
 
     /// Popover and menu elevation.
     pub(crate) fn shadow_popover(&self) -> Vec<BoxShadow> {
-        vec![BoxShadow::new(px(0.0), px(6.0), self.shade(0.55, 0.16)).blur_radius(px(18.0))]
+        self.shadow(6.0, 18.0, self.shade(0.55, 0.16))
     }
 
     /// Dialog elevation.
     pub(crate) fn shadow_dialog(&self) -> Vec<BoxShadow> {
-        vec![BoxShadow::new(px(0.0), px(16.0), self.shade(0.65, 0.20)).blur_radius(px(40.0))]
+        self.shadow(16.0, 40.0, self.shade(0.65, 0.20))
     }
 
     /// The soft drop under a large slider knob.
     pub(crate) fn shadow_knob(&self) -> Vec<BoxShadow> {
-        vec![BoxShadow::new(px(0.0), px(2.0), self.shade(0.45, 0.18)).blur_radius(px(8.0))]
+        self.shadow(2.0, 8.0, self.shade(0.45, 0.18))
     }
 
     /// The accent glow around the top-bar slider knob.
     pub(crate) fn shadow_glow(&self) -> Vec<BoxShadow> {
-        vec![BoxShadow::new(px(0.0), px(0.0), self.accent_tint(Tint::Outline)).blur_radius(px(8.0))]
+        self.shadow(0.0, 8.0, self.accent_tint(Tint::Outline))
+    }
+
+    fn shadow(&self, drop: f32, blur: f32, color: Hsla) -> Vec<BoxShadow> {
+        let (drop, blur) = (self.scaled(px(drop)), self.scaled(px(blur)));
+        vec![BoxShadow::new(px(0.0), drop, color).blur_radius(blur)]
     }
 
     fn shade(&self, dark: f32, light: f32) -> Hsla {
@@ -769,6 +852,55 @@ mod tests {
 
     fn srgb(c: Hsla) -> Srgb {
         c.into()
+    }
+
+    pub(super) trait AsSlice {
+        fn as_lengths(&self) -> &[Pixels];
+    }
+
+    impl AsSlice for Pixels {
+        fn as_lengths(&self) -> &[Pixels] {
+            std::slice::from_ref(self)
+        }
+    }
+
+    impl<const N: usize> AsSlice for [Pixels; N] {
+        fn as_lengths(&self) -> &[Pixels] {
+            self
+        }
+    }
+
+    #[test]
+    fn zoom_scales_every_length_but_the_hairline() {
+        let lengths = |t: &Tokens| {
+            [
+                t.radius.lengths(),
+                t.space.lengths(),
+                t.height.lengths(),
+                t.size.lengths(),
+            ]
+            .concat()
+        };
+        let (plain, zoomed) = (Tokens::default(), Tokens::default().at_scale(1.5));
+        let (before, after) = (lengths(&plain), lengths(&zoomed));
+        assert_eq!(before.len(), after.len());
+        for ((name, before), (_, after)) in before.into_iter().zip(after) {
+            let factor = if name == "border" { 1.0 } else { 1.5 };
+            let wanted: Vec<_> = before.iter().map(|length| *length * factor).collect();
+            assert_eq!(after, wanted, "{name}");
+        }
+        for role in [TextRole::Kicker, TextRole::Body, TextRole::MonoAxis] {
+            let (before, after) = (plain.role(role), zoomed.role(role));
+            assert_eq!(after.size, before.size * 1.5, "{role:?}");
+            assert_eq!(after.tracking, before.tracking * 1.5, "{role:?}");
+        }
+        for size in [ControlSize::H26, ControlSize::H34] {
+            assert_eq!(size.height(&zoomed), size.height(&plain) * 1.5);
+            assert_eq!(size.pad_x(&zoomed), size.pad_x(&plain) * 1.5);
+            assert_eq!(size.pill_pad_x(&zoomed), size.pill_pad_x(&plain) * 1.5);
+        }
+        let blur = |t: &Tokens| t.shadow_dialog().first().map(|shadow| shadow.blur_radius);
+        assert_eq!(blur(&zoomed), Some(px(60.0)));
     }
 
     #[test]

@@ -50,10 +50,60 @@ pub(crate) struct WindowSize {
     pub(crate) height: f32,
 }
 
+/// How large the interface is drawn, in percent. Always within the limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "i64")]
+pub(crate) struct Zoom(u16);
+
+impl Zoom {
+    pub(crate) const MIN: Self = Self(70);
+    pub(crate) const MAX: Self = Self(200);
+    const STEP: u16 = 10;
+
+    pub(crate) const fn percent(self) -> u16 {
+        self.0
+    }
+
+    /// The factor every length is multiplied by.
+    pub(crate) fn scale(self) -> f32 {
+        f32::from(self.0) / 100.0
+    }
+
+    #[must_use]
+    pub(crate) fn stepped(self, step: ZoomStep) -> Self {
+        match step {
+            ZoomStep::In => Self((self.0 + Self::STEP).min(Self::MAX.0)),
+            ZoomStep::Out => Self((self.0 - Self::STEP).max(Self::MIN.0)),
+            ZoomStep::Reset => Self::default(),
+        }
+    }
+}
+
+impl Default for Zoom {
+    fn default() -> Self {
+        Self(100)
+    }
+}
+
+impl From<i64> for Zoom {
+    fn from(percent: i64) -> Self {
+        let within = percent.clamp(Self::MIN.0.into(), Self::MAX.0.into());
+        u16::try_from(within).map_or_else(|_| Self::default(), Self)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ZoomStep {
+    In,
+    Out,
+    Reset,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Prefs {
     /// Theme label; the theme module maps unknown labels to its default.
     pub(crate) theme: String,
+    pub(crate) zoom: Zoom,
     pub(crate) ui_mode: UiMode,
     pub(crate) show_slope: bool,
     pub(crate) show_scope: bool,
@@ -77,6 +127,7 @@ impl Default for Prefs {
         Self {
             // The look a fresh install starts with (`Theme::default`).
             theme: "Nocturne".to_owned(),
+            zoom: Zoom::default(),
             ui_mode: UiMode::default(),
             show_slope: false,
             show_scope: false,
@@ -202,6 +253,7 @@ fn from_table(mut table: toml::Table) -> Prefs {
     let d = Prefs::default();
     Prefs {
         theme: take(t, "theme", d.theme),
+        zoom: take(t, "zoom", d.zoom),
         ui_mode: take(t, "ui_mode", d.ui_mode),
         show_slope: take(t, "show_slope", d.show_slope),
         show_scope: take(t, "show_scope", d.show_scope),
@@ -338,6 +390,7 @@ mod tests {
         let dirs = Dirs::new();
         let prefs = Prefs {
             theme: "Matrix".into(),
+            zoom: Zoom(130),
             ui_mode: UiMode::Advanced,
             show_slope: true,
             show_scope: true,
@@ -387,6 +440,23 @@ mod tests {
             ..Prefs::default()
         };
         assert_eq!(prefs, expected);
+    }
+
+    #[test]
+    fn a_wild_zoom_is_clamped_and_a_missing_one_is_100() {
+        let dirs = Dirs::new();
+        for (text, percent) in [
+            ("", 100),
+            ("zoom = 70", 70),
+            ("zoom = 200", 200),
+            ("zoom = 9000000000", 200),
+            ("zoom = 0", 70),
+            ("zoom = -40", 70),
+            ("zoom = \"big\"", 100),
+        ] {
+            dirs.put(text);
+            assert_eq!(dirs.load().prefs.zoom.percent(), percent, "{text}");
+        }
     }
 
     #[test]

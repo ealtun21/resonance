@@ -3,8 +3,8 @@
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, Focusable,
-    IntoElement, KeyDownEvent, KeyUpEvent, Pixels, Render, Role, SharedString, Stateful, Window,
-    div, prelude::*,
+    IntoElement, KeyDownEvent, KeyUpEvent, Pixels, Render, Role, SharedString, Stateful, Styled,
+    Window, div, prelude::*,
 };
 use resonance_ipc::AbSlot;
 
@@ -220,7 +220,7 @@ impl Presets {
 
     // ── Profiles ─────────────────────────────────────────────────────────────
 
-    fn render_profiles(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_profiles(&self, columns: u16, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
         let model = self.app.model(cx);
         let query = self.filter.read(cx).text().trim().to_lowercase();
@@ -261,9 +261,11 @@ impl Presets {
             .kicker(Kicker::new("Profiles"))
             .head_right(note(count, t))
             .flush()
-            .flex_grow(LEFT_SHARE)
-            .flex_shrink_1()
-            .flex_basis(Pixels::ZERO)
+            .when(columns > 1, |card| {
+                card.flex_grow(LEFT_SHARE)
+                    .flex_shrink_1()
+                    .flex_basis(Pixels::ZERO)
+            })
             .min_w_0()
             .child(
                 div()
@@ -1193,6 +1195,7 @@ impl Render for Presets {
         let import = self.render_import(window, cx);
         let t = cx.theme().clone();
         let cx: &Context<Self> = cx;
+        let columns = super::card_columns(window, cx);
         let devices = match self.app.read(cx).mode() {
             UiMode::Simple => None,
             UiMode::Advanced => Some(self.render_devices(cx)),
@@ -1210,16 +1213,20 @@ impl Render for Presets {
                 ScrollArea::new("presets").flex_1().min_h_0().child(
                     div()
                         .flex()
+                        // Two halves of a narrow page cut their contents off.
+                        .when(columns == 1, Styled::flex_col)
                         .gap(t.space.card_gap)
                         .p(t.space.page)
-                        .child(self.render_profiles(cx))
+                        .child(self.render_profiles(columns, cx))
                         .child(
                             div()
                                 .flex()
                                 .flex_col()
-                                .flex_grow(RIGHT_SHARE)
-                                .flex_shrink_1()
-                                .flex_basis(Pixels::ZERO)
+                                .when(columns > 1, |side| {
+                                    side.flex_grow(RIGHT_SHARE)
+                                        .flex_shrink_1()
+                                        .flex_basis(Pixels::ZERO)
+                                })
                                 .min_w_0()
                                 .gap(t.space.card_gap)
                                 .child(import)
