@@ -3,8 +3,8 @@
 use std::ops::RangeInclusive;
 
 use gpui::{
-    App, Context, Div, ElementId, Entity, FocusHandle, Global, IntoElement, Pixels, Render,
-    SharedString, Stateful, Window, div, prelude::*,
+    AnyElement, App, Context, Div, ElementId, Entity, FocusHandle, Global, Hsla, IntoElement,
+    Pixels, Render, SharedString, Stateful, Window, div, prelude::*,
 };
 use resonance_ipc::{AuditionMode, BandAudition, BandDynamics, BandScope, BandState, BandType};
 
@@ -12,7 +12,7 @@ use crate::app::AppHandle;
 use crate::icons::Icon;
 use crate::kit::{
     Badge, Button, Checkbox, Divider, Field, FormRow, IconButton, Kicker, NumberField, Popover,
-    PopoverState, Select, SelectStyle, Tag, TagTone, Toggle, ValueRange, with_tooltip,
+    PopoverState, Select, SelectStyle, Side, Tag, TagTone, Toggle, ValueRange, with_tooltip,
 };
 use crate::model::Model;
 use crate::model::actions::{
@@ -132,6 +132,16 @@ impl DynamicsParam {
         }
     }
 
+    /// Value change per pixel.
+    const fn drag_speed(self) -> f64 {
+        match self {
+            Self::Threshold => 0.5,
+            Self::Range => 0.1,
+            Self::Attack => 1.0,
+            Self::Release => 5.0,
+        }
+    }
+
     const fn get(self, dynamics: &BandDynamics) -> f64 {
         match self {
             Self::Threshold => dynamics.threshold_db,
@@ -184,16 +194,17 @@ fn explained(
 fn opener(
     id: &'static str,
     label: impl Into<SharedString>,
-    color: gpui::Hsla,
+    color: Hsla,
+    help: &'static str,
     state: &Entity<PopoverState>,
     cx: &App,
 ) -> Button {
-    let caret = if state.read(cx).is_open() {
-        Icon::CaretUp
+    let button = Button::new(id, label).mono(color);
+    if state.read(cx).is_open() {
+        button.trailing_icon(Icon::CaretUp)
     } else {
-        Icon::CaretDown
-    };
-    Button::new(id, label).mono(color).trailing_icon(caret)
+        button.trailing_icon(Icon::CaretDown).tooltip(help)
+    }
 }
 
 fn popover_body(title: &'static str, t: &Tokens) -> Div {
@@ -220,27 +231,29 @@ fn dynamics_body(app: &AppHandle, index: usize, cx: &App) -> Div {
             });
         }
     });
-    let rows = dynamics.into_iter().flat_map(|dynamics| {
-        DynamicsParam::ALL.map(|param| {
-            let field = NumberField::new(param.label(), param.get(&dynamics), param.range())
-                .decimals(param.decimals())
-                .unit(param.unit())
-                .min_width(value_width(10, t))
-                .label(param.label())
-                .when(param == DynamicsParam::Range, NumberField::signed)
-                .when(matches!(param, DynamicsParam::Release), |field| {
-                    field.drag_speed(5.0)
-                });
-            FormRow::new(param.label()).child(as_gesture(field, app, move |model, value| {
-                let current = model
-                    .state()
-                    .and_then(|state| state.bands.get(index)?.dynamics);
-                if let Some(mut dynamics) = current {
-                    param.set(&mut dynamics, value);
-                    model.set_band_dynamics(index, Some(dynamics));
-                }
-            }))
-        })
+    // Shown while it is off too, so the card keeps its size under the pointer.
+    let shown = dynamics.unwrap_or(BandDynamics::DEFAULT);
+    let rows = DynamicsParam::ALL.map(|param| {
+        let field = NumberField::new(param.label(), param.get(&shown), param.range())
+            .decimals(param.decimals())
+            .unit(param.unit())
+            .drag_speed(param.drag_speed())
+            .min_width(value_width(10, t))
+            .label(param.label())
+            .when(param == DynamicsParam::Range, NumberField::signed);
+        let row = FormRow::new(param.label());
+        if dynamics.is_none() {
+            return row.child(field.disabled());
+        }
+        row.child(as_gesture(field, app, move |model, value| {
+            let current = model
+                .state()
+                .and_then(|state| state.bands.get(index)?.dynamics);
+            if let Some(mut dynamics) = current {
+                param.set(&mut dynamics, value);
+                model.set_band_dynamics(index, Some(dynamics));
+            }
+        }))
     });
     popover_body("Dynamics", t)
         .w(t.size.tooltip_max_w)
@@ -384,7 +397,7 @@ impl BandEditor {
             )
     }
 
-    fn slope(&self, index: usize, band: &BandState, cx: &App) -> impl IntoElement + use<> {
+    fn slope(&self, index: usize, band: &BandState, cx: &App) -> AnyElement {
         let width = value_width(12, cx.theme());
         let select = |selected| {
             Select::new("band-slope", selected)
@@ -399,31 +412,23 @@ impl BandEditor {
                 "Slope is for shelves and pass filters",
                 select(None).disabled(),
                 cx,
-            );
+            )
+            .into_any_element();
         }
         let chosen = SLOPES.iter().position(|slope| *slope == band.slope_db_oct);
-        explained(
-            "slope",
-            "Filter slope",
-            select(chosen)
-                .items(SLOPES.map(|slope| format!("{slope} dB/oct")))
-                .on_change(self.on(move |model, choice: &usize| {
-                    if let Some(slope) = SLOPES.get(*choice) {
-                        model.set_band_slope(index, *slope);
-                    }
-                })),
-            cx,
-        )
+        select(chosen)
+            .items(SLOPES.map(|slope| format!("{slope} dB/oct")))
+            .on_change(self.on(move |model, choice: &usize| {
+                if let Some(slope) = SLOPES.get(*choice) {
+                    model.set_band_slope(index, *slope);
+                }
+            }))
+            .into_any_element()
     }
 
-    fn scope(&self, index: usize, band: &BandState, cx: &App) -> impl IntoElement + use<> {
-        explained(
-            "scope",
-            "Part of the stereo image this band works on",
-            Select::new(
-                "band-scope",
-                SCOPES.iter().position(|scope| *scope == band.scope),
-            )
+    fn scope(&self, index: usize, band: &BandState, cx: &App) -> Select {
+        let chosen = SCOPES.iter().position(|scope| *scope == band.scope);
+        Select::new("band-scope", chosen)
             .kind(SelectStyle::MonoQuiet)
             .label("Stereo scope")
             .items(SCOPES.map(BandScope::full))
@@ -432,9 +437,7 @@ impl BandEditor {
                 if let Some(scope) = SCOPES.get(*choice) {
                     model.set_band_scope(index, *scope);
                 }
-            })),
-            cx,
-        )
+            }))
     }
 
     fn dynamics(
@@ -443,7 +446,7 @@ impl BandEditor {
         band: &BandState,
         window: &mut Window,
         cx: &mut App,
-    ) -> gpui::AnyElement {
+    ) -> AnyElement {
         if !band.band_type.uses_dynamics() {
             return Button::new("band-dynamics-unused", "Dyn")
                 .mono(cx.theme().text_muted)
@@ -457,12 +460,12 @@ impl BandEditor {
         let t = cx.theme();
         let armed = band.dynamics.is_some();
         let color = if armed { t.accent } else { t.neutral.s400 };
-        let trigger = opener("band-dynamics", "Dyn", color, &state, cx)
-            .tooltip(DYNAMICS_HELP)
+        let trigger = opener("band-dynamics", "Dyn", color, DYNAMICS_HELP, &state, cx)
             .when(armed, Button::primary);
         let app = self.app.clone();
         Popover::new(("dynamics", index), trigger)
             .state(&state)
+            .side(Side::Above)
             .content(move |_, cx| dynamics_body(&app, index, cx))
             .into_any_element()
     }
@@ -486,12 +489,19 @@ impl BandEditor {
             window.use_keyed_state(("channels-open", index), cx, |_, cx| PopoverState::new(cx));
         let t = cx.theme();
         let color = first.map_or(t.neutral.s400, |channel| t.channel_color(channel));
-        let trigger = opener("band-channels", label, color, &state, cx)
-            .tooltip("Channels this band works on");
+        let trigger = opener(
+            "band-channels",
+            label,
+            color,
+            "Channels this band works on",
+            &state,
+            cx,
+        );
         let app = self.app.clone();
         Some(
             Popover::new(("channels", index), trigger)
                 .state(&state)
+                .side(Side::Above)
                 .content(move |_, cx| channels_body(&app, index, cx)),
         )
     }
@@ -506,14 +516,15 @@ impl BandEditor {
     ) -> Option<Div> {
         let model = self.app.model(cx);
         let hint = model.band_hint(index);
-        let shows = |feature| model.shows(feature);
-        let (slope, scope, dynamics, channels) = (
-            shows(AdvancedFeature::Slope),
-            shows(AdvancedFeature::Scope),
-            shows(AdvancedFeature::Dynamics),
-            shows(AdvancedFeature::Channels),
-        );
-        if !(slope || scope || dynamics || channels || hint.is_some()) {
+        let slope = model
+            .shows(AdvancedFeature::Slope)
+            .then(|| self.slope(index, band, cx));
+        let stereo = model
+            .shows(AdvancedFeature::Scope)
+            .then(|| self.scope(index, band, cx));
+        let dynamics = model.shows(AdvancedFeature::Dynamics);
+        let channels = model.shows(AdvancedFeature::Channels);
+        if slope.is_none() && stereo.is_none() && !dynamics && !channels && hint.is_none() {
             return None;
         }
         let (gap, between) = (cx.theme().space.s10, cx.theme().space.s8);
@@ -524,8 +535,8 @@ impl BandEditor {
             .items_center()
             .gap(between)
             .child(div().absolute().left(-gap).child(Divider::vertical()))
-            .when(slope, |group| group.child(self.slope(index, band, cx)))
-            .when(scope, |group| group.child(self.scope(index, band, cx)))
+            .children(slope)
+            .children(stereo)
             .when(dynamics, |group| {
                 group.child(self.dynamics(index, band, window, cx))
             })
@@ -765,7 +776,7 @@ mod tests {
         let (app, _editor, cx) = testing::open(cx, Session::sample(), BandEditor::new);
         cx.update(|_, cx| {
             app.update(cx, |session| {
-                session.model.set_band_type(0, BandType::Notch)
+                session.model.set_band_type(0, BandType::Notch);
             });
         });
         cx.run_until_parked();

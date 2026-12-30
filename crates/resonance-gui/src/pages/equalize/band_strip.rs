@@ -147,8 +147,8 @@ impl Render for BandStrip {
                     )
                 })
         });
-        // The scroll area clips: it reaches into the page margin so that focus rings and
-        // the scrollbar have room, and the chips still line up with the card.
+        // The scroll area clips: it reaches into the margins around it so that focus rings
+        // and the scrollbar have room, and the chips still line up with the card.
         let (room, below) = (t.space.s5, t.space.s10);
         div()
             .debug_selector(|| "equalize-band-strip".into())
@@ -173,7 +173,9 @@ impl Render for BandStrip {
                 ScrollArea::new("band-chips")
                     .horizontal()
                     .track(&self.scroll)
-                    .m(-room)
+                    .mt(-room)
+                    .ml(-room)
+                    .mb(-below)
                     .child(
                         div()
                             .flex()
