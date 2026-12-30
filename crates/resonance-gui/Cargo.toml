@@ -34,5 +34,9 @@ anyhow = { workspace = true }
 # squig.link measurement downloader (background thread).
 ureq = { workspace = true }
 
+[dev-dependencies]
+# Headless test windows with simulated mouse and keyboard, for the kit's interaction tests.
+gpui = { version = "=0.3.0", default-features = false, features = ["wayland", "x11", "test-support"] }
+
 [lints]
 workspace = true

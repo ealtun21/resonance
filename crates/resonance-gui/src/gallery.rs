@@ -2130,4 +2130,33 @@ mod tests {
         assert_eq!(parse_size("0x900"), None);
         assert_eq!(parse_size("widexhigh"), None);
     }
+
+    /// Lays out and paints every specimen in a headless window: catches a widget that
+    /// panics or a theme that fails to resolve, not how anything looks.
+    #[gpui::test]
+    fn every_specimen_draws_in_every_theme(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            theme::init(Theme::default(), cx).expect("fonts");
+            crate::kit::init(cx);
+        });
+        let (gallery, cx) = cx.add_window_view(Gallery::new);
+        for theme in Theme::ALL {
+            cx.update(|window, cx| {
+                theme::set_theme(theme, cx);
+                window.refresh();
+            });
+            cx.run_until_parked();
+            assert_eq!(cx.update(|_, cx| theme::current(cx)), theme);
+        }
+        // Every tab stop on the page takes focus without trouble.
+        for _ in 0..400 {
+            cx.simulate_keystrokes("tab");
+        }
+        // The open dialog and toast draw too.
+        gallery.update_in(cx, |_, window, cx| {
+            dialog::open(Dialog::new("Delete the profile?"), window, cx);
+            dialog::toast("Profile exported", ToastTone::Success, cx);
+        });
+        cx.run_until_parked();
+    }
 }

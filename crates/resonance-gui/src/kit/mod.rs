@@ -46,6 +46,8 @@ mod popover;
 mod scroll;
 mod select;
 mod slider;
+#[cfg(test)]
+mod tests;
 mod text_input;
 mod toggle;
 
