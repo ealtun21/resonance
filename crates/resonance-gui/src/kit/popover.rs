@@ -173,6 +173,16 @@ pub(crate) fn dismiss(window: &mut Window, cx: &mut App) {
     }
 }
 
+/// Whether the popover that is open belongs to the control at `trigger`.
+pub(super) fn is_open_at(trigger: Bounds<Pixels>, cx: &App) -> bool {
+    cx.try_global::<Active>()
+        .and_then(|active| active.0.as_ref()?.upgrade())
+        .is_some_and(|state| {
+            let state = state.read(cx);
+            state.open && state.anchor.contains(&trigger.center())
+        })
+}
+
 /// Interaction state of one popover.
 pub(crate) struct PopoverState {
     open: bool,

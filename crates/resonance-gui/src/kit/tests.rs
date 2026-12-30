@@ -2408,6 +2408,79 @@ fn a_list_row_shows_text_that_is_cut_off_in_a_tooltip(cx: &mut TestAppContext) {
     assert!(shows(cx, 38.0), "the second line is cut off");
 }
 
+#[gpui::test]
+fn a_tooltip_makes_way_for_what_its_control_opened(cx: &mut TestAppContext) {
+    let (_host, cx) = host(
+        cx,
+        |_, cx| cx.new(DialogLayer::new),
+        |layer, _, _| {
+            let trigger = |name: &'static str| Button::new(name, name).tooltip("What it does");
+            div()
+                .size_full()
+                .p(px(100.0))
+                .flex()
+                .items_start()
+                .gap(px(100.0))
+                .child(marked(
+                    "menu",
+                    Menu::new("menu", trigger("Menu")).item(MenuItem::new("Item")),
+                ))
+                .child(marked(
+                    "popover",
+                    Popover::new("popover", trigger("Popover")).content(|_, _| {
+                        marked("inside", Button::new("inside", "Inside").tooltip("Help"))
+                    }),
+                ))
+                .child(marked(
+                    "dialog",
+                    trigger("Dialog")
+                        .on_click(|_, window, cx| dialog::open(Dialog::new("Title"), window, cx)),
+                ))
+                .child(layer.clone())
+                .into_any_element()
+        },
+    );
+    let delay = cx.update(|_, cx| cx.theme().motion.tooltip_delay);
+    let shows = |cx: &mut VisualTestContext, at: Point<Pixels>| {
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.executor().advance_clock(delay * 2);
+        cx.run_until_parked();
+        cx.debug_bounds("tooltip").is_some()
+    };
+    let away = point(px(5.0), px(400.0));
+    let aside = |at: Point<Pixels>| at + point(px(2.0), px(0.0));
+    for control in ["menu", "popover", "dialog"] {
+        let at = center(cx, control);
+        assert!(shows(cx, at), "{control}: at rest");
+        cx.simulate_click(at, Modifiers::none());
+        assert!(!shows(cx, aside(at)), "{control}: after the press");
+        assert!(!shows(cx, away), "{control}: away");
+        assert!(!shows(cx, at), "{control}: back while it is open");
+        if control == "popover" {
+            let inside = center(cx, "inside");
+            assert!(shows(cx, inside), "a tooltip in the card");
+        }
+        cx.simulate_keystrokes("escape");
+
+        // Pressed before the tooltip had time to show.
+        assert!(!shows(cx, away));
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.executor().advance_clock(delay / 2);
+        cx.simulate_click(at, Modifiers::none());
+        cx.executor().advance_clock(delay * 2);
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("tooltip").is_none(),
+            "{control}: quick press"
+        );
+        cx.simulate_keystrokes("escape");
+
+        assert!(!shows(cx, away));
+        assert!(shows(cx, at), "{control}: closed again");
+        assert!(!shows(cx, away));
+    }
+}
+
 /// A dialog body that shows where it is.
 struct Marker;
 
