@@ -54,8 +54,16 @@ const TEST: &[Row] = &[
 
 const VALUES: &[Row] = &[
     (&["Drag"], "change a slider or number"),
-    (&["Scroll wheel", "Arrows"], "one step"),
-    (&["Shift+Scroll wheel", "Shift+Arrows"], "fine step"),
+    (
+        &["Scroll wheel"],
+        "scroll the page; over a slider or number, change it by one step instead when you have \
+         clicked or tabbed to it, or when the page has nothing to scroll",
+    ),
+    (&["Arrows"], "one step"),
+    (
+        &["Shift+Scroll wheel", "Shift+Arrows"],
+        "fine step, where the number shows one",
+    ),
     (&["PageUp", "PageDown"], "ten steps"),
     (&["Home", "End"], "lowest or highest value"),
     (&["Double-click"], "reset a slider; type into a number"),
@@ -83,8 +91,17 @@ const NODES: &[Row] = &[
 const VIEW: &[Row] = &[
     (&["Scroll wheel"], "zoom frequencies around the pointer"),
     (&["Shift+left-drag"], "zoom to the dragged range"),
-    (&["Reset zoom button"], "back to the full 20 Hz–20 kHz view"),
+    (
+        &["Click the round arrow"],
+        "back to the full 20 Hz–20 kHz view; it is next to the zoomed range",
+    ),
     (&["Click legend entry"], "show or hide that curve"),
+];
+
+const TOUR: &[Row] = &[
+    (&["Right", "Enter"], "next step"),
+    (&["Left"], "step before"),
+    (&["Esc"], "end the tour"),
 ];
 
 const CHIPS: &[Row] = &[
@@ -289,6 +306,7 @@ impl Render for Help {
                     .child(keys("EQ graph — bands", NODES, cx))
                     .child(keys("EQ graph — view", VIEW, cx))
                     .child(keys("Band chips", CHIPS, cx))
+                    .child(keys("Tour of the graph", TOUR, cx))
                     .child(reference),
             );
         div()
@@ -328,7 +346,7 @@ mod tests {
 
     #[test]
     fn every_bound_key_has_a_row() {
-        let listed: Vec<&str> = [KEYBOARD, PRESETS, TEST, VALUES, NODES, VIEW, CHIPS]
+        let listed: Vec<&str> = [KEYBOARD, PRESETS, TEST, VALUES, NODES, VIEW, CHIPS, TOUR]
             .into_iter()
             .flatten()
             .flat_map(|(choices, _)| choices.iter().copied())
