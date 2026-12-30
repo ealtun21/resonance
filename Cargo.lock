@@ -6675,6 +6675,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "hound",
+ "image",
  "log",
  "postcard",
  "resonance-autoeq",

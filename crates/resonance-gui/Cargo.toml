@@ -25,6 +25,9 @@ resonance-autoeq = { path = "../resonance-autoeq" }
 gpui = { version = "=0.3.0", default-features = false, features = ["wayland", "x11"] }
 # `font-kit` is the macOS text system: without it gpui draws no text there.
 gpui_platform = { version = "=0.3.0", features = ["wayland", "x11", "font-kit"] }
+# PNG encoder for `--dump-iconset` and the pixel type of the X11 window icon. gpui
+# already pulls the crate in, so only the `png` feature is new.
+image = { version = "0.25", default-features = false, features = ["png"] }
 # Worker thread -> UI channel (gpui re-exports none), gpui's log output, text input cursor movement.
 async-channel = "2"
 log = "0.4"
