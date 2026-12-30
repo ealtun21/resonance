@@ -640,3 +640,134 @@ impl Render for CaptureName {
             .w_full()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use gpui::{TestAppContext, VisualTestContext, px, size};
+    use resonance_reference::reference::TargetSel;
+
+    use super::{AutoEq, Control, ReferenceBar, fit, short_name};
+    use crate::app::AppHandle;
+    use crate::model::reference::RefOption;
+    use crate::model::session::Session;
+    use crate::testing;
+
+    const FIXTURE: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../contrib/dev/fixtures/measurement.txt"
+    );
+
+    fn is_on(app: &AppHandle, option: RefOption, cx: &VisualTestContext) -> bool {
+        cx.read(|cx| app.read(cx).reference().is_on(option))
+    }
+
+    fn measured() -> Session {
+        let mut session = Session::sample();
+        if !session.reference().is_on(RefOption::Enabled) {
+            session.reference_mut().toggle(RefOption::Enabled);
+        }
+        session.load_measurement(Path::new(FIXTURE));
+        session
+    }
+
+    #[test]
+    fn the_least_used_controls_leave_first() {
+        let all: Vec<_> = [
+            Control::Customize,
+            Control::Raw,
+            Control::Normalize,
+            Control::AutoEq,
+        ]
+        .map(|control| (control, px(50.0)))
+        .into();
+        let kept = |available: f32| fit(&all, px(100.0), px(30.0), px(available));
+        assert_eq!(kept(300.0).len(), 4);
+        assert_eq!(
+            kept(299.0),
+            [Control::Customize, Control::Raw, Control::AutoEq]
+        );
+        assert_eq!(kept(180.0), [Control::AutoEq]);
+        assert!(kept(0.0).is_empty());
+    }
+
+    #[test]
+    fn long_names_are_cut_between_characters() {
+        assert_eq!(short_name("Sennheiser HD600"), "Sennheiser HD600");
+        assert_eq!(short_name("ßßßßßßßßßßßßßßßßßßßßß"), "ßßßßßßßßßßßßßßßßßßßß…");
+    }
+
+    #[gpui::test]
+    fn the_master_pill_brings_the_controls(cx: &mut TestAppContext) {
+        let (app, _bar, cx) = testing::open(cx, Session::sample(), ReferenceBar::new);
+        cx.simulate_resize(size(px(2000.0), px(700.0)));
+        let before = is_on(&app, RefOption::Enabled, cx);
+        assert_eq!(testing::shown(cx, "ref-target"), before);
+        testing::click(cx, "ref-master");
+        assert_eq!(is_on(&app, RefOption::Enabled, cx), !before);
+        assert_eq!(testing::shown(cx, "ref-target"), !before);
+    }
+
+    #[gpui::test]
+    fn a_measurement_brings_its_view_pills(cx: &mut TestAppContext) {
+        let (app, _bar, cx) = testing::open(cx, measured(), ReferenceBar::new);
+        cx.simulate_resize(size(px(2000.0), px(700.0)));
+        for (selector, option) in [
+            ("ref-raw", RefOption::Raw),
+            ("ref-bounds", RefOption::Bounds),
+            ("ref-normalize", RefOption::Normalize),
+        ] {
+            let before = is_on(&app, option, cx);
+            testing::click(cx, selector);
+            assert_eq!(is_on(&app, option, cx), !before, "{selector}");
+        }
+        app_clear(&app, cx);
+        assert!(!testing::shown(cx, "ref-raw"));
+    }
+
+    fn app_clear(app: &AppHandle, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| app.update(cx, Session::clear_measurement));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_target_is_picked_by_typing(cx: &mut TestAppContext) {
+        let (app, _bar, cx) = testing::open(cx, measured(), ReferenceBar::new);
+        cx.simulate_resize(size(px(2000.0), px(700.0)));
+        testing::click(cx, "ref-target");
+        cx.simulate_input("harman ie");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            cx.read(|cx| app.read(cx).reference().target_label()),
+            "Harman IE 2019"
+        );
+    }
+
+    #[gpui::test]
+    fn a_narrow_head_collapses_into_a_menu(cx: &mut TestAppContext) {
+        let (_app, _bar, cx) = testing::open(cx, measured(), ReferenceBar::new);
+        cx.simulate_resize(size(px(2400.0), px(700.0)));
+        assert!(!testing::shown(cx, "ref-overflow"));
+        assert!(testing::shown(cx, "ref-normalize"));
+        cx.simulate_resize(size(px(700.0), px(700.0)));
+        assert!(testing::shown(cx, "ref-overflow"));
+        assert!(testing::shown(cx, "ref-measurement"));
+        assert!(!testing::shown(cx, "ref-normalize"));
+    }
+
+    #[test]
+    fn auto_eq_says_what_is_missing() {
+        let reason = |session: &Session| match AutoEq::of(session) {
+            AutoEq::Blocked(reason) => reason.to_string(),
+            AutoEq::Ready => "ready".to_owned(),
+            AutoEq::Running => "running".to_owned(),
+        };
+        assert_eq!(reason(&Session::sample()), "load a measurement first");
+        let mut offline = Session::offline();
+        offline.load_measurement(Path::new(FIXTURE));
+        assert_eq!(reason(&offline), "choose a target first");
+        offline.reference_mut().select_target(TargetSel::Ultra);
+        assert_eq!(reason(&offline), "no daemon connection");
+    }
+}

@@ -189,6 +189,10 @@ impl Customizer {
                     .child(
                         NumberField::new((adjustment.label(), 1_usize), value, range)
                             .signed()
+                            .decimals(match adjustment {
+                                Adjustment::Tilt => 2,
+                                Adjustment::Bass | Adjustment::Ear | Adjustment::Treble => 1,
+                            })
                             .format(move |value| adjustment.format(value))
                             .min_width(t.size.vtrack_h)
                             .label(adjustment.label())
@@ -205,7 +209,7 @@ impl Customizer {
             .into_iter()
             .find(|entry| entry.label == label)
         {
-            manage_targets::remove(&self.app, entry, window, cx);
+            manage_targets::remove(&self.app, &entry, window, cx);
         }
     }
 }
@@ -282,5 +286,44 @@ impl Render for Customizer {
                     .child(import)
                     .children(remove),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Modifiers, TestAppContext, point, px, size};
+    use resonance_reference::reference::TargetSel;
+
+    use super::Customizer;
+    use crate::model::reference::Adjustment;
+    use crate::model::session::Session;
+    use crate::testing;
+
+    #[gpui::test]
+    fn a_slider_bends_the_preview_and_reset_undoes_it(cx: &mut TestAppContext) {
+        let mut session = Session::sample();
+        session.reference_mut().select_target(TargetSel::Ultra);
+        let (app, _page, cx) = testing::open(cx, session, Customizer::new);
+        cx.simulate_resize(size(px(900.0), px(900.0)));
+        let bass = |cx: &gpui::VisualTestContext| {
+            cx.read(|cx| app.read(cx).reference().adjustment(Adjustment::Bass))
+        };
+        assert!(bass(cx).abs() < f64::EPSILON);
+        let track = testing::bounds(cx, "adjust-Bass");
+        cx.simulate_click(
+            point(
+                track.origin.x + track.size.width * 0.8,
+                track.origin.y + px(8.0),
+            ),
+            Modifiers::none(),
+        );
+        assert!(bass(cx) > 6.0, "{}", bass(cx));
+        let bent = cx.read(|cx| {
+            let preview = app.read(cx).reference().customizer_preview(32);
+            preview.is_some_and(|preview| preview.base != preview.adjusted)
+        });
+        assert!(bent);
+        testing::click(cx, "customize-reset");
+        assert!(bass(cx).abs() < f64::EPSILON);
     }
 }

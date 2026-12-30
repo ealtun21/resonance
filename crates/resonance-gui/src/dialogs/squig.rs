@@ -251,6 +251,12 @@ pub(super) fn refresh_button(app: &AppHandle, cx: &App) -> impl IntoElement + us
         .when(busy, Button::disabled)
 }
 
+/// "1 measurement", "2003 measurements".
+pub(super) fn counted(count: usize, noun: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {noun}{plural}")
+}
+
 /// What the downloader is doing or said last (an error of the app first), and a count.
 pub(super) fn status_line(app: &AppHandle, count: String, cx: &App) -> impl IntoElement + use<> {
     let t = cx.theme();
@@ -585,10 +591,7 @@ impl Render for SquigBrowser {
                 )
                 .into_any_element()
         };
-        let count = match self.results.len() {
-            1 => "1 measurement".to_owned(),
-            count => format!("{count} measurements"),
-        };
+        let count = counted(self.results.len(), "measurement");
         div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
@@ -617,5 +620,149 @@ impl Render for SquigBrowser {
             .child(status_line(&self.app, count, cx))
             .child(list)
             .child(sources_footer(&self.app, cx))
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use std::sync::mpsc::Receiver;
+
+    use gpui::{TestAppContext, VisualTestContext, px, size};
+    use resonance_ipc::curve::RefCurve;
+    use resonance_reference::download::{
+        Catalog, DlCmd, DlEvent, Fetched, ModelEntry, SourceMeta, TargetEntry,
+    };
+
+    use super::{counted, open};
+    use crate::app::AppHandle;
+    use crate::model::event::AppEvent;
+    use crate::model::reference::RefEvent;
+    use crate::model::session::Session;
+    use crate::pages::equalize::reference::ReferenceBar;
+    use crate::testing;
+
+    /// A session whose downloads go to the receiver, never to a thread.
+    pub(in crate::dialogs) fn session() -> (Session, Receiver<DlCmd>) {
+        let mut session = Session::sample();
+        let requests = session.reference_mut().fake_downloader();
+        (session, requests)
+    }
+
+    pub(in crate::dialogs) fn hear(app: &AppHandle, event: DlEvent, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            app.update(cx, |session| {
+                session.apply_event(AppEvent::Reference(RefEvent::Download(event)));
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    pub(in crate::dialogs) fn hear_catalogue(app: &AppHandle, cx: &mut VisualTestContext) {
+        let model = |display: &str| ModelEntry {
+            source: "Lab".to_owned(),
+            display: display.to_owned(),
+            file: display.to_owned(),
+            base_url: "https://example.invalid/".to_owned(),
+            kind: "Headphones".to_owned(),
+        };
+        let target = |name: &str| TargetEntry {
+            source: "Lab".to_owned(),
+            name: name.to_owned(),
+            base_url: "https://example.invalid/".to_owned(),
+        };
+        let catalogue = Catalog {
+            sources: vec![SourceMeta {
+                id: "lab".to_owned(),
+                name: "Lab".to_owned(),
+                enabled: true,
+                loaded: true,
+            }],
+            models: ["Aria", "Sennheiser HD600", "Sennheiser HD650"]
+                .map(model)
+                .into(),
+            targets: ["Free Field", "JM-1"].map(target).into(),
+        };
+        hear(app, DlEvent::Catalog(catalogue), cx);
+        hear(app, DlEvent::Busy(false), cx);
+    }
+
+    /// The names of the measurements and targets asked for since the last call.
+    pub(in crate::dialogs) fn asked(requests: &Receiver<DlCmd>) -> Vec<String> {
+        requests
+            .try_iter()
+            .filter_map(|request| match request {
+                DlCmd::Fetch(model) => Some(format!("fetch {}", model.display)),
+                DlCmd::FetchTarget(target) => Some(format!("target {}", target.name)),
+                DlCmd::AddMeasurementTarget(model) => Some(format!("add {}", model.display)),
+                DlCmd::Init
+                | DlCmd::Refresh
+                | DlCmd::SetEnabled(..)
+                | DlCmd::SetAll(_)
+                | DlCmd::SetDefault => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn counts_agree_with_their_noun() {
+        assert_eq!(counted(1, "target curve"), "1 target curve");
+        assert_eq!(counted(0, "measurement"), "0 measurements");
+    }
+
+    #[gpui::test]
+    fn typing_filters_and_enter_fetches_the_marked_row(cx: &mut TestAppContext) {
+        let (session, requests) = session();
+        let (app, _bar, cx) = testing::open(cx, session, ReferenceBar::new);
+        cx.simulate_resize(size(px(900.0), px(700.0)));
+        cx.update(|window, cx| open(&app, window, cx));
+        cx.run_until_parked();
+        hear_catalogue(&app, cx);
+        assert!(testing::shown(cx, "result-2"));
+        cx.simulate_input("hd 6");
+        assert!(testing::shown(cx, "result-1"));
+        assert!(!testing::shown(cx, "result-2"));
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(asked(&requests), ["fetch Sennheiser HD650"]);
+        cx.simulate_input("zzz");
+        assert!(testing::shown(cx, "no-results"));
+    }
+
+    #[gpui::test]
+    fn a_click_fetches_and_the_dialog_closes_when_it_arrives(cx: &mut TestAppContext) {
+        let (session, requests) = session();
+        let (app, _bar, cx) = testing::open(cx, session, ReferenceBar::new);
+        cx.simulate_resize(size(px(1200.0), px(900.0)));
+        cx.update(|window, cx| open(&app, window, cx));
+        cx.run_until_parked();
+        hear_catalogue(&app, cx);
+        testing::click(cx, "result-1");
+        assert_eq!(asked(&requests), ["fetch Sennheiser HD600"]);
+
+        hear(&app, DlEvent::Status("no channel data".to_owned()), cx);
+        hear(&app, DlEvent::Busy(false), cx);
+        assert!(
+            testing::shown(cx, "dialog-squig"),
+            "a failure keeps it open"
+        );
+        assert!(testing::shown(cx, "download-status"));
+
+        testing::click(cx, "result-1");
+        let fetched = Fetched {
+            name: "Sennheiser HD600".to_owned(),
+            iem: false,
+            left: RefCurve::from_points(vec![(20.0, 80.0), (20_000.0, 80.0)]),
+            right: None,
+        };
+        hear(&app, DlEvent::Fetched(fetched), cx);
+        hear(&app, DlEvent::Busy(false), cx);
+        assert!(!testing::shown(cx, "dialog-squig"));
+        assert_eq!(
+            cx.read(|cx| app
+                .read(cx)
+                .reference()
+                .measurement_name()
+                .map(str::to_owned)),
+            Some("Sennheiser HD600".to_owned())
+        );
     }
 }

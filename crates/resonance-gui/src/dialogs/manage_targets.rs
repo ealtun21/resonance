@@ -10,8 +10,8 @@ use gpui::{
 use resonance_reference::reference::LibEntry;
 
 use super::squig::{
-    Item, Results, content_height, models, no_results, refresh_button, report, request_catalogue,
-    sources_footer, status_line,
+    Item, Results, content_height, counted, models, no_results, refresh_button, report,
+    request_catalogue, sources_footer, status_line,
 };
 use crate::app::AppHandle;
 use crate::icons::Icon;
@@ -35,7 +35,7 @@ pub(crate) fn open(app: &AppHandle, window: &mut Window, cx: &mut App) {
 }
 
 /// Hide a built-in target at once; ask before a user's file is deleted for good.
-pub(super) fn remove(app: &AppHandle, entry: LibEntry, window: &mut Window, cx: &mut App) {
+pub(super) fn remove(app: &AppHandle, entry: &LibEntry, window: &mut Window, cx: &mut App) {
     let take_out = {
         let (app, label) = (app.clone(), entry.label.clone());
         move |_: &mut Window, cx: &mut App| {
@@ -301,7 +301,7 @@ impl ManageTargets {
                         label: entry.label.clone(),
                         builtin: entry.builtin,
                     };
-                    remove(&app, entry, window, cx);
+                    remove(&app, &entry, window, cx);
                 });
             ListRow::new(("target", index), title)
                 .trailing(Tag::new(tag))
@@ -336,52 +336,50 @@ impl Render for ManageTargets {
             .on_change(cx.listener(|this, index: &usize, window, cx| {
                 this.show_tab(*index, window, cx);
             }));
-        let controls =
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(t.space.s8)
-                .map(|row| match self.search() {
-                    Some(search) => {
-                        let placeholder = match self.tab {
-                            Tab::Targets | Tab::Yours => "target curve name…",
-                            Tab::Measurements => "headphone or IEM…",
-                        };
-                        row.child(
-                            SearchBox::new(search)
-                                .placeholder(placeholder)
+        let controls = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(t.space.s8)
+            .map(|row| {
+                if let Some(search) = self.search() {
+                    let placeholder = match self.tab {
+                        Tab::Targets | Tab::Yours => "target curve name…",
+                        Tab::Measurements => "headphone or IEM…",
+                    };
+                    row.child(
+                        SearchBox::new(search)
+                            .placeholder(placeholder)
+                            .size(ControlSize::H32)
+                            .flex_1()
+                            .min_w_0()
+                            .on_change(cx.listener(|this, _, _, cx| this.search_changed(cx))),
+                    )
+                    .child(refresh_button(&self.app, cx))
+                } else {
+                    let label = match self.app.read(cx).reference().hidden_target_count() {
+                        0 => "Reset to defaults".to_owned(),
+                        hidden => format!("Reset to defaults ({hidden} hidden)"),
+                    };
+                    let app = self.app.clone();
+                    row.child(
+                        div().debug_selector(|| "reset-library".into()).child(
+                            Button::new("reset", label)
+                                .icon(Icon::ArrowCounterClockwise)
                                 .size(ControlSize::H32)
-                                .flex_1()
-                                .min_w_0()
-                                .on_change(cx.listener(|this, _, _, cx| this.search_changed(cx))),
-                        )
-                        .child(refresh_button(&self.app, cx))
-                    }
-                    None => {
-                        let label = match self.app.read(cx).reference().hidden_target_count() {
-                            0 => "Reset to defaults".to_owned(),
-                            hidden => format!("Reset to defaults ({hidden} hidden)"),
-                        };
-                        let app = self.app.clone();
-                        row.child(
-                            div().debug_selector(|| "reset-library".into()).child(
-                                Button::new("reset", label)
-                                    .icon(Icon::ArrowCounterClockwise)
-                                    .size(ControlSize::H32)
-                                    .tooltip("Un-hide every built-in / generated target")
-                                    .on_click(move |_, _, cx| {
-                                        app.update(cx, |session| {
-                                            session.reference_mut().reset_library();
-                                        });
-                                    }),
-                            ),
-                        )
-                    }
-                });
+                                .tooltip("Un-hide every built-in / generated target")
+                                .on_click(move |_, _, cx| {
+                                    app.update(cx, |session| {
+                                        session.reference_mut().reset_library();
+                                    });
+                                }),
+                        ),
+                    )
+                }
+            });
         let count = match self.tab {
-            Tab::Targets => format!("{} target curves", self.results.len()),
-            Tab::Measurements => format!("{} measurements", self.results.len()),
+            Tab::Targets => counted(self.results.len(), "target curve"),
+            Tab::Measurements => counted(self.results.len(), "measurement"),
             Tab::Yours => String::new(),
         };
         let body = div()
@@ -407,5 +405,48 @@ impl Render for ManageTargets {
                 .child(sources_footer(&self.app, cx)),
             Tab::Yours => body.child(self.library(cx)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, px, size};
+
+    use super::{ManageTargets, Tab};
+    use crate::dialogs::squig::tests::{asked, hear_catalogue, session};
+    use crate::testing;
+
+    #[gpui::test]
+    fn targets_are_asked_for_once_each(cx: &mut TestAppContext) {
+        let (session, requests) = session();
+        let (app, _page, cx) = testing::open(cx, session, ManageTargets::new);
+        cx.simulate_resize(size(px(900.0), px(800.0)));
+        hear_catalogue(&app, cx);
+        testing::click(cx, "add-1");
+        testing::click(cx, "add-0");
+        let asked = asked(&requests);
+        assert!(asked.contains(&"target JM-1".to_owned()), "{asked:?}");
+        assert_eq!(asked.len(), 2, "{asked:?}");
+    }
+
+    #[gpui::test]
+    fn a_built_in_target_hides_and_comes_back(cx: &mut TestAppContext) {
+        let (session, _requests) = session();
+        let (app, page, cx) = testing::open(cx, session, ManageTargets::new);
+        cx.simulate_resize(size(px(900.0), px(900.0)));
+        cx.update(|window, cx| {
+            page.update(cx, |page, cx| {
+                page.show_tab(Tab::Yours as usize, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let hidden = |cx: &gpui::VisualTestContext| {
+            cx.read(|cx| app.read(cx).reference().hidden_target_count())
+        };
+        assert_eq!(hidden(cx), 0);
+        testing::click(cx, "remove-0");
+        assert_eq!(hidden(cx), 1);
+        testing::click(cx, "reset-library");
+        assert_eq!(hidden(cx), 0);
     }
 }
