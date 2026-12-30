@@ -7,7 +7,7 @@ use gpui::{
 
 use super::{OnClick, focus_handle, focus_ring, with_tooltip};
 use crate::icons::{Icon, icon};
-use crate::theme::{ActiveTheme, ControlSize, TextStyleExt, Tint, Tokens};
+use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint, Tokens};
 
 /// How loud a button is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -87,6 +87,7 @@ pub(crate) struct Button {
     size: ControlSize,
     leading: Option<Icon>,
     trailing: Option<Icon>,
+    mono: Option<Hsla>,
     full_width: bool,
     disabled: bool,
     tooltip: Option<SharedString>,
@@ -102,6 +103,7 @@ impl Button {
             size: ControlSize::default(),
             leading: None,
             trailing: None,
+            mono: None,
             full_width: false,
             disabled: false,
             tooltip: None,
@@ -150,6 +152,13 @@ impl Button {
         self
     }
 
+    /// Shows the label as a value: mono text in `color`, for a button that opens a setting.
+    #[must_use]
+    pub(crate) const fn mono(mut self, color: Hsla) -> Self {
+        self.mono = Some(color);
+        self
+    }
+
     #[must_use]
     pub(crate) const fn full_width(mut self) -> Self {
         self.full_width = true;
@@ -184,7 +193,13 @@ impl RenderOnce for Button {
         let t = cx.theme();
         let paint = self.style.paint(t);
         let radius = self.size.radius(&t.radius);
-        let glyph = |glyph: Icon| icon(glyph).size(t.size.icon_sm);
+        // A value button stands next to selects: same caret.
+        let glyph_size = if self.mono.is_some() {
+            t.size.icon_xs
+        } else {
+            t.size.icon_sm
+        };
+        let glyph = |glyph: Icon| icon(glyph).size(glyph_size);
         let control = div()
             .id(self.id)
             .relative()
@@ -192,15 +207,23 @@ impl RenderOnce for Button {
             .flex_none()
             .items_center()
             .justify_center()
-            .gap(t.space.s6)
+            .gap(if self.mono.is_some() {
+                t.space.s8
+            } else {
+                t.space.s6
+            })
             .h(self.size.height())
             .px(self.size.pad_x())
             .rounded(radius)
             .border(t.size.border)
             .border_color(paint.border)
             .bg(paint.fill)
-            .text_spec(t.role(self.size.text()))
-            .text_color(paint.text)
+            .text_spec(t.role(if self.mono.is_some() {
+                TextRole::MonoControl
+            } else {
+                self.size.text()
+            }))
+            .text_color(self.mono.unwrap_or(paint.text))
             .whitespace_nowrap()
             .role(Role::Button)
             .aria_label(self.label.clone())

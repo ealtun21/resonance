@@ -22,10 +22,10 @@ pub(crate) const FREQ_HZ: RangeInclusive<f64> = 20.0..=20_000.0;
 pub(crate) const PREAMP_DB: RangeInclusive<f64> = -20.0..=20.0;
 /// Linear; above 1 is a boost.
 pub(crate) const APP_VOLUME: RangeInclusive<f64> = 0.0..=4.0;
-const THRESHOLD_DB: RangeInclusive<f64> = -80.0..=0.0;
-const RANGE_DB: RangeInclusive<f64> = -24.0..=24.0;
-const ATTACK_MS: RangeInclusive<f64> = 0.1..=500.0;
-const RELEASE_MS: RangeInclusive<f64> = 1.0..=5000.0;
+pub(crate) const THRESHOLD_DB: RangeInclusive<f64> = -80.0..=0.0;
+pub(crate) const RANGE_DB: RangeInclusive<f64> = -24.0..=24.0;
+pub(crate) const ATTACK_MS: RangeInclusive<f64> = 0.1..=500.0;
+pub(crate) const RELEASE_MS: RangeInclusive<f64> = 1.0..=5000.0;
 
 const NEW_BAND_FREQ: f64 = 1000.0;
 const NEW_BAND_Q: f64 = 1.4;
@@ -631,6 +631,29 @@ impl Model {
                 .is_some_and(|s| s.channels > 2 || (prefs.per_channel_eq && s.channels == 2)),
         };
         wanted && prefs.ui_mode == UiMode::Advanced
+    }
+
+    /// Like [`Self::advanced_hint`], for what one band does.
+    pub(crate) fn band_hint(&self, index: usize) -> Option<String> {
+        let band = self.band(index)?;
+        let channels = self.state()?.channels;
+        let hidden: Vec<_> = [
+            (
+                AdvancedFeature::Slope,
+                band.band_type.uses_slope() && band.slope_db_oct != DEFAULT_SLOPE,
+            ),
+            (AdvancedFeature::Scope, band.scope != BandScope::Stereo),
+            (AdvancedFeature::Dynamics, band.dynamics.is_some()),
+            (
+                AdvancedFeature::Channels,
+                !band.channels.is_global(channels),
+            ),
+        ]
+        .into_iter()
+        .filter(|(feature, active)| *active && !self.shows(*feature))
+        .map(|(feature, _)| feature)
+        .collect();
+        labels::advanced_hint_label(&hidden)
     }
 
     /// Status bar text for features that are active but hidden.
