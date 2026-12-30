@@ -171,7 +171,7 @@ impl Model {
             return peek.changes.clone();
         }
         match self.saved.get(self.current_profile()?)? {
-            SavedProfile::Ready(saved) => Some(diff(saved, self.state()?)),
+            SavedProfile::Ready(saved) => Some(diff(saved, self.state()?, self.prefs.ui_mode)),
             SavedProfile::Unreadable { .. } => None,
         }
     }

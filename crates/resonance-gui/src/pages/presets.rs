@@ -21,7 +21,7 @@ use crate::model::actions::DeviceRow;
 use crate::model::browser::{ExportSource, Purpose};
 use crate::model::event::Changes;
 use crate::model::format;
-use crate::model::labels::{DevicePresence, bands_meta, device_sub_line, plural_s};
+use crate::model::labels::{DevicePresence, adjustments, bands_meta, device_sub_line, plural_s};
 use crate::model::library::{Action, other_slot, slot_name};
 use crate::model::prefs::UiMode;
 use crate::model::profiles::{Change, NameError, ProfileName, ProfileSummary, SavedProfile};
@@ -174,7 +174,13 @@ impl Presets {
         cx.notify();
     }
 
+    /// A name that cannot be used stays in the field, with what is wrong under it.
     fn commit_rename(&mut self, to: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(problem) = ProfileName::parse(to) {
+            self.app
+                .update(cx, |session| session.model.say_error(problem.to_string()));
+            return;
+        }
         if let Some(Rename { from, .. }) = self.rename.take() {
             window.focus(&self.focus, cx);
             if from != to {
@@ -221,7 +227,7 @@ impl Presets {
 
     // ── Profiles ─────────────────────────────────────────────────────────────
 
-    fn render_profiles(&self, columns: u16, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_profiles(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
         let model = self.app.model(cx);
         let query = self.filter.read(cx).text().trim().to_lowercase();
@@ -262,12 +268,7 @@ impl Presets {
             .kicker(Kicker::new("Profiles"))
             .head_right(note(count, t))
             .flush()
-            .when(columns > 1, |card| {
-                card.flex_grow(LEFT_SHARE)
-                    .flex_shrink_1()
-                    .flex_basis(Pixels::ZERO)
-            })
-            .min_w_0()
+            .flex_none()
             .child(
                 div()
                     .flex()
@@ -447,15 +448,28 @@ impl Presets {
             } else {
                 Icon::BookmarkSimple
             })
-            .meta(profile_meta(model.saved_profile(name), measured))
+            .meta(profile_meta(
+                model.saved_profile(name),
+                measured,
+                self.app.read(cx).mode(),
+            ))
             .when(active, ListRow::active)
             .when(last, ListRow::last)
             .when_some(tag, |row, tag| row.trailing(note(tag, t).flex_none()))
-            .trailing(self.render_profile_menu(&owned, cx))
+            .trailing(
+                self.profile_menu(
+                    "menu",
+                    IconButton::new("more", Icon::DotsThree, "Profile actions").small(),
+                    &owned,
+                    cx,
+                )
+                .align(Align::End),
+            )
             .on_click(cx.listener({
                 let name = owned.clone();
                 move |this, event, window, cx| this.profile_clicked(&name, event, window, cx)
             }));
+        let row = self.profile_menu("context", row, &owned, cx).context();
         let wrapper = div()
             .id(ElementId::Name(format!("hover-{name}").into()))
             .debug_selector(|| format!("profile-{name}"))
@@ -470,7 +484,7 @@ impl Presets {
                 cx.notify();
             }))
             .child(row);
-        let hint = "click = load · double-click = rename";
+        let hint = "click = load · double-click = rename · right-click = more";
         kit::with_tooltip(wrapper, Some(hint.into()), cx).into_any_element()
     }
 
@@ -495,11 +509,14 @@ impl Presets {
         self.run(window, cx, |model| model.load_profile(name));
     }
 
-    fn render_profile_menu(
+    /// What can be done with a profile: behind its "…" button, and on a right click.
+    fn profile_menu(
         &self,
+        id: &'static str,
+        trigger: impl IntoElement,
         name: &SharedString,
         cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> Menu {
         let act = |act: fn(&mut Self, &str, &mut Window, &mut Context<Self>)| {
             let (this, name) = (cx.weak_entity(), name.clone());
             move |window: &mut Window, cx: &mut App| {
@@ -509,45 +526,41 @@ impl Presets {
         };
         let app = self.app.clone();
         let exported = name.to_string();
-        Menu::new(
-            "menu",
-            IconButton::new("more", Icon::DotsThree, "Profile actions").small(),
-        )
-        .align(Align::End)
-        .item(MenuItem::new("Load").icon(Icon::FolderOpen).on_click(act(
-            |this, name, window, cx| {
-                this.run(window, cx, |model| model.load_profile(name));
-            },
-        )))
-        .item(
-            MenuItem::new("Rename")
-                .icon(Icon::Pencil)
-                .on_click(act(Self::start_rename)),
-        )
-        .item(
-            MenuItem::new("Duplicate")
-                .icon(Icon::CopySimple)
-                .on_click(act(|this, name, window, cx| {
-                    this.run(window, cx, |model| model.duplicate_profile(name));
-                })),
-        )
-        .item(
-            MenuItem::new("Export…")
-                .icon(Icon::Export)
-                .on_click(move |window, cx| {
-                    let source = ExportSource::Saved(exported.clone());
-                    file_browser::open(&app, Purpose::Export(source), window, cx);
-                }),
-        )
-        .separator()
-        .item(
-            MenuItem::new("Delete")
-                .icon(Icon::Trash)
-                .danger()
-                .on_click(act(|this, name, window, cx| {
-                    this.run(window, cx, |model| model.delete_profile(name));
-                })),
-        )
+        Menu::new(id, trigger)
+            .item(MenuItem::new("Load").icon(Icon::FolderOpen).on_click(act(
+                |this, name, window, cx| {
+                    this.run(window, cx, |model| model.load_profile(name));
+                },
+            )))
+            .item(
+                MenuItem::new("Rename")
+                    .icon(Icon::Pencil)
+                    .on_click(act(Self::start_rename)),
+            )
+            .item(
+                MenuItem::new("Duplicate")
+                    .icon(Icon::CopySimple)
+                    .on_click(act(|this, name, window, cx| {
+                        this.run(window, cx, |model| model.duplicate_profile(name));
+                    })),
+            )
+            .item(
+                MenuItem::new("Export…")
+                    .icon(Icon::Export)
+                    .on_click(move |window, cx| {
+                        let source = ExportSource::Saved(exported.clone());
+                        file_browser::open(&app, Purpose::Export(source), window, cx);
+                    }),
+            )
+            .separator()
+            .item(
+                MenuItem::new("Delete")
+                    .icon(Icon::Trash)
+                    .danger()
+                    .on_click(act(|this, name, window, cx| {
+                        this.run(window, cx, |model| model.delete_profile(name));
+                    })),
+            )
     }
 
     fn render_rename(rename: &Rename, last: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -555,7 +568,7 @@ impl Presets {
         let typed = rename.input.read(cx).text();
         let hint = match ProfileName::parse(&typed) {
             Ok(name) => cleaned_note(&typed, &name),
-            Err(_) => None,
+            Err(problem) => Some(problem.to_string()),
         }
         .unwrap_or_else(|| "Enter renames, Escape cancels".to_owned());
         let cancel = {
@@ -718,14 +731,22 @@ impl Presets {
                     .read(cx)
                     .reference()
                     .has_profile_measurement(&shown.name);
+                let mode = self.app.read(cx).mode();
+                let (count, phase) = match mode {
+                    UiMode::Simple => (adjustments(bands), None),
+                    UiMode::Advanced => (
+                        format!("{bands} band{}", plural_s(bands)),
+                        Some(summary.phase.label().to_owned()),
+                    ),
+                };
                 let facts = [
-                    Some(format!("{bands} band{}", plural_s(bands))),
+                    Some(count),
                     Some(format!("preamp {}", format::gain(summary.preamp_db))),
-                    Some(summary.phase.label().to_owned()),
+                    phase,
                     summary
                         .convolution
                         .as_ref()
-                        .map(|_| "convolution IR".to_owned()),
+                        .map(|_| convolution_words(mode).to_owned()),
                     (!summary.enabled).then(|| "power off".to_owned()),
                 ];
                 div()
@@ -752,7 +773,7 @@ impl Presets {
                             .children(measured.then(|| {
                                 div()
                                     .text_color(t.accent_ramp.s200)
-                                    .child("measurement bundled")
+                                    .child(measurement_words(mode))
                             })),
                     )
                     .into_any_element()
@@ -1114,7 +1135,22 @@ fn cleaned_note(typed: &str, name: &ProfileName) -> Option<String> {
     (typed.trim() != name.as_str()).then(|| format!("Will be saved as \"{name}\""))
 }
 
-fn profile_meta(saved: Option<&SavedProfile>, measured: bool) -> String {
+/// "with your headphone measurement" or, for those who know what it is, the exact term.
+const fn measurement_words(mode: UiMode) -> &'static str {
+    match mode {
+        UiMode::Simple => "with your headphone measurement",
+        UiMode::Advanced => "measurement bundled",
+    }
+}
+
+const fn convolution_words(mode: UiMode) -> &'static str {
+    match mode {
+        UiMode::Simple => "with a room effect",
+        UiMode::Advanced => "convolution IR",
+    }
+}
+
+fn profile_meta(saved: Option<&SavedProfile>, measured: bool, mode: UiMode) -> String {
     let summary = match saved {
         Some(SavedProfile::Ready(summary)) => summary,
         Some(SavedProfile::Unreadable { .. }) => return "cannot be read".to_owned(),
@@ -1124,13 +1160,16 @@ fn profile_meta(saved: Option<&SavedProfile>, measured: bool) -> String {
     let filters = match (bands, &summary.convolution) {
         (0, None) => Some("effects only".to_owned()),
         (0, Some(_)) => None,
-        (_, _) => Some(format!("{} preamp", bands_meta(bands, summary.preamp_db))),
+        (_, _) => Some(match mode {
+            UiMode::Simple => adjustments(bands),
+            UiMode::Advanced => format!("{} preamp", bands_meta(bands, summary.preamp_db)),
+        }),
     };
     let ir = summary.convolution.as_ref();
     [
         filters,
-        ir.map(|_| "convolution IR".to_owned()),
-        measured.then(|| "measurement bundled".to_owned()),
+        ir.map(|_| convolution_words(mode).to_owned()),
+        measured.then(|| measurement_words(mode).to_owned()),
     ]
     .into_iter()
     .flatten()
@@ -1232,9 +1271,18 @@ impl Render for Presets {
         let t = cx.theme().clone();
         let cx: &Context<Self> = cx;
         let columns = super::card_columns(window, cx);
-        let devices = match self.app.read(cx).mode() {
-            UiMode::Simple => None,
-            UiMode::Advanced => Some(self.render_devices(cx)),
+        let column = |share: f32| {
+            div()
+                .flex()
+                .flex_col()
+                .when(columns > 1, |column| {
+                    column
+                        .flex_grow(share)
+                        .flex_shrink_1()
+                        .flex_basis(Pixels::ZERO)
+                })
+                .min_w_0()
+                .gap(t.space.card_gap)
         };
         div()
             .track_focus(&self.focus)
@@ -1251,25 +1299,26 @@ impl Render for Presets {
                         .flex()
                         // Two halves of a narrow page cut their contents off.
                         .when(columns == 1, Styled::flex_col)
+                        // Each column has its own height: what one shows does not stretch
+                        // the cards of the other.
+                        .when(columns > 1, Styled::items_start)
                         .gap(t.space.card_gap)
                         .p(t.space.page)
-                        .child(self.render_profiles(columns, cx))
                         .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .when(columns > 1, |side| {
-                                    side.flex_grow(RIGHT_SHARE)
-                                        .flex_shrink_1()
-                                        .flex_basis(Pixels::ZERO)
-                                })
-                                .min_w_0()
-                                .gap(t.space.card_gap)
+                            column(LEFT_SHARE)
+                                .child(
+                                    div()
+                                        .debug_selector(|| "profiles".into())
+                                        .child(self.render_profiles(cx)),
+                                )
+                                .child(self.render_devices(cx)),
+                        )
+                        .child(
+                            column(RIGHT_SHARE)
                                 .child(import)
                                 .child(self.render_preview(cx))
                                 .child(self.render_compare(cx))
-                                .child(self.render_activity(cx))
-                                .children(devices),
+                                .child(self.render_activity(cx)),
                         ),
                 ),
             )
@@ -1284,6 +1333,7 @@ mod tests {
     use crate::model::demo;
     use crate::model::event::AppEvent;
     use crate::model::session::Session;
+    use crate::model::tone::{EditPhase, ToneSlot};
     use crate::model::worker::DaemonEvent;
     use crate::testing;
 
@@ -1292,13 +1342,50 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_device_card_is_for_advanced_mode(cx: &mut TestAppContext) {
+    fn both_modes_map_profiles_to_devices(cx: &mut TestAppContext) {
         let (app, _page, cx) = testing::open(cx, Session::sample(), Presets::new);
-        for (mode, there) in [(UiMode::Simple, false), (UiMode::Advanced, true)] {
+        for mode in [UiMode::Simple, UiMode::Advanced] {
             cx.update(|_, cx| app.update(cx, |session| session.set_mode(mode)));
             cx.run_until_parked();
-            assert_eq!(testing::shown(cx, "devices"), there);
+            assert!(testing::shown(cx, "devices"));
         }
+    }
+
+    #[test]
+    fn simple_mode_describes_a_profile_in_plain_words() {
+        let mut summary = ProfileSummary::from(&demo::state());
+        summary.bands.truncate(2);
+        summary.preamp_db = -6.5;
+        let profile = SavedProfile::Ready(summary);
+        assert_eq!(
+            profile_meta(Some(&profile), true, UiMode::Simple),
+            "2 adjustments · with your headphone measurement"
+        );
+        assert_eq!(
+            profile_meta(Some(&profile), true, UiMode::Advanced),
+            "2 bands · \u{2212}6.5 dB preamp · measurement bundled"
+        );
+    }
+
+    #[gpui::test]
+    fn recent_activity_moves_nothing_on_the_left(cx: &mut TestAppContext) {
+        let (app, _page, cx) = testing::open(cx, Session::sample(), Presets::new);
+        cx.simulate_resize(gpui::size(gpui::px(1336.0), gpui::px(822.0)));
+        cx.run_until_parked();
+        let left = |cx: &mut VisualTestContext| {
+            ["profiles", "devices"].map(|card| testing::bounds(cx, card))
+        };
+        let before = left(cx);
+        cx.update(|_, cx| {
+            app.update(cx, |session| {
+                session.model.set_preamp(-3.0);
+                for slot in ToneSlot::ALL {
+                    session.set_tone(slot, 2.0, EditPhase::Commit);
+                }
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(left(cx), before);
     }
 
     #[gpui::test]
@@ -1320,7 +1407,7 @@ mod tests {
 
     #[gpui::test]
     fn a_name_that_is_too_long_is_said_under_the_field(cx: &mut TestAppContext) {
-        let (_app, page, cx) = testing::open(cx, Session::sample(), Presets::new);
+        let (app, page, cx) = testing::open(cx, Session::sample(), Presets::new);
         testing::click(cx, "save-current");
         assert!(!testing::shown(cx, "name-problem"));
         let type_long = |field: &Entity<TextInputState>, cx: &mut VisualTestContext| {
@@ -1343,6 +1430,17 @@ mod tests {
         let field = page.read_with(cx, |page, _| page.rename.as_ref().unwrap().input.clone());
         type_long(&field, cx);
         assert!(testing::shown(cx, "name-problem"));
+        // Enter leaves it there to be made shorter.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(testing::shown(cx, "rename-field") && testing::shown(cx, "name-problem"));
+        let problem = NameError::TooLong.to_string();
+        assert_eq!(said(&app, cx), Some(problem));
+        cx.update(|_, cx| field.update(cx, |field, cx| field.set_text("short", cx)));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(!testing::shown(cx, "rename-field"));
+        assert!(said(&app, cx).unwrap().starts_with("Demo mode"));
     }
 
     #[gpui::test]
@@ -1472,6 +1570,29 @@ mod tests {
             cx.simulate_keystrokes("escape");
             cx.run_until_parked();
         }
+    }
+
+    #[gpui::test]
+    fn a_right_click_opens_the_menu_of_its_row_and_loads_nothing(cx: &mut TestAppContext) {
+        let (app, page, cx) = testing::open(cx, Session::sample(), Presets::new);
+        cx.simulate_resize(gpui::size(gpui::px(1400.0), gpui::px(900.0)));
+        cx.run_until_parked();
+        let right_click = |row: &'static str, cx: &mut VisualTestContext| {
+            let at = testing::bounds(cx, row).center();
+            cx.simulate_mouse_down(at, gpui::MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(at, gpui::MouseButton::Right, Modifiers::none());
+            cx.run_until_parked();
+        };
+        // The second press closes the first menu and opens its own.
+        right_click("profile-Reference", cx);
+        right_click("profile-Late Night", cx);
+        assert_eq!(said(&app, cx), None, "a right click must not load");
+        // The second item is Rename.
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        let renamed = page.read_with(cx, |page, _| page.rename.as_ref().map(|r| r.from.clone()));
+        assert_eq!(renamed.as_deref(), Some("Late Night"));
+        assert_eq!(said(&app, cx), None);
     }
 
     #[gpui::test]

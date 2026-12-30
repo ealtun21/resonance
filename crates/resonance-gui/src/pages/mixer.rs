@@ -190,6 +190,21 @@ pub(super) fn output_icon(node: &str, label: &str) -> Icon {
     }
 }
 
+/// Adds the first entry of an output picker: follow the system's choice, and while that is
+/// so, show what it is. The top bar has the same.
+pub(crate) fn follow_system(select: Select, state: Option<&DaemonState>) -> Select {
+    const AUTOMATIC: &str = "Automatic (follow system)";
+    let followed = state
+        .filter(|state| state.preferred_output.is_none())
+        .and_then(|state| Some(state.sink_label(state.active_output.as_ref()?)));
+    match followed {
+        Some(output) => select
+            .prefix("Auto · ")
+            .item(SelectItem::new(output).meta(AUTOMATIC)),
+        None => select.item(SelectItem::new(AUTOMATIC)),
+    }
+}
+
 fn output_label(sink: &SinkVolume) -> &str {
     if sink.description.is_empty() {
         &sink.name
@@ -302,12 +317,6 @@ impl Mixer {
             None => Some(0),
             Some(node) => sinks.iter().position(|sink| sink == node).map(|at| at + 1),
         };
-        let automatic = match (&state.preferred_output, &state.active_output) {
-            (None, Some(node)) => {
-                SelectItem::new(format!("Automatic · {}", state.sink_label(node)))
-            }
-            (None | Some(_), _) => SelectItem::new("Automatic"),
-        };
         let app = self.app.clone();
         let select = Select::new("output", selected)
             .label("Output device")
@@ -318,7 +327,7 @@ impl Mixer {
                     .as_ref()
                     .map_or_default(|node| state.sink_label(node)),
             )
-            .item(automatic.meta("Follow the system's output"));
+            .map(|select| follow_system(select, Some(state)));
         let select = sinks
             .iter()
             .fold(select, |select, node| {
@@ -606,6 +615,18 @@ impl Mixer {
         ))
     }
 
+    /// Whether the channels have curves of their own to show: not while per-channel EQ is off
+    /// and every band goes to all of them.
+    fn has_channel_curves(&self, state: &DaemonState, cx: &App) -> bool {
+        state.channels > 2
+            || (state.channels == 2
+                && (self.app.model(cx).prefs().per_channel_eq
+                    || state
+                        .bands
+                        .iter()
+                        .any(|band| !band.channels.is_global(state.channels))))
+    }
+
     fn response(&self, state: &DaemonState, cx: &mut Context<Self>) -> Card {
         let on = state.enabled && state.eq_enabled;
         let curves = &self.curves;
@@ -800,6 +821,7 @@ impl Render for Mixer {
             return page;
         };
         let advanced = self.app.read(cx).mode() == UiMode::Advanced;
+        let split = advanced && self.has_channel_curves(&state, cx);
         let gap = cx.theme().space.card_gap;
         let columns = div().flex().gap(gap).map(|columns| {
             if card_columns(window, cx) > 1 {
@@ -826,7 +848,7 @@ impl Render for Mixer {
                     .p(cx.theme().space.page)
                     .child(self.master(&state, window, cx))
                     .child(columns.child(self.applications(&state, cx)).child(side))
-                    .children(advanced.then(|| self.response(&state, cx))),
+                    .children(split.then(|| self.response(&state, cx))),
             ),
         )
     }
@@ -1003,6 +1025,35 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(shown(cx, "swap") && shown(cx, "per-channel") && shown(cx, "eye-1"));
+    }
+
+    #[gpui::test]
+    fn the_channel_curves_show_only_where_channels_can_differ(cx: &mut TestAppContext) {
+        let mut sample = demo::state();
+        for band in &mut sample.bands {
+            band.channels = resonance_ipc::ChannelMask::ALL;
+        }
+        let (app, _, cx) = open(cx, UiMode::Advanced, sample.clone());
+        let split = |on: bool, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                app.update(cx, |session| {
+                    session
+                        .model
+                        .update_prefs(|prefs| prefs.per_channel_eq = on);
+                });
+            });
+            cx.run_until_parked();
+        };
+        split(false, cx);
+        assert!(shown(cx, "per-channel") && !shown(cx, "eye-0"));
+        split(true, cx);
+        assert!(shown(cx, "eye-0"));
+        // A band for one channel makes a difference even while the switch is off.
+        split(false, cx);
+        sample.bands[0].channels = resonance_ipc::ChannelMask::single(0);
+        cx.update(|_, cx| app.update(cx, |session| session.connect(sample)));
+        cx.run_until_parked();
+        assert!(shown(cx, "eye-0"));
     }
 
     #[gpui::test]

@@ -529,6 +529,61 @@ fn the_lamp_and_the_levels_go_with_the_connection(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_lost_connection_covers_every_page_and_takes_no_edits(cx: &mut TestAppContext) {
+    let feed = |app: &AppHandle, event: DaemonEvent, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            app.update(cx, |session| session.apply_event(AppEvent::Daemon(event)));
+        });
+        cx.run_until_parked();
+    };
+    let (app, shell, cx) = connected(cx);
+    let playing = |cx: &mut VisualTestContext| {
+        cx.read(|cx| {
+            app.model(cx)
+                .state()
+                .map(|state| (state.enabled, state.apps[1].volume))
+        })
+    };
+    let was = playing(cx);
+    for (rail, page) in [
+        ("rail-equalize", Page::Equalize),
+        ("rail-effects", Page::Effects),
+        ("rail-presets", Page::Presets),
+        ("rail-mixer", Page::Mixer),
+    ] {
+        feed(&app, DaemonEvent::State(Box::new(demo::state())), cx);
+        click(cx, rail);
+        assert!(!shown(cx, "reconnecting"));
+        feed(&app, DaemonEvent::Reconnecting, cx);
+        assert!(shown(cx, "reconnecting"), "{page:?} looks live");
+        // Neither Tab nor the pointer gets to what is under the cover.
+        for _ in 0..30 {
+            cx.simulate_keystrokes("tab");
+            let covered = cx.update(|window, cx| {
+                let focus = shell.read(cx).page_focus(page, cx);
+                focus.contains_focused(window, cx)
+            });
+            assert!(!covered, "the keyboard is on {page:?}");
+        }
+        click(cx, "power");
+    }
+    click(cx, "volume-spotify.88");
+    assert_eq!(playing(cx), was);
+    // The daemon can be started from here.
+    click(cx, "rail-setup");
+    assert!(shown(cx, "page-setup") && !shown(cx, "reconnecting"));
+
+    click(cx, "rail-mixer");
+    feed(&app, DaemonEvent::Disconnected, cx);
+    assert!(shown(cx, "disconnected") && !shown(cx, "reconnecting"));
+    feed(&app, DaemonEvent::State(Box::new(demo::state())), cx);
+    assert!(shown(cx, "page-mixer") && !shown(cx, "disconnected"));
+    assert!(page_has_focus(&shell, Page::Mixer, cx));
+    click(cx, "volume-spotify.88");
+    assert_ne!(playing(cx), was);
+}
+
+#[gpui::test]
 fn tab_goes_from_the_top_bar_over_the_rail_to_the_page(cx: &mut TestAppContext) {
     let (app, shell, cx) = shell(cx, Session::sample());
     let on_page = |cx: &mut VisualTestContext| {

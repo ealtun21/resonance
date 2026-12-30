@@ -225,10 +225,13 @@ impl Render for StatusBar {
             segments.push(segment);
         }
 
-        // What just happened; without news, the connection when there is none.
-        let news = model.status().filter(|status| {
-            let toasted = self.toasted.as_ref().map(|(error, _)| error);
-            !(matches!(status.kind, StatusKind::Error) && toasted == Some(&status.text))
+        // What just happened; without news, the connection when there is none. A connection
+        // that was just lost is the news itself.
+        let news = model.status().filter(|status| match status.kind {
+            StatusKind::Error => {
+                self.toasted.as_ref().map(|(error, _)| error) != Some(&status.text)
+            }
+            StatusKind::Info => !matches!(model.connection(), Connection::Reconnecting(_)),
         });
         let message = match (news, model.connection()) {
             (Some(status), _) => Some((
@@ -242,7 +245,7 @@ impl Render for StatusBar {
             (None, Connection::Connected(_)) => None,
             (None, Connection::Connecting) => Some(("Connecting…".to_owned(), t.text_muted)),
             (None, Connection::Reconnecting(_)) => Some(("Reconnecting…".to_owned(), t.warn)),
-            (None, Connection::Disconnected) => Some(("Not connected".to_owned(), t.text_muted)),
+            (None, Connection::Disconnected) => Some(("Not connected".to_owned(), t.warn)),
         };
         let message = message.map(|(text, color)| {
             div()

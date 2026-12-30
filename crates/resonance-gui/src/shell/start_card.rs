@@ -1,18 +1,63 @@
-//! What the page area shows while no daemon answers: why, and a way to start one.
+//! What the page area shows while no daemon answers: first that the connection is lost,
+//! then why, and a way to start one.
 
-use gpui::{Context, IntoElement, div, prelude::*};
+use gpui::{Context, Div, IntoElement, div, prelude::*};
 use resonance_ipc::service;
 
 use super::Shell;
 use crate::icons::Icon;
-use crate::kit::{self, Button, Checkbox, EmptyState};
+use crate::kit::{self, Button, Checkbox, EmptyState, Spinner};
 use crate::model::service::{ServiceAction, ServiceManager};
-use crate::theme::{ActiveTheme, TextRole, TextStyleExt};
+use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint, Tokens};
 
 impl Shell {
     fn run_service(&mut self, action: ServiceAction, cx: &mut Context<Self>) {
         self.app
             .update(cx, |session| session.model.run_service(action));
+    }
+
+    /// Lies over the page for the seconds in which the daemon may come back, and keeps the
+    /// pointer from it.
+    pub(super) fn reconnecting_cover(t: &Tokens) -> Div {
+        let notice = div()
+            .debug_selector(|| "reconnecting".into())
+            .flex()
+            .items_center()
+            .gap(t.space.s12)
+            .px(t.space.card_x)
+            .py(t.space.card_y)
+            .rounded(t.radius.card)
+            .border(t.size.border)
+            .border_color(Tint::Outline.of(t.warn))
+            .bg(t.popover)
+            .shadow(t.shadow_popover())
+            .child(Spinner::new())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(t.space.s2)
+                    .child(
+                        div()
+                            .text_spec(t.role(TextRole::RowTitle))
+                            .child("Connection lost, reconnecting…"),
+                    )
+                    .child(
+                        div()
+                            .text_spec(t.role(TextRole::Help))
+                            .child("Nothing can be changed until the sound engine answers."),
+                    ),
+            );
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(notice)
     }
 
     pub(super) fn start_card(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -87,4 +132,4 @@ impl Shell {
     }
 }
 
-const HINT: &str = "The audio engine is stopped, so there is nothing to adjust yet.";
+const HINT: &str = "The sound engine is stopped, so there is nothing to adjust.";
