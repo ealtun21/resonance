@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-/// Ungrouped edits closer together than this are one step.
+/// Edits of the same dial closer together than this are one step.
 const COALESCE: Duration = Duration::from_millis(400);
 const DEPTH: usize = 100;
 
@@ -85,8 +85,8 @@ pub(crate) struct Step {
 
 #[derive(Debug, Clone, Copy)]
 enum Grouping {
-    /// No gesture: edits group by time.
-    Timed { last_edit: Option<Instant> },
+    /// No gesture: quick repeats on one dial group.
+    Timed { last_edit: Option<(Instant, Dial)> },
     /// A gesture started but has not changed anything yet.
     GestureOpen,
     /// The gesture already has its undo step.
@@ -98,8 +98,9 @@ pub(crate) struct History {
     undo: VecDeque<Step>,
     redo: Vec<Step>,
     grouping: Grouping,
-    /// When the last gesture ran, if it made a single edit: a wheel notch, a key press.
-    single_edit: Option<Instant>,
+    /// When the last gesture ran and on what, if it made a single edit: a wheel notch, a key
+    /// press.
+    single_edit: Option<(Instant, Dial)>,
     /// What the operation being finished will call its step.
     announced: Option<Label>,
 }
@@ -142,17 +143,25 @@ impl History {
         self.grouping = Grouping::Timed { last_edit: None };
     }
 
-    /// Note an edit about to happen; `before` is the state it changes. A run of quick
-    /// single-edit gestures, such as wheel notches, is one step.
+    /// Note an edit about to happen; `before` is the state it changes. A run of quick edits
+    /// or single-edit gestures on one dial, such as wheel notches, is one step.
     pub(crate) fn record(&mut self, now: Instant, edit: Edit, before: impl FnOnce() -> Snapshot) {
-        let apart = |last: Instant| now.saturating_duration_since(last) >= COALESCE;
+        let turn = match edit {
+            Edit::Dial(dial) => Some((now, dial)),
+            Edit::Whole(_) => None,
+        };
+        let repeats = |last: Option<(Instant, Dial)>| {
+            last.zip(turn).is_some_and(|((then, last), (now, dial))| {
+                last == dial && now.saturating_duration_since(then) < COALESCE
+            })
+        };
         let previous = self.single_edit.take();
         let new_step = match &mut self.grouping {
-            Grouping::Timed { last_edit } => last_edit.replace(now).is_none_or(apart),
+            Grouping::Timed { last_edit } => !repeats(std::mem::replace(last_edit, turn)),
             Grouping::GestureOpen => {
                 self.grouping = Grouping::GestureRecorded;
-                self.single_edit = Some(now);
-                previous.is_none_or(apart)
+                self.single_edit = turn;
+                !repeats(previous)
             }
             Grouping::GestureRecorded => false,
         };

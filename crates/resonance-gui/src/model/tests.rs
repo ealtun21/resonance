@@ -492,6 +492,70 @@ fn undo_and_redo_say_what_they_changed() {
 }
 
 #[test]
+fn only_quick_repeats_on_one_dial_are_one_step() {
+    let steps = |act: fn(&mut Model)| {
+        let mut rig = Rig::new();
+        let before = rig.model.shown();
+        act(&mut rig.model);
+        let mut steps = 0;
+        while rig.model.can_undo() {
+            rig.model.undo();
+            steps += 1;
+        }
+        assert_eq!(rig.model.shown(), before);
+        steps
+    };
+    assert_eq!(steps(|m| (0..30).for_each(|_| m.add_default_band())), 30);
+    assert_eq!(
+        steps(|m| (0..4).for_each(|_| m.toggle_band_channel(2, 0))),
+        4
+    );
+    assert_eq!(steps(|m| (0..3).for_each(|_| m.remove_band(0))), 3);
+    assert_eq!(
+        steps(|m| {
+            m.set_effect_enabled(FxEffectId::Bass, Switch::Off);
+            m.set_effect_enabled(FxEffectId::Bass, Switch::On);
+            m.set_phase(Phase::Linear);
+        }),
+        3
+    );
+    // Repeats of one value, by a button or by the wheel; another value or band is apart.
+    assert_eq!(
+        steps(|m| [1.0, 2.0, 3.0].into_iter().for_each(|db| m.set_preamp(db))),
+        1
+    );
+    assert_eq!(
+        steps(|m| {
+            m.set_band_gain(1, 5.0);
+            m.set_band_gain(1, 6.0);
+            m.set_band_q(1, 3.0);
+            m.set_band_q(2, 3.0);
+        }),
+        3
+    );
+    // Off to on and up by one move of its slider.
+    assert_eq!(
+        steps(|m| m.set_effect_intensity(FxEffectId::Surround, 0.77)),
+        1
+    );
+}
+
+#[test]
+fn wheel_notches_on_two_bands_are_two_steps() {
+    let mut rig = Rig::new();
+    for (index, gain) in [(1, 5.0), (1, 6.0), (2, 5.0), (2, 6.0)] {
+        rig.model.begin_gesture();
+        rig.model.set_band_gain(index, gain);
+        rig.model.end_gesture();
+    }
+    rig.model.undo();
+    assert!(near(rig.bands()[1].gain_db, 6.0));
+    rig.model.undo();
+    assert!(!rig.model.can_undo());
+    assert_eq!(rig.bands(), rig.daemon.bands);
+}
+
+#[test]
 fn plain_sends_are_neither_undoable_nor_unsaved() {
     let mut rig = Rig::new();
     rig.model.set_output("bluez.hd660s".into());
