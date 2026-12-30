@@ -1557,29 +1557,114 @@ fn the_wheel_scrolls_the_page_past_a_slider(cx: &mut TestAppContext) {
     let scrolled = offset(cx);
     assert!(scrolled < px(-112.0));
 
-    // Pointing at the slider is not enough right after scrolling; a moment later it is.
-    host.update_in(cx, |host, window, _| {
-        host.state.0.set_offset(point(px(0.0), px(-112.0)));
-        window.refresh();
-    });
-    cx.run_until_parked();
+    // Pointing at the slider is not enough either, however long ago the page moved.
+    let put_back = |cx: &mut VisualTestContext| {
+        host.update_in(cx, |host, window, _| {
+            host.state.0.set_offset(point(px(0.0), px(-112.0)));
+            window.refresh();
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(hold * 2);
+    };
+    put_back(cx);
     cx.simulate_mouse_move(at + point(px(1.0), px(0.0)), None, Modifiers::none());
     wheel(cx, at, -NOTCH);
     assert!(close(value(cx), 50.0));
-    host.update_in(cx, |host, window, _| {
-        host.state.0.set_offset(point(px(0.0), px(-112.0)));
-        window.refresh();
-    });
-    cx.run_until_parked();
+    assert!(offset(cx) < px(-112.0));
+
+    // With keyboard focus the wheel is the slider's, and the page stays.
+    cx.simulate_keystrokes("tab");
+    put_back(cx);
     cx.simulate_mouse_move(at, None, Modifiers::none());
-    cx.executor().advance_clock(hold * 2);
     wheel(cx, at, -NOTCH);
     assert!(
         close(value(cx), 49.0),
         "wheel down is one step down, got {}",
         value(cx)
     );
+    cx.simulate_event(ScrollEvent {
+        position: at,
+        delta: ScrollDelta::Lines(point(-NOTCH, 0.0)),
+        modifiers: Modifiers::shift(),
+        ..ScrollEvent::default()
+    });
+    assert!(close(value(cx), 48.9), "Shift gave {}", value(cx));
     assert_eq!(offset(cx), px(-112.0), "and the page stays");
+}
+
+#[gpui::test]
+fn the_wheel_is_for_the_control_only_where_nothing_around_it_scrolls(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| (ScrollHandle::new(), 50.0_f64, px(0.0)),
+        |state, _, cx| {
+            let change = |host: &mut Host<(ScrollHandle, f64, Pixels)>,
+                          value: &f64,
+                          _: &mut Window,
+                          cx: &mut Context<_>| {
+                host.state.1 = *value;
+                cx.notify();
+            };
+            let range = ValueRange::new(0.0, 100.0, 1.0);
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(
+                    ScrollArea::new("page")
+                        .track(&state.0)
+                        .w(px(300.0))
+                        .h(px(300.0))
+                        // One that fits, inside the page: the page still counts.
+                        .child(
+                            ScrollArea::new("inner")
+                                .child(marked(
+                                    "slider",
+                                    Slider::new("slider", state.1, range)
+                                        .w_full()
+                                        .on_change(cx.listener(change)),
+                                ))
+                                .child(
+                                    div().flex().child(marked(
+                                        "number",
+                                        NumberField::new("number", state.1, range)
+                                            .on_change(cx.listener(change)),
+                                    )),
+                                )
+                                .child(
+                                    div().flex().child(marked(
+                                        "vertical",
+                                        VSlider::new("vertical", state.1, range)
+                                            .on_change(cx.listener(change)),
+                                    )),
+                                ),
+                        )
+                        .child(div().h(state.2)),
+                )
+                .into_any_element()
+        },
+    );
+    for control in ["slider", "number", "vertical"] {
+        for (rest, taken) in [(px(0.0), true), (px(600.0), false)] {
+            host.update(cx, |host, cx| {
+                host.state.0.set_offset(Point::default());
+                host.state.1 = 50.0;
+                host.state.2 = rest;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let at = center(cx, control);
+            cx.simulate_mouse_move(at, None, Modifiers::none());
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(5));
+            wheel(cx, at, -NOTCH);
+            let (offset, value) =
+                host.read_with(cx, |host, _| (host.state.0.offset().y, host.state.1));
+            assert_eq!(close(value, 49.0), taken, "{control}: {value}");
+            assert_eq!(close(value, 50.0), !taken, "{control}: {value}");
+            assert_eq!(offset == px(0.0), taken, "{control}: page at {offset:?}");
+        }
+    }
 }
 
 /// A slider and a number field on the same value, to put both through the same input.

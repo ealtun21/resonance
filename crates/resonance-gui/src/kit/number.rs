@@ -10,7 +10,6 @@ use gpui::{
     prelude::FluentBuilder,
 };
 
-use super::scroll::wheel_is_free;
 use super::slider::{Gesture, Step, ValueRange, Wheel, differs, is_combination};
 use super::{TextInput, TextInputState, focus_handle, focus_ring};
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt};
@@ -259,7 +258,13 @@ fn pointer_layer(
     edit_text: String,
 ) -> impl IntoElement {
     canvas(
-        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        {
+            let state = state.clone();
+            move |bounds, window, cx| {
+                state.update(cx, |state, cx| state.wheel.place(cx));
+                window.insert_hitbox(bounds, HitboxBehavior::Normal)
+            }
+        },
         move |_, hitbox: Hitbox, window, cx| {
             window.set_cursor_style(CursorStyle::ResizeLeftRight, &hitbox);
             let slop = cx.theme().size.drag_slop;
@@ -513,11 +518,11 @@ impl RenderOnce for NumberField {
                 }
             })
             .on_scroll({
-                let (state, gesture) = (state.clone(), gesture.clone());
+                let (state, gesture, focus) = (state.clone(), gesture.clone(), focus.clone());
                 move |event: &ScrollEvent, window, cx| {
-                    let free = wheel_is_free(cx);
+                    let focused = focus.is_focused(window);
                     let turn = state.update(cx, |state, cx| {
-                        let turn = state.wheel.turn(event, free, range, value);
+                        let turn = state.wheel.turn(event, focused, range, value, cx);
                         turn.inspect(|_| cx.notify())
                     });
                     let Some((from, to)) = turn else {
