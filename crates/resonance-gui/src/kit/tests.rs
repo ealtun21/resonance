@@ -2297,3 +2297,72 @@ fn two_quick_clicks_answer_one_dialog(cx: &mut TestAppContext) {
         cx.simulate_keystrokes("escape");
     }
 }
+
+/// Whether a tooltip comes up while the pointer rests at `at`.
+fn tooltip_at(cx: &mut VisualTestContext, at: Point<Pixels>) -> bool {
+    let delay = cx.update(|_, cx| cx.theme().motion.tooltip_delay);
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    cx.executor()
+        .advance_clock(delay + std::time::Duration::from_millis(50));
+    cx.run_until_parked();
+    cx.debug_bounds("tooltip").is_some()
+}
+
+#[gpui::test]
+fn a_disabled_menu_row_says_why(cx: &mut TestAppContext) {
+    let (_, cx) = host(
+        cx,
+        |_, _| (),
+        |(), _, _| {
+            marked(
+                "menu",
+                Menu::new("menu", IconButton::new("more", Icon::DotsThree, "More"))
+                    .item(MenuItem::new("Save").disabled().tooltip("Not connected"))
+                    .item(MenuItem::new("Load")),
+            )
+            .w(px(28.0))
+            .into_any_element()
+        },
+    );
+    click(cx, "menu");
+    let below = |down: f32, cx: &mut VisualTestContext| {
+        let menu = bounds(cx, "menu");
+        point(menu.left() + px(20.0), menu.bottom() + px(down))
+    };
+    let row = below(24.0, cx);
+    assert!(tooltip_at(cx, row));
+    let row = below(56.0, cx);
+    assert!(!tooltip_at(cx, row), "a row without a tooltip has one");
+}
+
+#[gpui::test]
+fn an_icon_only_select_keeps_its_text_in_a_tooltip(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| false,
+        |icon_only, _, _| {
+            div()
+                .flex()
+                .child(marked(
+                    "select",
+                    Select::new("select", Some(0))
+                        .leading_icon(Icon::SpeakerHigh)
+                        .items(["A device with a long name", "Speakers"])
+                        .when(*icon_only, Select::icon_only),
+                ))
+                .into_any_element()
+        },
+    );
+    let wide = bounds(cx, "select").size.width;
+    let at = center(cx, "select");
+    assert!(!tooltip_at(cx, at));
+    host.update(cx, |host, cx| {
+        host.state = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(bounds(cx, "select").size.width < wide / 2.0);
+    cx.simulate_mouse_move(point(px(500.0), px(400.0)), None, Modifiers::none());
+    let at = center(cx, "select");
+    assert!(tooltip_at(cx, at));
+}

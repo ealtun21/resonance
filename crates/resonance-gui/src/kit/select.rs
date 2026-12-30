@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use super::popover::{Popover, PopoverState, dismiss};
-use super::{Handler, TextInput, TextInputState, focus_handle, focus_ring};
+use super::{Handler, TextInput, TextInputState, focus_handle, focus_ring, with_tooltip};
 use crate::icons::{Icon, icon};
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint};
 
@@ -242,6 +242,7 @@ pub(crate) struct Select {
     label: Option<SharedString>,
     style: SelectStyle,
     leading: Option<Icon>,
+    icon_only: bool,
     searchable: bool,
     disabled: bool,
     on_change: Option<Handler<usize>>,
@@ -261,6 +262,7 @@ impl Select {
             label: None,
             style: SelectStyle::default(),
             leading: None,
+            icon_only: false,
             searchable: false,
             disabled: false,
             on_change: None,
@@ -323,6 +325,14 @@ impl Select {
         self
     }
 
+    /// Where there is no room for the text: the leading icon and the caret alone, and the
+    /// text in a tooltip.
+    #[must_use]
+    pub(crate) const fn icon_only(mut self) -> Self {
+        self.icon_only = true;
+        self
+    }
+
     /// Adds a search field above the list: for long lists.
     #[must_use]
     pub(crate) const fn searchable(mut self) -> Self {
@@ -356,7 +366,7 @@ impl Styled for Select {
 /// The closed control.
 fn trigger(
     style: SelectStyle,
-    text: SharedString,
+    text: Option<SharedString>,
     chosen: bool,
     leading: Option<Icon>,
     open: bool,
@@ -414,7 +424,7 @@ fn trigger(
         .text_color(if chosen { color } else { t.text_muted })
         .when(!open, |trigger| trigger.hover(|s| s.border_color(hover)))
         .children(leading.map(|glyph| icon(glyph).size(t.size.icon_md).color(t.neutral.s400)))
-        .child(div().flex_1().min_w_0().truncate().child(text))
+        .children(text.map(|text| div().flex_1().min_w_0().truncate().child(text)))
         .child(
             icon(if open { Icon::CaretUp } else { Icon::CaretDown })
                 .size(caret)
@@ -465,15 +475,13 @@ impl RenderOnce for Select {
         });
         let chosen = current.is_some();
         let shown = current.unwrap_or_else(|| self.placeholder.clone());
-        let closed = trigger(
-            self.style,
-            format!("{}{shown}", self.prefix).into(),
-            chosen,
-            self.leading,
-            open,
-            radius,
-            cx,
-        );
+        let text = SharedString::from(format!("{}{shown}", self.prefix));
+        let (text, hint) = if self.icon_only {
+            (None, (!open).then_some(text))
+        } else {
+            (Some(text), None)
+        };
+        let closed = trigger(self.style, text, chosen, self.leading, open, radius, cx);
         let control = div()
             .id("trigger")
             .relative()
@@ -485,6 +493,7 @@ impl RenderOnce for Select {
             .aria_value(shown)
             .aria_expanded(open)
             .child(closed);
+        let control = with_tooltip(control, hint, cx);
         if self.disabled {
             return self
                 .base
