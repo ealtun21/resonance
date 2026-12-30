@@ -595,14 +595,16 @@ impl Model {
         if self.tray != before {
             self.changes |= Changes::SERVICE;
             if self.source == Source::Daemon {
+                self.tray_saves += 1;
                 self.request_service(ServiceRequest::SaveTray(self.tray.clone()));
             }
         }
     }
 
-    /// Pick up tray settings changed elsewhere. Call when the settings page opens.
+    /// Pick up tray settings changed elsewhere. Call when the settings page opens. The file
+    /// is behind while a save waits.
     pub(crate) fn reload_tray(&mut self) {
-        if self.source == Source::Daemon {
+        if self.source == Source::Daemon && self.tray_saves == 0 {
             self.tray = TrayConfig::load();
             self.changes |= Changes::SERVICE;
         }

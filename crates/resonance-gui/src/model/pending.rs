@@ -1,7 +1,7 @@
 //! Values the user just set, shown until the daemon reports them back. Without
 //! this a dragged slider would jump back to each older snapshot.
 
-use resonance_ipc::{BandState, DaemonState, EffectsState, FxEffectId};
+use resonance_ipc::{BandState, Command, DaemonState, EffectsState, FxEffectId};
 use std::time::{Duration, Instant};
 
 /// Backends round volumes, so an exact match may never come.
@@ -44,6 +44,40 @@ impl Pending {
             | Self::AppMute { .. }
             | Self::SinkVolume { .. }
             | Self::SinkMute { .. } => false,
+        }
+    }
+
+    /// Whether `command` is what sets this value.
+    fn is_set_by(&self, command: &Command) -> bool {
+        match (self, command) {
+            (
+                Self::Preamp(_) | Self::Power(_) | Self::Effects(_) | Self::Bands(_),
+                Command::ApplyState { .. },
+            )
+            | (Self::Preamp(_), Command::SetPreamp { .. })
+            | (Self::Power(_), Command::SetPower { .. })
+            | (Self::Dither(_), Command::SetDither { .. })
+            | (
+                Self::Effects(_),
+                Command::SetEffectIntensity { .. } | Command::SetEffectEnabled { .. },
+            )
+            | (
+                Self::Bands(_),
+                Command::SetBand { .. }
+                | Command::AddBand { .. }
+                | Command::RemoveBand { .. }
+                | Command::SetBandEnabled { .. }
+                | Command::SetBandType { .. }
+                | Command::SetBandSlope { .. }
+                | Command::SetBandScope { .. }
+                | Command::SetBandDynamics { .. }
+                | Command::SetBandChannels { .. },
+            ) => true,
+            (Self::AppVolume { key: a, .. }, Command::SetAppVolume { key: b, .. })
+            | (Self::AppMute { key: a, .. }, Command::SetAppMute { key: b, .. })
+            | (Self::SinkVolume { name: a, .. }, Command::SetSinkVolume { name: b, .. })
+            | (Self::SinkMute { name: a, .. }, Command::SetSinkMute { name: b, .. }) => a == b,
+            _ => false,
         }
     }
 
@@ -127,11 +161,15 @@ impl Overlay {
         self.0.push((value, now));
     }
 
-    /// Drop what `raw` confirms and what waited too long, then patch the rest over it.
+    /// Drop what a new snapshot confirms. An older one proves nothing about a later edit.
+    pub(super) fn settle(&mut self, fresh: &DaemonState) {
+        self.0.retain(|(p, _)| !p.is_settled(fresh));
+    }
+
+    /// Drop what waited too long, then patch the rest over `raw`.
     pub(super) fn patch(&mut self, raw: &DaemonState, now: Instant) -> DaemonState {
-        self.0.retain(|(p, since)| {
-            now.saturating_duration_since(*since) < TIMEOUT && !p.is_settled(raw)
-        });
+        self.0
+            .retain(|(_, since)| now.saturating_duration_since(*since) < TIMEOUT);
         let mut view = raw.clone();
         for (pending, _) in &self.0 {
             pending.apply(&mut view);
@@ -147,6 +185,11 @@ impl Overlay {
 
     pub(super) fn clear(&mut self) {
         self.0.clear();
+    }
+
+    /// `command` failed: the daemon's own values win again.
+    pub(super) fn clear_set_by(&mut self, command: &Command) {
+        self.0.retain(|(p, _)| !p.is_set_by(command));
     }
 
     /// The whole chain is about to be replaced by something else.
@@ -184,6 +227,7 @@ mod tests {
         assert!(approx(shown(&overlay.patch(&raw, t0)), 0.5));
         // Within the tolerance the daemon's rounded value is taken over.
         raw.apps[0].volume = 0.504;
+        overlay.settle(&raw);
         assert!(approx(shown(&overlay.patch(&raw, t0)), 0.504));
         raw.apps[0].volume = 0.9;
         assert!(approx(shown(&overlay.patch(&raw, t0)), 0.9));
@@ -224,7 +268,7 @@ mod tests {
         let mut overlay = Overlay::default();
         overlay.set(volume(0.5), t0);
         let app = raw.apps.remove(0);
-        overlay.patch(&raw, t0);
+        overlay.settle(&raw);
         raw.apps.insert(0, app);
         assert!(approx(shown(&overlay.patch(&raw, t0)), 1.0));
     }

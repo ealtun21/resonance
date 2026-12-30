@@ -213,12 +213,39 @@ fn a_failed_command_takes_the_shown_value_back() {
     let mut rig = Rig::new();
     let before = rig.model.state().unwrap().preamp_db;
     rig.model.set_preamp(-3.0);
-    rig.daemon(DaemonEvent::CommandFailed(CommandError::Daemon(
-        "bad".into(),
-    )));
+    rig.daemon(DaemonEvent::CommandFailed {
+        command: Command::SetPreamp { db: -3.0 },
+        error: CommandError::Daemon("bad".into()),
+    });
     assert!(near(rig.model.state().unwrap().preamp_db, before));
     assert_eq!(rig.text(), "Daemon: bad");
     assert_eq!(rig.model.status().unwrap().kind, StatusKind::Error);
+}
+
+#[test]
+fn a_value_that_returns_to_the_last_report_does_not_flicker() {
+    let mut rig = Rig::new();
+    let start = rig.daemon.preamp_db;
+    rig.model.set_preamp(start + 1.0);
+    rig.model.set_preamp(start);
+    // Taken between the two commands.
+    rig.daemon.preamp_db = start + 1.0;
+    rig.poll();
+    assert!(near(rig.model.state().unwrap().preamp_db, start));
+}
+
+#[test]
+fn a_failed_command_leaves_other_values_alone() {
+    let mut rig = Rig::new();
+    let before = rig.daemon.preamp_db;
+    rig.model.set_preamp(-3.0);
+    rig.model.set_app_volume("firefox.41", 0.5);
+    rig.daemon(DaemonEvent::CommandFailed {
+        command: Command::SetPreamp { db: -3.0 },
+        error: CommandError::Daemon("bad".into()),
+    });
+    let state = rig.model.state().unwrap();
+    assert!(near(state.preamp_db, before) && near(state.apps[0].volume, 0.5));
 }
 
 #[test]
@@ -756,6 +783,23 @@ fn one_service_action_runs_at_a_time() {
     rig.model.apply_event(AppEvent::Service(done));
     assert_eq!(rig.model.service_busy(), None);
     assert_eq!(rig.text(), "Could not restart the daemon: boom");
+}
+
+#[test]
+fn a_tray_setting_still_waiting_to_be_saved_is_not_read_back() {
+    let mut rig = Rig::new();
+    let poll = rig.model.tray().poll_secs + 1;
+    rig.model.update_tray(|tray| tray.poll_secs = poll);
+    rig.model.reload_tray();
+    assert_eq!(rig.model.tray().poll_secs, poll);
+    assert_eq!(rig.model.tray_saves, 1);
+    for result in [Ok(()), Err(io::Error::other("full"))] {
+        rig.model.tray_saves = 1;
+        rig.model
+            .apply_event(AppEvent::Service(ServiceEvent::TraySaved(result)));
+        assert_eq!(rig.model.tray_saves, 0);
+    }
+    assert_eq!(rig.text(), "Could not save the tray settings: full");
 }
 
 #[test]

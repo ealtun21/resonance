@@ -143,7 +143,10 @@ pub(crate) enum DaemonEvent {
     },
     Mappings(Vec<(String, String)>),
     Presets(Vec<String>),
-    CommandFailed(CommandError),
+    CommandFailed {
+        command: Command,
+        error: CommandError,
+    },
     OpDone {
         op: Op,
         revision: u64,
@@ -303,9 +306,10 @@ impl<L: Link, C: FnMut() -> Result<L, TransportError>> Worker<L, C> {
     fn reject_queued(&mut self) -> Result<(), Halt> {
         while let Some(request) = self.next_request()? {
             match request {
-                Request::Send(_) => {
-                    self.emit(DaemonEvent::CommandFailed(CommandError::NotConnected))?;
-                }
+                Request::Send(command) => self.emit(DaemonEvent::CommandFailed {
+                    command,
+                    error: CommandError::NotConnected,
+                })?,
                 Request::Run { op, revision } => self.emit(DaemonEvent::OpDone {
                     op,
                     revision,
@@ -351,10 +355,10 @@ impl<L: Link, C: FnMut() -> Result<L, TransportError>> Worker<L, C> {
 
     fn handle(&mut self, link: &mut L, request: Request) -> Result<(), Halt> {
         match request {
-            Request::Send(cmd) => {
-                if let Err(error) = expect_ok(link, cmd) {
+            Request::Send(command) => {
+                if let Err(error) = expect_ok(link, command.clone()) {
                     let lost = matches!(error, CommandError::Lost(_));
-                    self.emit(DaemonEvent::CommandFailed(error))?;
+                    self.emit(DaemonEvent::CommandFailed { command, error })?;
                     if lost {
                         return Err(Halt::LinkLost);
                     }
@@ -413,8 +417,9 @@ impl<L: Link, C: FnMut() -> Result<L, TransportError>> Worker<L, C> {
                 }
                 // Mappings go only once the profile is really gone.
                 for node_name in mapped {
-                    if let Err(e) = expect_ok(link, Command::UnmapOutputFor { node_name }) {
-                        self.emit(DaemonEvent::CommandFailed(e))?;
+                    let command = Command::UnmapOutputFor { node_name };
+                    if let Err(error) = expect_ok(link, command.clone()) {
+                        self.emit(DaemonEvent::CommandFailed { command, error })?;
                     }
                 }
                 return Ok(Ok(OpOutput::Done));
@@ -582,7 +587,7 @@ mod tests {
             DaemonEvent::Profiles { .. } => "profiles".into(),
             DaemonEvent::Mappings(_) => "mappings".into(),
             DaemonEvent::Presets(_) => "presets".into(),
-            DaemonEvent::CommandFailed(e) => format!("failed: {e}"),
+            DaemonEvent::CommandFailed { error, .. } => format!("failed: {error}"),
             DaemonEvent::OpDone {
                 revision, result, ..
             } => match result {

@@ -87,7 +87,7 @@ pub(crate) enum ServiceEvent {
         action: ServiceAction,
         result: io::Result<()>,
     },
-    TraySaveFailed(io::Error),
+    TraySaved(io::Result<()>),
 }
 
 /// The system calls, separated so tests never touch the real service.
@@ -161,10 +161,9 @@ fn run(
                 action,
                 result: backend.run(action),
             }),
-            Ok(ServiceRequest::SaveTray(config)) => backend
-                .save_tray(&config)
-                .err()
-                .map(ServiceEvent::TraySaveFailed),
+            Ok(ServiceRequest::SaveTray(config)) => {
+                Some(ServiceEvent::TraySaved(backend.save_tray(&config)))
+            }
             Ok(ServiceRequest::Flush(_)) => None,
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return,
@@ -246,7 +245,9 @@ mod tests {
                 AppEvent::Service(ServiceEvent::Finished { action, result }) => {
                     format!("{action:?} {}", result.is_ok())
                 }
-                AppEvent::Service(ServiceEvent::TraySaveFailed(e)) => e.to_string(),
+                AppEvent::Service(ServiceEvent::TraySaved(result)) => {
+                    result.unwrap_err().to_string()
+                }
                 _ => "other".into(),
             })
             .collect();

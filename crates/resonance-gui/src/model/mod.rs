@@ -164,6 +164,8 @@ pub(crate) struct Model {
     service: Option<ServiceSnapshot>,
     service_busy: Option<ServiceAction>,
     tray: TrayConfig,
+    /// Tray settings the service thread has not written yet.
+    tray_saves: usize,
 
     selected: usize,
     lock: Option<AxisLock>,
@@ -245,6 +247,7 @@ impl Model {
             service: None,
             service_busy: None,
             tray: TrayConfig::default(),
+            tray_saves: 0,
             selected: 0,
             lock: None,
             history: History::default(),
@@ -369,8 +372,8 @@ impl Model {
                 self.presets = presets;
                 self.changes |= Changes::PROFILES;
             }
-            DaemonEvent::CommandFailed(error) => {
-                self.overlay.clear();
+            DaemonEvent::CommandFailed { command, error } => {
+                self.overlay.clear_set_by(&command);
                 self.refresh_view();
                 self.fail("Daemon", &error);
             }
@@ -398,6 +401,7 @@ impl Model {
         self.frame = frame;
         self.frame_print = print;
 
+        self.overlay.settle(&raw);
         self.follow_preset(raw.current_preset.clone());
         if let Connection::Connected(live) = &mut self.connection {
             live.raw = raw;
@@ -422,6 +426,7 @@ impl Model {
         live.view = self.overlay.patch(&live.raw, now);
         if self.source == Source::Demo {
             live.raw = live.view.clone();
+            self.overlay.clear();
         }
         let print = postcard::to_stdvec(&live.view).ok();
         if print.is_none() || print != live.print {
@@ -445,7 +450,12 @@ impl Model {
                     Err(e) => self.fail(action.failed_text(), &e),
                 }
             }
-            ServiceEvent::TraySaveFailed(e) => self.fail("Could not save the tray settings", &e),
+            ServiceEvent::TraySaved(result) => {
+                self.tray_saves = self.tray_saves.saturating_sub(1);
+                if let Err(e) = result {
+                    self.fail("Could not save the tray settings", &e);
+                }
+            }
         }
         self.changes |= Changes::SERVICE;
     }
