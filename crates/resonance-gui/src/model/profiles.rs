@@ -1,7 +1,9 @@
 //! Read-only view of the daemon's saved profile files, for previews and the
 //! list of changes since the last save.
 
+use super::prefs::UiMode;
 use super::reference::file_name;
+use super::tone::{ToneSlot, ToneValues};
 use super::undo::Snapshot;
 use super::{format, labels};
 use resonance_ipc::{
@@ -356,8 +358,9 @@ pub(crate) enum Change {
 }
 
 /// Differences between the saved profile and the live chain. Values that look the
-/// same at display precision are not listed.
-pub(crate) fn diff(saved: &ProfileSummary, live: &DaemonState) -> Vec<Change> {
+/// same at display precision are not listed. Simple mode knows no bands: it gets the tone
+/// sliders by name, and one line for all other bands.
+pub(crate) fn diff(saved: &ProfileSummary, live: &DaemonState, mode: UiMode) -> Vec<Change> {
     let layout = &live.channel_layout;
     let channels = live.channels;
     let live = ProfileSummary::from(live);
@@ -369,7 +372,10 @@ pub(crate) fn diff(saved: &ProfileSummary, live: &DaemonState) -> Vec<Change> {
         format::gain(saved.preamp_db),
         format::gain(live.preamp_db),
     );
-    diff_bands(&saved.bands, &live.bands, layout, channels, &mut out);
+    match mode {
+        UiMode::Simple => diff_tuning(&saved.bands, &live.bands, layout, channels, &mut out),
+        UiMode::Advanced => diff_bands(&saved.bands, &live.bands, layout, channels, &mut out),
+    }
     for id in FxEffectId::ALL {
         out.edited(
             id.label(),
@@ -403,6 +409,44 @@ impl Changes {
                 to,
             });
         }
+    }
+}
+
+fn diff_tuning(
+    saved: &[BandState],
+    live: &[BandState],
+    layout: &[String],
+    channels: usize,
+    out: &mut Changes,
+) {
+    let (from, to) = (ToneValues::read(saved), ToneValues::read(live));
+    for slot in ToneSlot::ALL {
+        out.edited(
+            format!("{} tone", slot.label()),
+            format::gain(from.get(slot)),
+            format::gain(to.get(slot)),
+        );
+    }
+    let others = |bands: &[BandState]| -> Vec<BandState> {
+        bands
+            .iter()
+            .filter(|band| ToneSlot::of(band).is_none())
+            .cloned()
+            .collect()
+    };
+    let (saved, live) = (others(saved), others(live));
+    let mut fine = Changes(Vec::new());
+    diff_bands(&saved, &live, layout, channels, &mut fine);
+    if !fine.0.is_empty() {
+        let (from, to) = if saved.len() == live.len() {
+            ("as saved".to_owned(), "changed".to_owned())
+        } else {
+            (
+                labels::adjustments(saved.len()),
+                labels::adjustments(live.len()),
+            )
+        };
+        out.edited("Fine tuning", from, to);
     }
 }
 
@@ -623,7 +667,10 @@ mod tests {
     #[test]
     fn identical_chains_have_no_changes() {
         let live = demo::state();
-        assert_eq!(diff(&ProfileSummary::from(&live), &live), []);
+        assert_eq!(
+            diff(&ProfileSummary::from(&live), &live, UiMode::Advanced),
+            []
+        );
     }
 
     #[test]
@@ -637,7 +684,7 @@ mod tests {
         live.effects.set(FxEffectId::Bass, 0.71, false);
         live.dither_bits = Some(16);
         assert_eq!(
-            diff(&saved, &live),
+            diff(&saved, &live, UiMode::Advanced),
             [
                 edited("Preamp", "\u{2212}10.2 dB", "\u{2212}6.9 dB"),
                 edited("Band 1 gain", "+4.5 dB", "+4.7 dB"),
@@ -649,12 +696,44 @@ mod tests {
     }
 
     #[test]
+    fn simple_mode_names_tones_and_sums_up_the_other_bands() {
+        let mut live = demo::state();
+        live.bands.push(ToneSlot::Clarity.band(1.5));
+        let saved = ProfileSummary::from(&live);
+        assert_eq!(diff(&saved, &live, UiMode::Simple), []);
+        if let Some(clarity) = live.bands.last_mut() {
+            clarity.gain_db = 3.0;
+        }
+        live.bands.push(ToneSlot::Bass.band(2.0));
+        live.bands[0].gain_db = 4.7;
+        let tones = [
+            edited("Bass tone", "+0.0 dB", "+2.0 dB"),
+            edited("Clarity tone", "+1.5 dB", "+3.0 dB"),
+        ];
+        let expected = |fine: Change| [tones.as_slice(), &[fine]].concat();
+        assert_eq!(
+            diff(&saved, &live, UiMode::Simple),
+            expected(edited("Fine tuning", "as saved", "changed"))
+        );
+        let before = saved.band_count() - 1;
+        live.bands.remove(2);
+        assert_eq!(
+            diff(&saved, &live, UiMode::Simple),
+            expected(edited(
+                "Fine tuning",
+                &format!("{before} adjustments"),
+                &format!("{} adjustments", before - 1),
+            ))
+        );
+    }
+
+    #[test]
     fn a_removed_middle_band_is_one_line() {
         let mut live = demo::state();
         let saved = ProfileSummary::from(&live);
         live.bands.remove(2);
         assert_eq!(
-            diff(&saved, &live),
+            diff(&saved, &live, UiMode::Advanced),
             [Change::Removed {
                 label: "Band 3".into(),
                 value: "PK 280 Hz \u{2212}7.4 dB".into()
@@ -662,7 +741,7 @@ mod tests {
         );
         let shorter = ProfileSummary::from(&live);
         assert!(matches!(
-            diff(&shorter, &demo::state()).as_slice(),
+            diff(&shorter, &demo::state(), UiMode::Advanced).as_slice(),
             [Change::Added { label, .. }] if label == "Band 3"
         ));
     }

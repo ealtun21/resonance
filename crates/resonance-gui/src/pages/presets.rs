@@ -21,8 +21,9 @@ use crate::model::actions::DeviceRow;
 use crate::model::browser::{ExportSource, Purpose};
 use crate::model::event::Changes;
 use crate::model::format;
-use crate::model::labels::{DevicePresence, bands_meta, device_sub_line, plural_s};
+use crate::model::labels::{DevicePresence, adjustments, bands_meta, device_sub_line, plural_s};
 use crate::model::library::{Action, other_slot, slot_name};
+use crate::model::prefs::UiMode;
 use crate::model::profiles::{Change, NameError, ProfileName, ProfileSummary, SavedProfile};
 use crate::model::{Model, SlotContent};
 use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint, Tokens};
@@ -447,7 +448,11 @@ impl Presets {
             } else {
                 Icon::BookmarkSimple
             })
-            .meta(profile_meta(model.saved_profile(name), measured))
+            .meta(profile_meta(
+                model.saved_profile(name),
+                measured,
+                self.app.read(cx).mode(),
+            ))
             .when(active, ListRow::active)
             .when(last, ListRow::last)
             .when_some(tag, |row, tag| row.trailing(note(tag, t).flex_none()))
@@ -718,14 +723,22 @@ impl Presets {
                     .read(cx)
                     .reference()
                     .has_profile_measurement(&shown.name);
+                let mode = self.app.read(cx).mode();
+                let (count, phase) = match mode {
+                    UiMode::Simple => (adjustments(bands), None),
+                    UiMode::Advanced => (
+                        format!("{bands} band{}", plural_s(bands)),
+                        Some(summary.phase.label().to_owned()),
+                    ),
+                };
                 let facts = [
-                    Some(format!("{bands} band{}", plural_s(bands))),
+                    Some(count),
                     Some(format!("preamp {}", format::gain(summary.preamp_db))),
-                    Some(summary.phase.label().to_owned()),
+                    phase,
                     summary
                         .convolution
                         .as_ref()
-                        .map(|_| "convolution IR".to_owned()),
+                        .map(|_| convolution_words(mode).to_owned()),
                     (!summary.enabled).then(|| "power off".to_owned()),
                 ];
                 div()
@@ -752,7 +765,7 @@ impl Presets {
                             .children(measured.then(|| {
                                 div()
                                     .text_color(t.accent_ramp.s200)
-                                    .child("measurement bundled")
+                                    .child(measurement_words(mode))
                             })),
                     )
                     .into_any_element()
@@ -1114,7 +1127,22 @@ fn cleaned_note(typed: &str, name: &ProfileName) -> Option<String> {
     (typed.trim() != name.as_str()).then(|| format!("Will be saved as \"{name}\""))
 }
 
-fn profile_meta(saved: Option<&SavedProfile>, measured: bool) -> String {
+/// "with your headphone measurement" or, for those who know what it is, the exact term.
+const fn measurement_words(mode: UiMode) -> &'static str {
+    match mode {
+        UiMode::Simple => "with your headphone measurement",
+        UiMode::Advanced => "measurement bundled",
+    }
+}
+
+const fn convolution_words(mode: UiMode) -> &'static str {
+    match mode {
+        UiMode::Simple => "with a room effect",
+        UiMode::Advanced => "convolution IR",
+    }
+}
+
+fn profile_meta(saved: Option<&SavedProfile>, measured: bool, mode: UiMode) -> String {
     let summary = match saved {
         Some(SavedProfile::Ready(summary)) => summary,
         Some(SavedProfile::Unreadable { .. }) => return "cannot be read".to_owned(),
@@ -1124,13 +1152,16 @@ fn profile_meta(saved: Option<&SavedProfile>, measured: bool) -> String {
     let filters = match (bands, &summary.convolution) {
         (0, None) => Some("effects only".to_owned()),
         (0, Some(_)) => None,
-        (_, _) => Some(format!("{} preamp", bands_meta(bands, summary.preamp_db))),
+        (_, _) => Some(match mode {
+            UiMode::Simple => adjustments(bands),
+            UiMode::Advanced => format!("{} preamp", bands_meta(bands, summary.preamp_db)),
+        }),
     };
     let ir = summary.convolution.as_ref();
     [
         filters,
-        ir.map(|_| "convolution IR".to_owned()),
-        measured.then(|| "measurement bundled".to_owned()),
+        ir.map(|_| convolution_words(mode).to_owned()),
+        measured.then(|| measurement_words(mode).to_owned()),
     ]
     .into_iter()
     .flatten()
@@ -1293,7 +1324,6 @@ mod tests {
     use super::*;
     use crate::model::demo;
     use crate::model::event::AppEvent;
-    use crate::model::prefs::UiMode;
     use crate::model::session::Session;
     use crate::model::tone::{EditPhase, ToneSlot};
     use crate::model::worker::DaemonEvent;
@@ -1311,6 +1341,22 @@ mod tests {
             cx.run_until_parked();
             assert!(testing::shown(cx, "devices"));
         }
+    }
+
+    #[test]
+    fn simple_mode_describes_a_profile_in_plain_words() {
+        let mut summary = ProfileSummary::from(&demo::state());
+        summary.bands.truncate(2);
+        summary.preamp_db = -6.5;
+        let profile = SavedProfile::Ready(summary);
+        assert_eq!(
+            profile_meta(Some(&profile), true, UiMode::Simple),
+            "2 adjustments · with your headphone measurement"
+        );
+        assert_eq!(
+            profile_meta(Some(&profile), true, UiMode::Advanced),
+            "2 bands · \u{2212}6.5 dB preamp · measurement bundled"
+        );
     }
 
     #[gpui::test]

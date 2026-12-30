@@ -117,6 +117,11 @@ pub(crate) const fn plural_s(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
+/// What Simple mode calls bands: `10 adjustments`.
+pub(crate) fn adjustments(bands: usize) -> String {
+    format!("{bands} adjustment{}", plural_s(bands))
+}
+
 /// `10 bands · −6.9 dB`
 pub(crate) fn bands_meta(bands: usize, preamp_db: f64) -> String {
     format!(
