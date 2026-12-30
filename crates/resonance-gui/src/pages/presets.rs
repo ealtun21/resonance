@@ -226,7 +226,7 @@ impl Presets {
 
     // ── Profiles ─────────────────────────────────────────────────────────────
 
-    fn render_profiles(&self, columns: u16, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_profiles(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
         let model = self.app.model(cx);
         let query = self.filter.read(cx).text().trim().to_lowercase();
@@ -267,12 +267,7 @@ impl Presets {
             .kicker(Kicker::new("Profiles"))
             .head_right(note(count, t))
             .flush()
-            .when(columns > 1, |card| {
-                card.flex_grow(LEFT_SHARE)
-                    .flex_shrink_1()
-                    .flex_basis(Pixels::ZERO)
-            })
-            .min_w_0()
+            .flex_none()
             .child(
                 div()
                     .flex()
@@ -1237,6 +1232,19 @@ impl Render for Presets {
         let t = cx.theme().clone();
         let cx: &Context<Self> = cx;
         let columns = super::card_columns(window, cx);
+        let column = |share: f32| {
+            div()
+                .flex()
+                .flex_col()
+                .when(columns > 1, |column| {
+                    column
+                        .flex_grow(share)
+                        .flex_shrink_1()
+                        .flex_basis(Pixels::ZERO)
+                })
+                .min_w_0()
+                .gap(t.space.card_gap)
+        };
         div()
             .track_focus(&self.focus)
             .key_context("Presets")
@@ -1252,25 +1260,26 @@ impl Render for Presets {
                         .flex()
                         // Two halves of a narrow page cut their contents off.
                         .when(columns == 1, Styled::flex_col)
+                        // Each column has its own height: what one shows does not stretch
+                        // the cards of the other.
+                        .when(columns > 1, Styled::items_start)
                         .gap(t.space.card_gap)
                         .p(t.space.page)
-                        .child(self.render_profiles(columns, cx))
                         .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .when(columns > 1, |side| {
-                                    side.flex_grow(RIGHT_SHARE)
-                                        .flex_shrink_1()
-                                        .flex_basis(Pixels::ZERO)
-                                })
-                                .min_w_0()
-                                .gap(t.space.card_gap)
+                            column(LEFT_SHARE)
+                                .child(
+                                    div()
+                                        .debug_selector(|| "profiles".into())
+                                        .child(self.render_profiles(cx)),
+                                )
+                                .child(self.render_devices(cx)),
+                        )
+                        .child(
+                            column(RIGHT_SHARE)
                                 .child(import)
                                 .child(self.render_preview(cx))
                                 .child(self.render_compare(cx))
-                                .child(self.render_activity(cx))
-                                .child(self.render_devices(cx)),
+                                .child(self.render_activity(cx)),
                         ),
                 ),
             )
@@ -1286,6 +1295,7 @@ mod tests {
     use crate::model::event::AppEvent;
     use crate::model::prefs::UiMode;
     use crate::model::session::Session;
+    use crate::model::tone::{EditPhase, ToneSlot};
     use crate::model::worker::DaemonEvent;
     use crate::testing;
 
@@ -1301,6 +1311,27 @@ mod tests {
             cx.run_until_parked();
             assert!(testing::shown(cx, "devices"));
         }
+    }
+
+    #[gpui::test]
+    fn recent_activity_moves_nothing_on_the_left(cx: &mut TestAppContext) {
+        let (app, _page, cx) = testing::open(cx, Session::sample(), Presets::new);
+        cx.simulate_resize(gpui::size(gpui::px(1336.0), gpui::px(822.0)));
+        cx.run_until_parked();
+        let left = |cx: &mut VisualTestContext| {
+            ["profiles", "devices"].map(|card| testing::bounds(cx, card))
+        };
+        let before = left(cx);
+        cx.update(|_, cx| {
+            app.update(cx, |session| {
+                session.model.set_preamp(-3.0);
+                for slot in ToneSlot::ALL {
+                    session.set_tone(slot, 2.0, EditPhase::Commit);
+                }
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(left(cx), before);
     }
 
     #[gpui::test]
