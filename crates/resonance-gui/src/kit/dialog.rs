@@ -26,6 +26,8 @@ enum Purpose {
     Cancel,
 }
 
+type Check = Rc<dyn Fn(&App) -> bool>;
+
 /// A button in a dialog's action row. It closes the dialog, then runs its handler.
 pub(crate) struct DialogAction {
     label: SharedString,
@@ -34,7 +36,7 @@ pub(crate) struct DialogAction {
     keep_open: bool,
     tooltip: Option<SharedString>,
     handler: Option<Callback>,
-    disabled: Option<Rc<dyn Fn(&App) -> bool>>,
+    disabled: Option<Check>,
 }
 
 impl DialogAction {
