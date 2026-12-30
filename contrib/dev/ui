@@ -24,7 +24,7 @@
 #   ui stop                    end the programs and the compositor of this session
 #
 # Sessions: UI_SESSION (default "main") names an independent session, so several
-# can run side by side. State (logs, compositor config, fresh XDG config/data/
+# can run side by side. State (logs, compositor config, a fresh HOME and XDG config/data/
 # cache homes for the programs) lives in ${UI_STATE_DIR:-$XDG_RUNTIME_DIR/resonance-ui}/<session>.
 # Its `run` directory is the session's private XDG_RUNTIME_DIR; other services of
 # a test setup (a test daemon, a private bus) may put their sockets there too.
@@ -109,6 +109,9 @@ session_env() {
     export WAYLAND_DISPLAY
     export SWAYSOCK=$run/sway.sock
     export XDG_CONFIG_HOME=$state/config XDG_DATA_HOME=$state/data XDG_CACHE_HOME=$state/cache
+    # A file dialog must not list the real home folder in a screenshot.
+    export HOME=${UI_HOME:-$state/home}
+    mkdir -p "$HOME"
     export XDG_CURRENT_DESKTOP=sway XDG_SESSION_DESKTOP=sway XDG_SESSION_TYPE=wayland
 }
 
