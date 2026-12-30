@@ -7,6 +7,7 @@ use gpui::{
 use resonance_ipc::BandState;
 
 use super::band_editor::{focus_frequency, uses_gain};
+use super::graph::in_gesture;
 use crate::app::AppHandle;
 use crate::icons::Icon;
 use crate::kit::{Chip, ScrollArea};
@@ -164,7 +165,9 @@ impl Render for BandStrip {
                 this.act(|model, index| model.select_band(index + 1), window, cx);
             }))
             .on_action(cx.listener(|this, _: &RemoveSelected, window, cx| {
-                this.act(Model::remove_band, window, cx);
+                if !in_gesture(cx) {
+                    this.act(Model::remove_band, window, cx);
+                }
             }))
             .on_action(|_: &EditFrequency, window, cx| focus_frequency(window, cx))
             .on_scroll(cx.listener(Self::wheel))

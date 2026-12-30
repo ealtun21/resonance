@@ -65,7 +65,10 @@ impl Equalize {
     /// Delete and Backspace take the selected band away.
     fn remove_band(&mut self, _: &RemoveBand, _: &mut Window, cx: &mut Context<Self>) {
         // Simple mode shows no bands, and the tour is no place to lose one.
-        if self.app.read(cx).mode() != UiMode::Advanced || self.tour.read(cx).is_open() {
+        if self.app.read(cx).mode() != UiMode::Advanced
+            || self.tour.read(cx).is_open()
+            || graph::in_gesture(cx)
+        {
             return;
         }
         self.app.update(cx, |session| {

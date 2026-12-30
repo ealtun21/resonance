@@ -8,6 +8,7 @@ use gpui::{
 };
 use resonance_ipc::{AuditionMode, BandAudition, BandDynamics, BandScope, BandState, BandType};
 
+use super::graph::in_gesture;
 use crate::app::AppHandle;
 use crate::icons::Icon;
 use crate::kit::{
@@ -574,6 +575,7 @@ impl BandEditor {
 
     fn actions(&self, index: usize, cx: &App) -> Div {
         let t = cx.theme();
+        let app = self.app.clone();
         div()
             .flex()
             .flex_none()
@@ -587,7 +589,11 @@ impl BandEditor {
                     IconButton::new("band-remove", Icon::X, "Remove this band")
                         .bordered()
                         .danger()
-                        .on_click(self.on(move |model, _| model.remove_band(index))),
+                        .on_click(move |_, _, cx| {
+                            if !in_gesture(cx) {
+                                app.update(cx, |session| session.model.remove_band(index));
+                            }
+                        }),
                 ),
             )
             .child(self.add_button())

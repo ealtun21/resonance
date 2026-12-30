@@ -3,11 +3,12 @@
 
 use gpui::{Modifiers, ScrollDelta, TestAppContext, VisualTestContext, px};
 
+use super::super::Equalize;
 use super::*;
 use crate::model::actions::AxisLock;
 use crate::model::demo;
 use crate::model::prefs::UiMode;
-use crate::testing::{self, bounds, click, shown};
+use crate::testing::{self, bounds, click, press, shown};
 
 // ── Pure parts ─────────────────────────────────────────────────────────────
 
@@ -338,6 +339,15 @@ impl Bench<'_> {
             ..ScrollEvent::default()
         });
     }
+}
+
+/// The graph on its page, where the keys and the other band controls are.
+fn page(cx: &mut TestAppContext) -> Bench<'_> {
+    let mut session = Session::sample();
+    session.set_mode(UiMode::Advanced);
+    let (app, page, cx) = testing::open(cx, session, Equalize::new);
+    let plot = page.read_with(cx, |page, cx| page.graph.read(cx).plot.clone());
+    Bench { app, plot, cx }
 }
 
 fn offset(x: f32, y: f32) -> Point<Pixels> {
@@ -736,4 +746,66 @@ fn the_axis_waits_for_the_release_of_a_dragged_node(cx: &mut TestAppContext) {
     assert!(close(bench.band(3).gain_db, raised, 1e-12));
     bench.undo();
     assert!(!bench.can_undo());
+}
+
+#[gpui::test]
+fn a_band_is_not_removed_while_the_pointer_holds_a_node(cx: &mut TestAppContext) {
+    let mut bench = page(cx);
+    let before = bench.bands();
+    let node = bench.node(1);
+    for (button, release) in [
+        (MouseButton::Left, MouseButton::Left),
+        (MouseButton::Right, MouseButton::Right),
+    ] {
+        bench.down(node, button, 1, Modifiers::none());
+        // Already before the pointer has moved, and on every way to remove a band.
+        press(bench.cx, "delete");
+        bench.drag(node + offset(0.0, -30.0), button);
+        press(bench.cx, "delete");
+        press(bench.cx, "backspace");
+        click(bench.cx, "band-remove");
+        assert_eq!(bench.bands().len(), before.len());
+        bench.drag(node, button);
+        bench.up(node, release);
+        assert_eq!(bench.gesture(), Gesture::Idle);
+    }
+    let after = bench.bands();
+    assert_eq!((&after[0], &after[2..]), (&before[0], &before[2..]));
+
+    press(bench.cx, "delete");
+    assert_eq!(bench.bands().len(), before.len() - 1);
+}
+
+#[gpui::test]
+fn a_drag_stays_on_its_band_and_ends_with_it(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, Session::sample());
+    let remove = |bench: &mut Bench, index| {
+        bench.cx.update(|_, cx| {
+            bench
+                .app
+                .update(cx, |session| session.model.remove_band(index));
+        });
+        bench.cx.run_until_parked();
+    };
+    let before = bench.bands();
+    let node = bench.node(2);
+    bench.down(node, MouseButton::Left, 1, Modifiers::none());
+    bench.drag(node + offset(30.0, -20.0), MouseButton::Left);
+
+    // Another program removes a band before it: the drag goes along to its new place.
+    remove(&mut bench, 0);
+    bench.drag(node + offset(40.0, -30.0), MouseButton::Left);
+    let bands = bench.bands();
+    assert_eq!(bands[0], before[1]);
+    assert!(bands[1].freq > before[2].freq);
+    assert_eq!(bands[2..], before[3..]);
+
+    // And then its own band.
+    remove(&mut bench, 1);
+    assert_eq!(bench.gesture(), Gesture::Idle);
+    bench.drag(node + offset(60.0, -60.0), MouseButton::Left);
+    bench.up(node, MouseButton::Left);
+    let bands = bench.bands();
+    assert_eq!(bands[0], before[1]);
+    assert_eq!(bands[1..], before[3..]);
 }

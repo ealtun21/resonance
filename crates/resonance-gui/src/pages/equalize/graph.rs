@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, BorderStyle, Bounds, Context, Corners, CursorStyle, DispatchPhase, Div, ElementId, Entity,
-    FocusHandle, Font, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, Path, PathBuilder, Pixels, Point, Render, Role,
-    ScrollEvent, ShapedLine, SharedString, StyleRefinement, Task, TextAlign, TextRun, Toggled,
-    Window, canvas, div, fill, font, point, prelude::*, quad, size,
+    FocusHandle, Font, Global, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Path, PathBuilder, Pixels, Point,
+    Render, Role, ScrollEvent, ShapedLine, SharedString, StyleRefinement, Task, TextAlign, TextRun,
+    Toggled, WeakEntity, Window, canvas, div, fill, font, point, prelude::*, quad, size,
 };
 use resonance_ipc::{BandState, BandType};
 
@@ -159,6 +159,22 @@ fn pick(
 /// Q after a right-drag of `dy` pixels (down is positive) that started at `start_q`.
 fn dragged_q(start_q: f64, dy: f64) -> f64 {
     (start_q * (-dy * Q_PER_PX).exp()).clamp(*Q.start(), *Q.end())
+}
+
+/// Where the band that was `before[index]` is in `now`, if it is still there. Bands have no
+/// name of their own: it is the one with the same values, or the only one that changed.
+fn follow_band(before: &[BandState], index: usize, now: &[BandState]) -> Option<usize> {
+    let band = before.get(index)?;
+    let others_stayed = before.len() == now.len()
+        && before
+            .iter()
+            .zip(now)
+            .enumerate()
+            .all(|(at, (old, new))| at == index || old == new);
+    if others_stayed || now.get(index) == Some(band) {
+        return Some(index);
+    }
+    now.iter().position(|other| other == band)
 }
 
 /// Whether the pointer has travelled far enough from the press to mean a drag.
@@ -743,6 +759,18 @@ impl Render for Spectrum {
 
 // ── Plot ───────────────────────────────────────────────────────────────────
 
+/// Lets the views around the plot ask whether a gesture is under way on it.
+struct CurrentPlot(WeakEntity<Plot>);
+
+impl Global for CurrentPlot {}
+
+/// Whether the pointer is in the middle of a gesture on the plot. No band may be removed then.
+pub(super) fn in_gesture(cx: &App) -> bool {
+    cx.try_global::<CurrentPlot>()
+        .and_then(|plot| plot.0.upgrade())
+        .is_some_and(|plot| plot.read(cx).gesture != Gesture::Idle)
+}
+
 /// Everything of the graph but the spectrum and the readout line.
 struct Plot {
     app: AppHandle,
@@ -758,6 +786,8 @@ struct Plot {
     /// would move it under a still pointer, and so the scale again, up to the limit.
     held_peak: Option<f64>,
     gesture: Gesture,
+    /// The bands as the running drag last saw them, to find its own after a change.
+    dragged_among: Vec<BandState>,
     hover: Option<usize>,
     eq_hidden: bool,
     /// The model changed since `curves` was computed.
@@ -784,6 +814,7 @@ impl Plot {
         app.subscribe_in(window, cx, |this: &mut Self, changes, _, cx| {
             let shown = Changes::STATE | Changes::REFERENCE | Changes::PREFS | Changes::CONNECTION;
             if changes.intersects(shown) {
+                this.keep_hold(cx);
                 this.stale = true;
                 cx.notify();
             }
@@ -791,6 +822,7 @@ impl Plot {
         .detach();
         // The pill that opens the tour is lit while it runs.
         cx.observe(&tour, |_, _, cx| cx.notify()).detach();
+        cx.set_global(CurrentPlot(cx.weak_entity()));
         Self {
             app,
             spectrum,
@@ -801,6 +833,7 @@ impl Plot {
             axis_placed: false,
             held_peak: None,
             gesture: Gesture::Idle,
+            dragged_among: Vec::new(),
             hover: None,
             eq_hidden: false,
             stale: true,
@@ -939,7 +972,31 @@ impl Plot {
             }
             _ => {}
         }
+        self.note_bands(cx);
         cx.notify();
+    }
+
+    fn note_bands(&mut self, cx: &App) {
+        self.dragged_among = match self.app.model(cx).state() {
+            Some(state) => state.bands.clone(),
+            None => Vec::new(),
+        };
+    }
+
+    /// After a change of the bands: the drag stays on the band it started on, wherever that
+    /// is in the list now, and ends when it is gone.
+    fn keep_hold(&mut self, cx: &mut Context<Self>) {
+        let (Gesture::Move { band, .. } | Gesture::Width { band, .. }) = &mut self.gesture else {
+            return;
+        };
+        let state = self.app.model(cx).state();
+        match state.and_then(|state| follow_band(&self.dragged_among, *band, &state.bands)) {
+            Some(index) => {
+                *band = index;
+                self.note_bands(cx);
+            }
+            None => self.finish(cx),
+        }
     }
 
     /// `over` is the pointer position while it is on the plot and nothing covers it.
@@ -1011,6 +1068,7 @@ impl Plot {
                 let q = dragged_q(start_q, float(travel));
                 self.app
                     .update(cx, |session| session.model.set_band_q(band, q));
+                self.note_bands(cx);
             }
             Gesture::Range { from, .. } => {
                 let frame = self.frame();
@@ -1041,6 +1099,7 @@ impl Plot {
             .map_or(gain, |b| b.gain_db);
         self.app
             .update(cx, |session| session.model.drag_band(band, freq, gain));
+        self.note_bands(cx);
     }
 
     fn release(&mut self, button: MouseButton, cx: &mut Context<Self>) {
