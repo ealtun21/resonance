@@ -221,6 +221,11 @@ impl Setup {
             // Above the themes: they wrap differently at another size and would push it away.
             .child(self.zoom(cx))
             .child(div().flex().flex_wrap().gap(t.space.s8).children(pills))
+            .children(theme::problem(cx).map(|problem| {
+                note(problem, cx)
+                    .debug_selector(|| "theme-problem".into())
+                    .text_color(t.warn)
+            }))
             .child(note(
                 "Native follows your desktop's accent and light/dark mode; Matugen live-reloads \
                  from a matugen / pywal colors file.",
