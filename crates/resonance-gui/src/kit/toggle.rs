@@ -99,7 +99,7 @@ impl RenderOnce for Pill {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus = focus_handle(&self.id, window, cx);
         let t = cx.theme();
-        let height = self.size.height();
+        let height = self.size.height(t);
         let radius = height / 2.0;
         let (border, text, fill) = if self.on {
             (t.accent, t.accent_ramp.s200, t.accent_tint(Tint::Active))
@@ -130,7 +130,7 @@ impl RenderOnce for Pill {
             .items_center()
             .gap(t.space.s6)
             .h(height)
-            .px(self.size.pill_pad_x())
+            .px(self.size.pill_pad_x(t))
             .rounded(radius)
             .border(t.size.border)
             .border_color(border)
@@ -289,7 +289,7 @@ impl RenderOnce for Segmented {
                     .items_center()
                     .justify_center()
                     .gap(t.space.s7)
-                    .h(self.size.height())
+                    .h(self.size.height(t))
                     .px(t.space.s14)
                     .when(full_width, Styled::flex_1)
                     .when(index == 0, |s| s.rounded_l(inner))

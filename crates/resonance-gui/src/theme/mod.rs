@@ -129,9 +129,9 @@ impl Theme {
         }
     }
 
-    /// The tokens of this theme right now.
-    pub(crate) fn resolve(self, cx: &App) -> Tokens {
-        Tokens::resolve(&self.palette(cx))
+    /// The tokens of this theme right now, for an interface `scale` times as large.
+    pub(crate) fn resolve(self, scale: f32, cx: &App) -> Tokens {
+        Tokens::resolve(&self.palette(cx)).at_scale(scale)
     }
 }
 
@@ -193,16 +193,25 @@ pub(crate) fn current(cx: &App) -> Theme {
         .map_or_else(Theme::default, |state| state.theme)
 }
 
-/// Switches the theme and redraws every window.
+/// Switches the theme, at the same zoom, and redraws every window.
 pub(crate) fn set_theme(theme: Theme, cx: &mut App) {
     let state = State {
         theme,
-        tokens: theme.resolve(cx),
+        tokens: theme.resolve(cx.theme().scale, cx),
         watched: Watched::now(cx),
         _watcher: theme.is_live().then(|| watch(cx)),
     };
     cx.set_global(state);
     cx.refresh_windows();
+}
+
+/// Zooms the interface to `scale` (1.0 is 100 %) and redraws every window.
+pub(crate) fn set_scale(scale: f32, cx: &mut App) {
+    let tokens = current(cx).resolve(scale, cx);
+    if cx.has_global::<State>() {
+        cx.global_mut::<State>().tokens = tokens;
+        cx.refresh_windows();
+    }
 }
 
 fn watch(cx: &App) -> Task<()> {
@@ -222,7 +231,7 @@ fn reload_if_changed(cx: &mut App) {
     if state.watched == now {
         return;
     }
-    let tokens = state.theme.resolve(cx);
+    let tokens = state.theme.resolve(state.tokens.scale, cx);
     let state = cx.global_mut::<State>();
     state.watched = now;
     state.tokens = tokens;

@@ -18,7 +18,7 @@ use crate::kit::{self, DialogLayer, Spinner, ToastTone, chrome, dialog};
 use crate::model::browser::{ExportSource, Purpose};
 use crate::model::event::Changes;
 use crate::model::library::QuitDecision;
-use crate::model::prefs::{Page, UiMode, WindowSize};
+use crate::model::prefs::{Page, UiMode, WindowSize, ZoomStep};
 use crate::model::{Connection, Model, StatusKind};
 use crate::pages::effects::Effects;
 use crate::pages::equalize::Equalize;
@@ -41,7 +41,10 @@ actions!(
         ShowEffects,
         ShowMixer,
         ShowPresets,
-        ShowSetup
+        ShowSetup,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset
     ]
 );
 
@@ -80,6 +83,12 @@ fn bind_keys(cx: &mut App) {
         // These two also close the help again, so they work inside it.
         KeyBinding::new("f1", ToggleHelp, Some("Window && !TextInput")),
         KeyBinding::new("?", ToggleHelp, Some("Window && !TextInput")),
+        // Everywhere. Plus with and without Shift, and the one on the number pad.
+        KeyBinding::new(with_modifier!("="), ZoomIn, Some("Window")),
+        KeyBinding::new(with_modifier!("shift-="), ZoomIn, Some("Window")),
+        KeyBinding::new(with_modifier!("+"), ZoomIn, Some("Window")),
+        KeyBinding::new(with_modifier!("-"), ZoomOut, Some("Window")),
+        KeyBinding::new(with_modifier!("0"), ZoomReset, Some("Window")),
     ]);
 }
 
@@ -168,6 +177,11 @@ impl Shell {
             // The page area may have changed hands.
             if changes.contains(Changes::CONNECTION) && this.focus.is_focused(window) {
                 this.focus_page(window, cx);
+            }
+            // The system leaves its buttons where they were put for the old bar height.
+            #[cfg(target_os = "macos")]
+            if changes.contains(Changes::PREFS) {
+                window.set_traffic_light_position(traffic_lights(cx));
             }
             if changes.contains(Changes::STATUS) {
                 this.toast_error(cx);
@@ -292,6 +306,10 @@ impl Shell {
     fn set_mode(&mut self, mode: UiMode, window: &mut Window, cx: &mut Context<Self>) {
         self.app.update(cx, |session| session.set_mode(mode));
         self.release_focus(window, cx);
+    }
+
+    fn zoom(&self, step: ZoomStep, cx: &mut Context<Self>) {
+        self.app.update(cx, |session| session.zoom(step));
     }
 
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -550,6 +568,9 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ToggleHelp, window, cx| {
                 this.toggle_help(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(ZoomStep::In, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(ZoomStep::Out, cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom(ZoomStep::Reset, cx)))
             .on_action(cx.listener(|this, _: &chrome::CloseWindow, window, cx| {
                 if this.may_close(window, cx) {
                     window.remove_window();

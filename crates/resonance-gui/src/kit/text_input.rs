@@ -1084,7 +1084,7 @@ impl RenderOnce for TextInput {
             .map(|field| match self.frame {
                 Frame::Bare => field.size_full(),
                 Frame::Boxed => field
-                    .h(self.size.height())
+                    .h(self.size.height(t))
                     .px(t.space.s10)
                     .rounded(radius)
                     .bg(t.well)

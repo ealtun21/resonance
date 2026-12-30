@@ -25,7 +25,7 @@ const PREAMP_STEP_DB: f64 = 0.1;
 const DEVICE_W: (Pixels, Pixels) = (px(64.0), px(228.0));
 const PROFILE_W: (Pixels, Pixels) = (px(52.0), px(200.0));
 /// macOS draws its three window buttons on the left of the bar: their height, and the
-/// room they take with the gap after them.
+/// room they take with the gap after them. The system draws them: the zoom does not apply.
 const TRAFFIC_LIGHT_H: Pixels = px(16.0);
 const TRAFFIC_LIGHTS_W: f32 = 68.0;
 
@@ -117,7 +117,7 @@ impl Squeeze {
         total + (parts - 1.0) * gap
     }
 
-    /// The least squeezed bar that fits into `width`.
+    /// The least squeezed bar that fits into `width`; both widths as at 100 % zoom.
     fn for_width(width: f32, mode: UiMode, chrome: f32) -> Self {
         Self::ALL
             .into_iter()
@@ -186,7 +186,7 @@ impl Shell {
             .flex_none()
             .items_center()
             .gap(t.space.s8)
-            .h(POWER_H)
+            .h(t.scaled(POWER_H))
             .px(t.space.s14)
             .rounded(t.radius.control)
             .border(t.size.border)
@@ -248,7 +248,7 @@ impl Shell {
                 .on_begin(begin())
                 .on_change(change())
                 .on_end(end())
-                .w(PREAMP_SLIDER_W)
+                .w(t.scaled(PREAMP_SLIDER_W))
         });
         let field = NumberField::new("preamp-value", db, range)
             .unit("dB")
@@ -277,6 +277,7 @@ impl Shell {
     /// that is; the others pin one device.
     fn device(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         const AUTOMATIC: &str = "Automatic (follow system)";
+        let t = cx.theme();
         let state = self.app.model(cx).state();
         let sinks = state.map_or(&[][..], |state| &state.available_sinks);
         let pinned = state.and_then(|state| state.preferred_output.as_ref());
@@ -315,8 +316,8 @@ impl Shell {
             }));
         chrome::no_drag(select.flex_1().min_w_0())
             .debug_selector(|| "output".into())
-            .min_w(DEVICE_W.0)
-            .max_w(DEVICE_W.1)
+            .min_w(t.scaled(DEVICE_W.0))
+            .max_w(t.scaled(DEVICE_W.1))
     }
 
     fn mode(mode: UiMode, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -457,8 +458,8 @@ impl Shell {
             )
             .align(Align::End);
         chrome::no_drag(menu.flex_1().min_w_0())
-            .min_w(PROFILE_W.0)
-            .max_w(PROFILE_W.1)
+            .min_w(t.scaled(PROFILE_W.0))
+            .max_w(t.scaled(PROFILE_W.1))
     }
 
     pub(super) fn top_bar(
@@ -469,7 +470,8 @@ impl Shell {
         let mode = self.app.read(cx).mode();
         let chrome_w = chrome_width(window, cx);
         let width = f32::from(window.viewport_size().width);
-        let squeeze = Squeeze::for_width(width, mode, chrome_w);
+        let scale = cx.theme().scale;
+        let squeeze = Squeeze::for_width(width / scale, mode, chrome_w / scale);
         let power = self.power(window, cx);
         let profile = self.profile(window, cx);
         // A copy: the parts below need the context for their listeners.

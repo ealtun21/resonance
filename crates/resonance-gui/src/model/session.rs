@@ -6,7 +6,7 @@ use super::browser::Purpose;
 use super::event::{AppEvent, Changes};
 use super::library::{Action, ProfileEvent};
 use super::pending::Pending;
-use super::prefs::{Page, UiMode};
+use super::prefs::{Page, UiMode, ZoomStep};
 use super::profiles::{ProfileName, with_causes};
 use super::reference::{DemoView, RefError, RefEvent, RefUpdate, ReferenceModel};
 use super::startup::RunMode;
@@ -213,6 +213,13 @@ impl Session {
 
     pub(crate) fn set_mode(&mut self, mode: UiMode) {
         self.model.update_prefs(|prefs| prefs.ui_mode = mode);
+    }
+
+    /// Make the interface larger or smaller, and say how large it is now.
+    pub(crate) fn zoom(&mut self, step: ZoomStep) {
+        let zoom = self.model.prefs().zoom.stepped(step);
+        self.model.update_prefs(|prefs| prefs.zoom = zoom);
+        self.model.say(format!("Zoom {} %", zoom.percent()));
     }
 
     /// The page on screen; it is also the one the next start opens.

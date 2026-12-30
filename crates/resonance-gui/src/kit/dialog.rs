@@ -97,6 +97,7 @@ pub(crate) struct Dialog {
     message: Option<SharedString>,
     content: Option<AnyView>,
     actions: Vec<DialogAction>,
+    /// At 100 % zoom from [`DialogLayer::push`] on: the zoom may change while it is open.
     width: Option<Pixels>,
 }
 
@@ -229,8 +230,10 @@ impl DialogLayer {
         self.toasts.len()
     }
 
-    fn push(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
+    fn push(&mut self, mut dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
         dismiss(window, cx);
+        let scale = cx.theme().scale;
+        dialog.width = dialog.width.map(|width| width / scale);
         let focus = cx.focus_handle();
         let return_focus = window.focused(cx);
         window.focus(&focus, cx);
@@ -363,7 +366,9 @@ impl DialogLayer {
             .track_focus(&open.focus)
             .flex()
             .flex_col()
-            .w(dialog.width.unwrap_or(t.size.dialog_w))
+            .w(dialog
+                .width
+                .map_or(t.size.dialog_w, |width| t.scaled(width)))
             .max_w_full()
             .max_h_full()
             .p(t.space.s18)

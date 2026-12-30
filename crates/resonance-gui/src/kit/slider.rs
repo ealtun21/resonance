@@ -16,7 +16,7 @@ use gpui::{
 
 use super::scroll::wheel_is_free;
 use super::{Handler, focus_handle, focus_ring};
-use crate::theme::ActiveTheme;
+use crate::theme::{ActiveTheme, Tokens};
 
 /// Which step a key or wheel notch moves by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,10 +104,10 @@ impl ValueRange {
     }
 
     /// Lets pointer input catch on zero when the fill starts there.
-    const fn catching_zero(mut self, fill: Fill) -> Self {
+    fn catching_zero(mut self, fill: Fill, t: &Tokens) -> Self {
         self.zero_reach = match fill {
             Fill::FromMin => 0.0,
-            Fill::FromZero => ZERO_REACH,
+            Fill::FromZero => ZERO_REACH * t.scale,
         };
         self
     }
@@ -771,7 +771,7 @@ impl RenderOnce for Slider {
         .child(pointer_layer(
             Axis::Horizontal,
             knob,
-            self.range.catching_zero(self.fill),
+            self.range.catching_zero(self.fill, t),
             self.default,
             focus,
             state,
@@ -952,7 +952,7 @@ impl RenderOnce for VSlider {
         .child(pointer_layer(
             Axis::Vertical,
             knob,
-            self.range.catching_zero(Fill::FromZero),
+            self.range.catching_zero(Fill::FromZero, t),
             self.default,
             focus,
             state,

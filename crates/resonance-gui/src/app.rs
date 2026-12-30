@@ -10,7 +10,7 @@ use crate::model::service::ServiceEvent;
 use crate::model::session::{Session, Startup};
 use crate::model::startup::{self, RunMode};
 use crate::model::{MeterFrame, Model};
-use crate::theme::{self, Theme};
+use crate::theme::{self, ActiveTheme, Theme};
 
 const TICK: Duration = Duration::from_millis(100);
 
@@ -178,10 +178,15 @@ impl AppHandle {
         }
     }
 
+    /// The look the settings ask for: theme and zoom.
     fn apply_theme(&self, cx: &mut App) {
         let wanted = theme_named(&self.model(cx).prefs().theme);
         if theme::current(cx) != wanted {
             theme::set_theme(wanted, cx);
+        }
+        let scale = self.model(cx).prefs().zoom.scale();
+        if cx.theme().scale.total_cmp(&scale).is_ne() {
+            theme::set_scale(scale, cx);
         }
     }
 }
