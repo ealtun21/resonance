@@ -1977,3 +1977,53 @@ fn a_long_popover_stays_in_the_window_and_scrolls(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(bounds(cx, "line-0").top() >= px(8.0));
 }
+
+#[gpui::test]
+fn an_open_popover_follows_its_trigger_and_hears_every_click(cx: &mut TestAppContext) {
+    let (_host, cx) = host(
+        cx,
+        |_, _| (),
+        |(), _, _| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .child(
+                    ScrollArea::new("page")
+                        .w(px(400.0))
+                        .h(px(300.0))
+                        .child(div().h(px(150.0)))
+                        .child(
+                            div().flex().child(marked(
+                                "trigger",
+                                Popover::new("popover", Button::new("open", "Open"))
+                                    .content(|_, _| marked("card", div().size(px(50.0)))),
+                            )),
+                        )
+                        .child(div().h(px(900.0))),
+                )
+                .into_any_element()
+        },
+    );
+    let shown = |cx: &mut VisualTestContext| cx.debug_bounds("card").is_some();
+    click(cx, "trigger");
+    let gap =
+        |cx: &mut VisualTestContext| bounds(cx, "card").top() - bounds(cx, "trigger").bottom();
+    let (before, open_gap) = (bounds(cx, "trigger").top(), gap(cx));
+    wheel(cx, point(px(450.0), px(120.0)), -2.0);
+    assert!(
+        bounds(cx, "trigger").top() < before,
+        "the page did not scroll"
+    );
+    assert_eq!(gap(cx), open_gap);
+
+    // A press on the trigger closes it; released elsewhere it is no click.
+    let at = center(cx, "trigger");
+    let away = point(px(600.0), px(600.0));
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    drag_to(cx, away);
+    cx.simulate_mouse_up(away, MouseButton::Left, Modifiers::none());
+    assert!(!shown(cx));
+    click(cx, "trigger");
+    assert!(shown(cx), "the next click was lost");
+}
