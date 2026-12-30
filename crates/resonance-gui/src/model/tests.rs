@@ -746,6 +746,31 @@ fn undo_across_an_import_or_a_device_switch_brings_back_the_profile() {
 }
 
 #[test]
+fn a_load_over_unsaved_changes_says_how_to_get_them_back() {
+    let hint = |text: &str| text.contains(" over unsaved changes: ") && text.contains("+Z ");
+    let mut rig = Rig::new();
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+    rig.serve();
+    assert_eq!(rig.text(), "Loaded 'Late Night'");
+    rig.model.set_preamp(-3.0);
+    assert_eq!(rig.model.load_profile("Bass Heavy"), Action::Started);
+    rig.serve();
+    assert!(hint(rig.text()), "{}", rig.text());
+
+    // An output switch that loads a profile speaks up only when it costs something.
+    rig.model.set_preamp(-3.0);
+    rig.requests();
+    rig.model.say("");
+    rig.daemon.current_preset = Some("Late Night".into());
+    rig.poll();
+    assert!(hint(rig.text()), "{}", rig.text());
+    rig.model.say("");
+    rig.daemon.current_preset = Some("Bass Heavy".into());
+    rig.poll();
+    assert_eq!(rig.text(), "");
+}
+
+#[test]
 fn undo_after_a_load_knows_what_happened_to_the_profile_meanwhile() {
     let away = |then: fn(&mut Model) -> Action| {
         let mut rig = Rig::new();

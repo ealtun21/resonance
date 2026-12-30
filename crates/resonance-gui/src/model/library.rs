@@ -1,7 +1,7 @@
 //! Profiles, preset files, A/B slots, file dialogs and the quit prompt.
 
 use super::browser::{Choice, ExportSource, FileDialog, FsEvent, Purpose};
-use super::labels::{next_copy_name, plural_s};
+use super::labels::{MODIFIER, next_copy_name, plural_s};
 use super::profiles::{Change, ProfileName, ProfileSummary, SavedProfile, diff};
 use super::undo::{Origin, Snapshot};
 use super::worker::{AfterSave, CommandError, Op, OpOutput, Request, SlotStep};
@@ -627,7 +627,7 @@ impl Model {
                 }
             }
             Op::Load { name, before } => {
-                self.say(format!("Loaded '{name}'"));
+                self.say_loaded(format!("Loaded '{name}'"));
                 self.activated(name, before, revision);
             }
             Op::MapDevice {
@@ -639,7 +639,7 @@ impl Model {
                 // the profile from before.
                 let active = self.state().and_then(|s| s.active_output.as_deref());
                 if active == Some(node.as_str()) {
-                    self.say(format!("Loaded '{profile}' for this device"));
+                    self.say_loaded(format!("Loaded '{profile}' for this device"));
                     self.activated(profile, before, revision);
                 }
             }
@@ -648,11 +648,11 @@ impl Model {
                     OpOutput::Imported(name) => name,
                     OpOutput::Done => path,
                 };
-                self.say(format!("Imported '{name}'"));
+                self.say_loaded(format!("Imported '{name}'"));
                 self.activated(name, before, revision);
             }
             Op::LoadFile { path, before } => {
-                self.say(format!("Loaded {}", file_name(&path)));
+                self.say_loaded(format!("Loaded {}", file_name(&path)));
                 self.activated(path, before, revision);
             }
             Op::Rename { from, to } => {
@@ -692,6 +692,17 @@ impl Model {
         self.overlay.clear_chain();
         self.mark_saved(revision);
         self.now_playing(name);
+    }
+
+    /// Say what is about to take over, and that unsaved edits are not lost with it.
+    fn say_loaded(&mut self, text: String) {
+        if self.dirty {
+            self.say(format!(
+                "{text} over unsaved changes: {MODIFIER}+Z brings them back"
+            ));
+        } else {
+            self.say(text);
+        }
     }
 
     fn now_playing(&mut self, name: String) {
@@ -798,6 +809,10 @@ impl Model {
     fn loaded_elsewhere(&mut self, name: String) {
         if let Some(before) = self.shown() {
             self.history.record_alone(before);
+        }
+        // Nobody asked for it here, so it is news only when edits are at stake.
+        if self.dirty {
+            self.say_loaded(format!("Loaded '{name}'"));
         }
         self.overlay.clear_chain();
         self.dirty = false;
