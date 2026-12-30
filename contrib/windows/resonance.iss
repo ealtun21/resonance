@@ -33,6 +33,8 @@ PrivilegesRequired=admin
 ; a background winit/tray-icon app with no normal window that responds to a
 ; graceful-close request, so that prompt could never actually close it.
 CloseApplications=no
+; Windows 10 1703: the GUI's DirectWrite (IDWriteFactory5) floor.
+MinVersion=10.0.15063
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 
@@ -49,6 +51,7 @@ Source: "..\..\target\release\resonance-tray.exe"; DestDir: "{app}"; Flags: igno
 ; The APO DLL is loaded by audiodg.exe from this fixed path (see InprocServer32).
 Source: "..\..\target\release\resonance_apo.dll";  DestDir: "{app}"; Flags: ignoreversion
 Source: "resonance.ico";                           DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\crates\resonance-gui\assets\*LICENSE*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs
 Source: "install-apo.ps1";                         DestDir: "{app}"; Flags: ignoreversion
 Source: "uninstall-apo.ps1";                       DestDir: "{app}"; Flags: ignoreversion
 

@@ -57,7 +57,7 @@
     <false/>
     <key>LSBackgroundOnly</key>
     <false/>
-    <!-- High-resolution display support so the egui canvas isn't
+    <!-- High-resolution display support so the window isn't
          pixel-doubled on Retina screens. -->
     <key>NSHighResolutionCapable</key>
     <true/>

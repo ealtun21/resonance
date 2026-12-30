@@ -14,7 +14,7 @@
 # `flatpak build-finish` fail with "Unknown socket type".
 app-id: io.github.ealtun21.Resonance
 runtime: org.freedesktop.Platform
-runtime-version: '24.08'
+runtime-version: '25.08'
 sdk: org.freedesktop.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
@@ -24,6 +24,8 @@ finish-args:
   - --filesystem=xdg-run/pipewire-0
   - --socket=wayland
   - --socket=fallback-x11
+  # Shared memory for the X11 fallback.
+  - --share=ipc
   # resonance-tray registers a StatusNotifier item on the session bus.
   - --socket=session-bus
   - --device=dri
@@ -45,6 +47,8 @@ modules:
     build-commands:
       - cargo build --release --locked --all
       - install -Dm755 target/release/resonance-gui /app/bin/resonance-gui
+      - find crates/resonance-gui/assets -name '*LICENSE*'
+          -exec install -Dm644 -t /app/share/licenses/io.github.ealtun21.Resonance {} +
       - install -Dm755 target/release/resonance-tui /app/bin/resonance-tui
       - install -Dm755 target/release/resonance /app/bin/resonance
       - install -Dm755 target/release/resonanced /app/bin/resonanced

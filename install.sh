@@ -123,7 +123,13 @@ install_tree() {
     done
     [[ -f "$srcdir/LICENSE" ]] && \
         $sudo install -Dm644 "$srcdir/LICENSE" "$prefix/share/licenses/resonance/LICENSE" || true
+    # Font and icon licences: `licenses/` in a release tarball, the assets dir in a checkout.
+    local lic
+    for lic in "$srcdir"/licenses/* "${contrib:-.}"/../crates/resonance-gui/assets/*/*LICENSE*; do
+        [[ -f "$lic" ]] && $sudo install -Dm644 -t "$prefix/share/licenses/resonance" "$lic"
+    done
     [[ -n "$contrib" ]] && install_desktop "$contrib" "$prefix" "$sudo"
+    is_macos || info "The GUI needs libxcb, libxkbcommon(-x11), libwayland, fontconfig and a Vulkan loader + driver"
     info "Done. Make sure $bindir is on your PATH, then run: RUST_LOG=info resonanced"
 }
 
