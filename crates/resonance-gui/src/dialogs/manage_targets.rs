@@ -17,7 +17,7 @@ use crate::app::AppHandle;
 use crate::icons::Icon;
 use crate::kit::{
     Button, Dialog, DialogAction, EmptyState, IconButton, ListRow, ScrollArea, SearchBox,
-    Segmented, Spinner, Tag, TextInputState, dialog,
+    Segmented, Spinner, Tag, TagTone, TextInputState, dialog,
 };
 use crate::model::event::Changes;
 use crate::model::reference::Asker;
@@ -113,6 +113,34 @@ pub(crate) struct ManageTargets {
     results: Results,
     /// Downloads asked for here, oldest first, the order they arrive in.
     adding: VecDeque<Item>,
+    /// Those that are done.
+    added: Vec<Item>,
+}
+
+/// What the library has of the catalogue.
+struct Owned {
+    /// The names of the user's own targets.
+    library: Vec<String>,
+    /// What this dialog downloaded.
+    added: Vec<Item>,
+}
+
+impl Owned {
+    fn has(&self, item: &Item) -> bool {
+        // As the library names it, also when a built-in target has that name already.
+        let name = item.title().replace(['/', '\\'], "_");
+        let name = name.trim();
+        let there = self
+            .library
+            .iter()
+            .any(|label| label.strip_suffix(" (added)").unwrap_or(label) == name);
+        there
+            && match item {
+                Item::Target(_) => true,
+                // Several sources measure the same model: the name does not say which it was.
+                Item::Model(_) => self.added.iter().any(|added| added.is(item)),
+            }
+    }
 }
 
 impl ManageTargets {
@@ -132,6 +160,7 @@ impl ManageTargets {
             models: cx.new(|cx| TextInputState::new(window, cx)),
             results: Results::new(),
             adding: VecDeque::new(),
+            added: Vec::new(),
         };
         if let Some(last) = cx.try_global::<LastView>().cloned() {
             dialog.tab = last.tab;
@@ -185,7 +214,7 @@ impl ManageTargets {
     fn reference_changed(&mut self, cx: &mut Context<Self>) {
         let waiting = self.app.read(cx).reference().targets_on_their_way();
         while self.adding.len() > waiting {
-            self.adding.pop_front();
+            self.added.extend(self.adding.pop_front());
         }
         let items = self.matching(cx);
         self.results.refresh(items.into_iter());
@@ -218,8 +247,20 @@ impl ManageTargets {
         }
     }
 
+    fn owned(&self, cx: &App) -> Owned {
+        let library = self.app.read(cx).reference().library();
+        Owned {
+            library: library
+                .into_iter()
+                .filter(|entry| !entry.builtin)
+                .map(|entry| entry.label)
+                .collect(),
+            added: self.added.clone(),
+        }
+    }
+
     fn add(&mut self, item: &Item, cx: &mut Context<Self>) {
-        if self.adding.iter().any(|adding| adding.is(item)) {
+        if self.adding.iter().any(|adding| adding.is(item)) || self.owned(cx).has(item) {
             return;
         }
         // Queued first: the request itself already announces a change.
@@ -270,6 +311,7 @@ impl ManageTargets {
             return no_results(&self.app, &query, nothing, cx);
         }
         let adding: Vec<Item> = self.adding.iter().cloned().collect();
+        let owned = self.owned(cx);
         let this = cx.weak_entity();
         let on_add = this.clone();
         self.results
@@ -277,6 +319,10 @@ impl ManageTargets {
                 move |index, item, _| {
                     if adding.iter().any(|adding| adding.is(item)) {
                         return Some(Spinner::new().into_any_element());
+                    }
+                    if owned.has(item) {
+                        let tag = Tag::new("added").tone(TagTone::Boost);
+                        return Some(tag.into_any_element());
                     }
                     let (this, item) = (on_add.clone(), item.clone());
                     let add = Button::new(("add", index), "Add")
@@ -449,7 +495,9 @@ impl Render for ManageTargets {
 mod tests {
     use gpui::{AppContext, TestAppContext, px, size};
 
-    use super::{ManageTargets, Tab, open};
+    use resonance_reference::download::{ModelEntry, TargetEntry};
+
+    use super::{Item, ManageTargets, Owned, Tab, open};
     use crate::dialogs::squig::tests::{asked, hear_catalogue, session};
     use crate::pages::equalize::reference::ReferenceBar;
     use crate::testing;
@@ -465,6 +513,40 @@ mod tests {
         let asked = asked(&requests);
         assert!(asked.contains(&"target JM-1".to_owned()), "{asked:?}");
         assert_eq!(asked.len(), 2, "{asked:?}");
+    }
+
+    #[test]
+    fn what_the_library_has_is_not_offered_again() {
+        let target = |name: &str| {
+            Item::Target(TargetEntry {
+                source: "Lab".to_owned(),
+                name: name.to_owned(),
+                base_url: "https://example.invalid/".to_owned(),
+            })
+        };
+        let model = |source: &str| {
+            Item::Model(ModelEntry {
+                source: source.to_owned(),
+                display: "Aria".to_owned(),
+                file: "Aria".to_owned(),
+                base_url: format!("https://{source}.invalid/"),
+                kind: "IEMs".to_owned(),
+            })
+        };
+        let mut owned = Owned {
+            library: ["Free Field", "Diffuse Field (added)", "A_B", "Aria"]
+                .map(str::to_owned)
+                .into(),
+            added: vec![model("lab")],
+        };
+        for name in ["Free Field", "Diffuse Field", "A/B"] {
+            assert!(owned.has(&target(name)), "{name}");
+        }
+        assert!(!owned.has(&target("JM-1")));
+        // The same model from another source is another curve.
+        assert!(owned.has(&model("lab")) && !owned.has(&model("other")));
+        owned.library.clear();
+        assert!(!owned.has(&target("Free Field")) && !owned.has(&model("lab")));
     }
 
     #[gpui::test]

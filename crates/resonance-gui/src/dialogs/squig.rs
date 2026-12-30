@@ -47,7 +47,7 @@ pub(super) enum Item {
 }
 
 impl Item {
-    fn title(&self) -> &str {
+    pub(super) fn title(&self) -> &str {
         match self {
             Self::Model(model) => &model.display,
             Self::Target(target) => &target.name,
