@@ -826,3 +826,52 @@ fn a_double_click_that_starts_on_a_control_adds_no_band(cx: &mut TestAppContext)
     bench.double_click(reset, MouseButton::Left, Modifiers::none());
     assert_eq!(bench.bands().len(), before.len() + 1);
 }
+
+#[gpui::test]
+fn the_legend_stays_inside_a_low_plot(cx: &mut TestAppContext) {
+    for (width, height) in [(700.0, 230.0), (1400.0, 230.0)] {
+        let mut session = Session::sample();
+        session.connect(resonance_ipc::DaemonState {
+            channels: 8,
+            channel_layout: resonance_ipc::default_channel_layout(8),
+            ..demo::state()
+        });
+        session.set_mode(UiMode::Advanced);
+        session.reference_mut().apply_demo();
+        let mut bench = bench(cx, session);
+        bench.cx.simulate_resize(size(px(width), px(height)));
+        bench.cx.run_until_parked();
+
+        let plot = bounds(bench.cx, "graph-plot");
+        let legend = bounds(bench.cx, "graph-legend");
+        assert!(
+            legend.top() >= plot.top() && legend.bottom() <= plot.bottom(),
+            "{legend:?} {plot:?}"
+        );
+        assert!(legend.left() >= plot.left());
+
+        // The last row comes into view with the wheel, and its eye works.
+        let rows = bench
+            .plot
+            .read_with(bench.cx, |plot, _| plot.curves.legend.len());
+        assert_eq!(rows, 11);
+        for _ in 0..10 {
+            bench.wheel(legend.center(), -3.0);
+        }
+        bench.cx.run_until_parked();
+        assert_eq!(bench.view(), ViewRange::FULL);
+        let last = bounds(bench.cx, "legend-10");
+        assert!(
+            last.top() >= legend.top() && last.bottom() <= legend.bottom(),
+            "{last:?} {legend:?}"
+        );
+        click(bench.cx, "legend-10");
+        assert!(bench.cx.read(|cx| {
+            bench
+                .app
+                .read(cx)
+                .reference()
+                .is_series_hidden(SeriesKey::Measured)
+        }));
+    }
+}

@@ -23,7 +23,7 @@ use crate::curve::{
     node_position, peak_deviation, uses_gain,
 };
 use crate::icons::{Icon, icon};
-use crate::kit::{self, IconButton, Pill};
+use crate::kit::{self, IconButton, Pill, ScrollArea};
 use crate::model::actions::{Axis, GAIN_DB, Q};
 use crate::model::event::Changes;
 use crate::model::format;
@@ -1452,28 +1452,39 @@ impl Plot {
                     .children(kit::focus_ring(&focus, t.radius.small, window, cx))
             })
             .collect();
+        let rows = div()
+            .flex()
+            .map(|legend| {
+                if narrow {
+                    // Clear of the dB labels; more rows than fit one line wrap.
+                    legend.flex_wrap().justify_end().max_w(plot * 0.8)
+                } else {
+                    legend.flex_col()
+                }
+            })
+            .p(t.space.s4)
+            .children(rows);
+        let legend = div()
+            .occlude()
+            .debug_selector(|| "graph-legend".into())
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .bg(t.card)
+            .border(t.size.border)
+            .border_color(t.border)
+            .rounded(t.radius.control)
+            .child(ScrollArea::new("legend-rows").min_h_0().child(rows));
+        // As tall as the plot, so that a legend with more rows than fit scrolls.
         Some(
             div()
                 .absolute()
                 .top(t.space.s18 + t.space.s6)
+                .bottom(foot(t))
                 .right(t.space.s10)
-                .occlude()
-                .debug_selector(|| "graph-legend".into())
                 .flex()
-                .map(|legend| {
-                    if narrow {
-                        // Clear of the dB labels; more rows than fit one line wrap.
-                        legend.flex_wrap().justify_end().max_w(plot * 0.8)
-                    } else {
-                        legend.flex_col()
-                    }
-                })
-                .p(t.space.s4)
-                .bg(t.card)
-                .border(t.size.border)
-                .border_color(t.border)
-                .rounded(t.radius.control)
-                .children(rows),
+                .flex_col()
+                .child(legend),
         )
     }
 
