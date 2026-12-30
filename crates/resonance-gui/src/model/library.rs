@@ -6,7 +6,7 @@ use super::profiles::{
     Change, NameError, ProfileName, ProfileSummary, SavedProfile, diff, with_causes,
 };
 use super::undo::{Origin, Snapshot};
-use super::worker::{AfterSave, CommandError, Op, OpOutput, Request, SlotStep};
+use super::worker::{AfterSave, CommandError, Op, OpOutput, SlotStep};
 use super::{Changes, Connection, Hold, Model, SeenPreset, SlotContent};
 use resonance_ipc::{AbSlot, Command, DaemonState};
 use std::mem::discriminant;
@@ -149,15 +149,6 @@ impl Model {
         self.saved.get(name)
     }
 
-    /// Preset files the daemon found.
-    pub(crate) fn presets(&self) -> &[String] {
-        &self.presets
-    }
-
-    pub(crate) fn mappings(&self) -> &[(String, String)] {
-        &self.mappings
-    }
-
     pub(crate) fn devices_mapped_to(&self, profile: &str) -> Vec<String> {
         self.mappings
             .iter()
@@ -279,21 +270,6 @@ impl Model {
             Some(before) => self.run_op(Op::Import { path, name, before }),
             None => Action::Refused,
         }
-    }
-
-    /// Apply a preset file without storing it as a profile.
-    pub(crate) fn load_preset_file(&mut self, path: &str) -> Action {
-        match self.chain_snapshot() {
-            Some(before) => self.run_op(Op::LoadFile {
-                path: path.to_owned(),
-                before,
-            }),
-            None => Action::Refused,
-        }
-    }
-
-    pub(crate) fn refresh_presets(&mut self) {
-        self.request(Request::RefreshPresets);
     }
 
     fn parse_name(&mut self, raw: &str) -> Option<ProfileName> {
@@ -677,10 +653,6 @@ impl Model {
                 self.say_loaded(format!("Imported '{name}'"));
                 self.activated(name, before, revision);
             }
-            Op::LoadFile { path, before } => {
-                self.say_loaded(format!("Loaded {}", file_name(&path)));
-                self.activated(path, before, revision);
-            }
             Op::Rename { from, to } => {
                 let to = to.to_string();
                 let untouched = self.current.as_ref() == Some(&from)
@@ -918,7 +890,6 @@ fn failure_text(op: &Op, error: &CommandError) -> String {
         Op::Duplicate { from, .. } => format!("Could not duplicate '{from}'"),
         Op::Delete { name, .. } => format!("Could not delete '{name}'"),
         Op::Import { path, .. } => return file_failure(path, "import", error),
-        Op::LoadFile { path, .. } => return file_failure(path, "load", error),
         Op::ExportLive { path } | Op::ExportSaved { path, .. } | Op::ExportApo { path } => {
             return file_failure(path, "export", error);
         }

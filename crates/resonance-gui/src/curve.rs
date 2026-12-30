@@ -430,11 +430,6 @@ impl Response {
         )
     }
 
-    /// One band on its own, also when it is disabled.
-    pub(crate) fn of_band(band: &BandState, sample_rate: f64) -> Self {
-        Self::cascade(std::iter::once(band), sample_rate)
-    }
-
     fn cascade<'a>(bands: impl Iterator<Item = &'a BandState>, sample_rate: f64) -> Self {
         let sections = bands
             // A band at or above Nyquist does not build; the daemon holds it inert as well.
@@ -614,7 +609,6 @@ mod tests {
         let on = band(BandType::Peaking, 1000.0, 3.0, 1.0);
         let r = Response::of(&[on.clone(), on, off.clone(), above_nyquist], RATE);
         near(r.db_at(1000.0), 6.0, 1e-6);
-        near(Response::of_band(&off, RATE).db_at(1000.0), 9.0, 1e-6);
         near(Response::of(&[], RATE).db_at(1000.0), 0.0, 1e-12);
     }
 

@@ -182,7 +182,6 @@ pub(crate) struct Model {
     profiles: Vec<String>,
     saved: HashMap<String, SavedProfile>,
     mappings: Vec<(String, String)>,
-    presets: Vec<String>,
     seen_preset: SeenPreset,
     /// Profile or preset file the chain came from, also after a save or rename.
     current: Option<String>,
@@ -280,7 +279,6 @@ impl Model {
             profiles: Vec::new(),
             saved: HashMap::new(),
             mappings: Vec::new(),
-            presets: Vec::new(),
             seen_preset: SeenPreset::NotYet,
             current: None,
             load: 0,
@@ -427,10 +425,6 @@ impl Model {
                 self.mappings = mappings;
                 self.changes |= Changes::MAPPINGS;
             }
-            DaemonEvent::Presets(presets) => {
-                self.presets = presets;
-                self.changes |= Changes::PROFILES;
-            }
             DaemonEvent::CommandFailed { command, error } => {
                 self.overlay.clear_set_by(&command);
                 self.refresh_view();
@@ -488,7 +482,6 @@ impl Model {
                 self.service_failure = None;
             }
             self.changes |= Changes::CONNECTION;
-            self.request(Request::RefreshPresets);
             // Which sound plays after the loss is anyone's guess.
             if let Hold::Peek(peek) = &self.hold {
                 let before = peek.before.clone();
@@ -971,8 +964,7 @@ fn step_label(op: &Op, result: &Result<OpOutput, CommandError>) -> Option<Label>
     match op {
         Op::Load { name, .. }
         | Op::MapDevice { profile: name, .. }
-        | Op::Import { path: name, .. }
-        | Op::LoadFile { path: name, .. } => Some(loaded_label(match result {
+        | Op::Import { path: name, .. } => Some(loaded_label(match result {
             Ok(OpOutput::Imported(stored)) => stored,
             Ok(OpOutput::Done) | Err(_) => name,
         })),

@@ -247,12 +247,6 @@ impl Adjustment {
         ((value - lo) / (hi - lo)).clamp(0.0, 1.0)
     }
 
-    /// Value at a track position 0..1.
-    pub(crate) fn value_at(self, position: f64) -> f64 {
-        let (lo, hi) = self.range();
-        lo + position.clamp(0.0, 1.0) * (hi - lo)
-    }
-
     /// Track position of 0 dB, where the fill starts.
     pub(crate) fn zero_position(self) -> f64 {
         self.position_of(0.0)

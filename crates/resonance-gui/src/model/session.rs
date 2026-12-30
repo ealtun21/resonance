@@ -371,12 +371,6 @@ impl Session {
         &mut self.reference
     }
 
-    /// Both models at once, for calls that take one and read the other.
-    pub(crate) fn parts(&mut self) -> (&mut Model, &mut ReferenceModel) {
-        self.pending |= Changes::REFERENCE;
-        (&mut self.model, &mut self.reference)
-    }
-
     /// Show a failed reference action in the status line; passes the value of a good one on.
     pub(crate) fn report<T>(&mut self, result: Result<T, RefError>) -> Option<T> {
         result

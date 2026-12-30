@@ -32,7 +32,6 @@ pub(crate) enum Request {
         revision: u64,
     },
     RefreshMeta,
-    RefreshPresets,
     /// Everything queued before this has been dealt with.
     Flush(Flushed),
 }
@@ -92,11 +91,6 @@ pub(crate) enum Op {
         name: Option<String>,
         before: Snapshot,
     },
-    /// Apply a preset file without storing it.
-    LoadFile {
-        path: String,
-        before: Snapshot,
-    },
     /// The live chain as a profile file.
     ExportLive {
         path: String,
@@ -146,7 +140,6 @@ impl Op {
             Self::Save { .. }
             | Self::Load { .. }
             | Self::Import { .. }
-            | Self::LoadFile { .. }
             | Self::ExportLive { .. }
             | Self::ExportApo { .. }
             | Self::MapDevice { .. }
@@ -195,7 +188,6 @@ pub(crate) enum DaemonEvent {
         saved: Option<HashMap<String, SavedProfile>>,
     },
     Mappings(Vec<(String, String)>),
-    Presets(Vec<String>),
     CommandFailed {
         command: Command,
         error: CommandError,
@@ -368,7 +360,7 @@ impl<L: Link, C: FnMut() -> Result<L, TransportError>> Worker<L, C> {
                     revision,
                     result: Err(CommandError::NotConnected),
                 })?,
-                Request::RefreshMeta | Request::RefreshPresets | Request::Flush(_) => {}
+                Request::RefreshMeta | Request::Flush(_) => {}
             }
         }
         Ok(())
@@ -433,11 +425,6 @@ impl<L: Link, C: FnMut() -> Result<L, TransportError>> Worker<L, C> {
             Request::RefreshMeta => self.last_meta = None,
             // Dropping it is the answer.
             Request::Flush(_) => {}
-            Request::RefreshPresets => match link.request(Command::ListPresets { dir: None }) {
-                Ok(Response::PresetList(list)) => self.emit(DaemonEvent::Presets(list))?,
-                Ok(_) => {}
-                Err(_) => return Err(Halt::LinkLost),
-            },
         }
         Ok(())
     }
@@ -457,7 +444,6 @@ impl<L: Link, C: FnMut() -> Result<L, TransportError>> Worker<L, C> {
                 from,
                 to: to.to_string(),
             },
-            Op::LoadFile { path, .. } => Command::LoadPreset { path },
             Op::ExportLive { path } => Command::ExportProfile { path },
             Op::ExportSaved { name, path } => Command::ExportProfileNamed { name, path },
             Op::ExportApo { path } => Command::ExportApo { path },
@@ -572,7 +558,6 @@ mod tests {
             Ok(match cmd {
                 Command::GetState => Response::State(demo::state()),
                 Command::ListProfiles => Response::PresetList(vec!["A".into()]),
-                Command::ListPresets { .. } => Response::PresetList(vec!["x.fac".into()]),
                 Command::ListMappings => Response::Mappings(Vec::new()),
                 Command::ImportPreset { .. } => Response::Imported("Rock".into()),
                 _ => Response::Ok,
@@ -661,7 +646,6 @@ mod tests {
             DaemonEvent::Disconnected => "disconnected".into(),
             DaemonEvent::Profiles { .. } => "profiles".into(),
             DaemonEvent::Mappings(_) => "mappings".into(),
-            DaemonEvent::Presets(_) => "presets".into(),
             DaemonEvent::CommandFailed { error, .. } => format!("failed: {error}"),
             DaemonEvent::OpDone {
                 revision, result, ..
@@ -888,15 +872,5 @@ mod tests {
             rig.requests = mpsc::channel().0;
             assert_eq!(rig.step(), ["stop"]);
         }
-    }
-
-    #[test]
-    fn preset_library_is_listed_on_request() {
-        let script = Script::default();
-        script.up.set(true);
-        let mut rig = rig(&script);
-        rig.step();
-        rig.send(Request::RefreshPresets);
-        assert_eq!(rig.step(), ["presets", "state"]);
     }
 }

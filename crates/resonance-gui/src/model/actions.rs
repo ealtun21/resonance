@@ -126,21 +126,6 @@ impl Model {
         }
     }
 
-    /// Replace bands and preamp with a fitted EQ, as one undo step.
-    pub(crate) fn apply_eq(&mut self, preamp_db: f64, bands: Vec<BandState>) {
-        if let Some(current) = self.chain_snapshot() {
-            self.restore(
-                "Auto-EQ".into(),
-                Snapshot {
-                    preamp_db,
-                    enabled: true,
-                    bands,
-                    ..current
-                },
-            );
-        }
-    }
-
     /// The measurement bundled with the loaded profile changed.
     pub(crate) const fn mark_measurement_changed(&mut self) {
         if self.current.is_some() {
@@ -804,18 +789,6 @@ impl Model {
         .map(|(feature, _)| feature)
         .collect();
         labels::advanced_hint_label(&hidden)
-    }
-
-    /// Added delay in frames of linear phase and convolution.
-    pub(crate) fn latency_frames(&self) -> usize {
-        self.state().map_or(0, |s| {
-            let eq = if s.phase_mode_linear {
-                s.eq_fir_latency_frames
-            } else {
-                0
-            };
-            eq + s.convolution.as_ref().map_or(0, |c| c.latency_frames)
-        })
     }
 
     pub(super) fn utf8_path(&mut self, path: PathBuf) -> Option<String> {
