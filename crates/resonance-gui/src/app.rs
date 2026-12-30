@@ -224,6 +224,31 @@ mod tests {
         assert_eq!(theme_named("no such look"), Theme::default());
     }
 
+    #[test]
+    fn labels_round_trip() {
+        for theme in Theme::ALL {
+            assert_eq!(theme_named(theme.label()), theme);
+        }
+    }
+
+    #[test]
+    fn old_saved_labels_still_import() {
+        for (label, theme) in [
+            ("Native (auto)", Theme::NativeAuto),
+            ("Native Dark", Theme::NativeDark),
+            ("Native Light", Theme::NativeLight),
+            ("Breeze Dark", Theme::BreezeDark),
+            ("Gruvbox", Theme::Gruvbox),
+            ("Nord", Theme::Nord),
+            ("Matrix", Theme::Matrix),
+            ("Light", Theme::Light),
+            ("Matugen (auto)", Theme::MatugenAuto),
+        ] {
+            assert_eq!(theme_named(label), theme);
+        }
+        assert_eq!(Theme::default(), Theme::Nocturne);
+    }
+
     struct Watcher;
 
     impl gpui::Render for Watcher {
