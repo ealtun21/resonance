@@ -1,6 +1,7 @@
 //! The Simple page in a headless test window, on the sample session (no threads).
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point};
+use resonance_reference::download::{Catalog, DlEvent, ModelEntry};
 
 use super::by_ear::{over_columns, tone_label};
 use super::for_me::{HeroNote, tune_error_text};
@@ -9,7 +10,7 @@ use crate::app::AppHandle;
 use crate::model::actions::Switch;
 use crate::model::event::AppEvent;
 use crate::model::prefs::{Page, TuneTab, UiMode};
-use crate::model::reference::{RefError, TuneError};
+use crate::model::reference::{RefError, RefEvent, TuneError};
 use crate::model::session::Session;
 use crate::model::tone::{
     self, EditPhase, ListeningTest, StartingPoint, Step, TestProgress, ToneSlot, Variant,
@@ -138,6 +139,61 @@ fn the_tabs_switch_and_are_remembered(cx: &mut TestAppContext) {
     cx.simulate_click(segment(0.25), Modifiers::none());
     assert_eq!(cx.read(|cx| app.model(cx).prefs().tune_tab), TuneTab::ForMe);
     assert!(shown(cx, "hero-note"));
+}
+
+/// The catalogue arrives with `names` in it.
+fn hear_catalogue(app: &AppHandle, names: &[&str], cx: &mut VisualTestContext) {
+    let model = |name: &&str| ModelEntry {
+        source: "Lab".to_owned(),
+        display: (*name).to_owned(),
+        file: (*name).to_owned(),
+        base_url: "https://example.invalid/".to_owned(),
+        kind: "Headphones".to_owned(),
+    };
+    let catalogue = Catalog {
+        models: names.iter().map(model).collect(),
+        ..Catalog::default()
+    };
+    cx.update(|_, cx| {
+        app.update(cx, |session| {
+            let event = RefEvent::Download(DlEvent::Catalog(catalogue));
+            session.apply_event(AppEvent::Reference(event));
+        });
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_cancelled_tune_leaves_no_name_in_the_search_field(cx: &mut TestAppContext) {
+    let mut session = sample(TuneTab::ForMe);
+    let _requests = session.reference_mut().fake_downloader();
+    let (app, view, cx) = testing::open(cx, session, Simple::new);
+    hear_catalogue(&app, &["Acme One"], cx);
+    let text = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| view.search.read(cx).text().to_string())
+    };
+    click(cx, "headphone-search");
+    cx.simulate_input("acme");
+    press(cx, "enter");
+    assert_eq!(text(cx), "Acme One");
+    assert!(shown(cx, "tune-progress"));
+    click(cx, "tune-cancel");
+    assert!(!shown(cx, "tune-progress"));
+    assert_eq!(text(cx), "");
+}
+
+#[gpui::test]
+fn a_short_list_says_how_many_more_there_are(cx: &mut TestAppContext) {
+    let (app, _, cx) = open(cx, TuneTab::ForMe);
+    let names: Vec<String> = (1..=9).map(|number| format!("Acme {number}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    hear_catalogue(&app, &names, cx);
+    click(cx, "headphone-search");
+    cx.simulate_input("acme");
+    assert!(shown(cx, "suggestion-5") && !shown(cx, "suggestion-6"));
+    assert!(shown(cx, "more-suggestions"));
+    cx.simulate_input(" 3");
+    assert!(shown(cx, "suggestion-0") && !shown(cx, "more-suggestions"));
 }
 
 #[gpui::test]

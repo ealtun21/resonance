@@ -417,13 +417,18 @@ impl Simple {
                             .child(format!("{step} / {TUNE_STEPS}")),
                     )
                     .child(
-                        Button::new("tune-cancel", "Cancel")
-                            .ghost()
-                            .size(ControlSize::H26)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.app
-                                    .update(cx, |session| session.reference_mut().cancel_tune());
-                            })),
+                        div().debug_selector(|| "tune-cancel".into()).child(
+                            Button::new("tune-cancel", "Cancel")
+                                .ghost()
+                                .size(ControlSize::H26)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    // Empty, it goes back to the headphone the EQ is tuned for.
+                                    this.search.update(cx, |search, cx| search.set_text("", cx));
+                                    this.app.update(cx, |session| {
+                                        session.reference_mut().cancel_tune();
+                                    });
+                                })),
+                        ),
                     ),
             )
             .child(ProgressBar::new(
@@ -460,18 +465,21 @@ impl Simple {
             .into_any_element()
     }
 
-    /// The catalogue's best matches for what is typed.
-    fn suggestions(&self, query: &str, cx: &Context<Self>) -> Vec<ModelEntry> {
+    /// The catalogue's best matches for what is typed, and how many there are in all.
+    fn suggestions(&self, query: &str, cx: &Context<Self>) -> (Vec<ModelEntry>, usize) {
         if query.chars().count() < SUGGESTIONS_MIN_CHARS {
-            return Vec::new();
+            return (Vec::new(), 0);
         }
-        self.app
+        let found = self
+            .app
             .read(cx)
             .reference()
-            .search_models(query, SUGGESTIONS)
-            .into_iter()
-            .cloned()
-            .collect()
+            .search_models(query, usize::MAX);
+        let total = found.len();
+        (
+            found.into_iter().take(SUGGESTIONS).cloned().collect(),
+            total,
+        )
     }
 
     /// The floating list under the search field, with `row` highlighted.
@@ -480,7 +488,15 @@ impl Simple {
             return None;
         }
         let t = cx.theme();
-        let found = self.suggestions(query, cx);
+        let (found, total) = self.suggestions(query, cx);
+        let more = (total > found.len()).then(|| {
+            div()
+                .debug_selector(|| "more-suggestions".into())
+                .px(t.space.s10)
+                .py(t.space.s4)
+                .text_spec(t.role(TextRole::Caption))
+                .child(format!("{} of {total}, keep typing", found.len()))
+        });
         let row = row.min(found.len().saturating_sub(1));
         let reference = self.app.read(cx).reference();
         let rows: Vec<AnyElement> = if found.is_empty() {
@@ -564,7 +580,8 @@ impl Simple {
             .border(t.size.border)
             .border_color(t.border_strong)
             .shadow(t.shadow_popover())
-            .children(rows);
+            .children(rows)
+            .children(more);
         Some(deferred(list).with_priority(1).into_any_element())
     }
 
@@ -594,6 +611,7 @@ impl Simple {
         };
         let shown = self
             .suggestions(self.search.read(cx).text().trim(), cx)
+            .0
             .len();
         self.suggesting = Some(match event.keystroke.key.as_str() {
             "down" => (row + 1).min(shown.saturating_sub(1)),
@@ -611,7 +629,7 @@ impl Simple {
             return;
         }
         let picked = self.suggesting.and_then(|row| {
-            let mut found = self.suggestions(query, cx);
+            let (mut found, _) = self.suggestions(query, cx);
             let row = row.min(found.len().saturating_sub(1));
             (row < found.len()).then(|| found.swap_remove(row))
         });
