@@ -800,6 +800,7 @@ impl Simple {
         };
         let playing = self.app.read(cx).playing() == Some(variant);
         let focus = self.answer_focus(variant);
+        let takes_enter = playing && focus.is_focused(window);
         let (border, fill, hover_fill, letter_color) = if playing {
             (
                 t.accent_ramp.s700,
@@ -842,11 +843,10 @@ impl Simple {
             .track_focus(focus)
             .role(Role::Button)
             .aria_label(format!("Tuning {letter}"))
-            .on_hover(cx.listener(move |this, pointed: &bool, _, cx| {
-                if *pointed {
-                    this.point_at(variant, cx);
-                } else if this.pointed == Some(variant) {
-                    this.pointed = None;
+            .on_hover(cx.listener(move |this, pointed: &bool, window, cx| {
+                // The focus goes along, so Enter chooses what is heard.
+                if *pointed && this.asking(cx) {
+                    this.hear(variant, window, cx);
                 }
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -861,7 +861,12 @@ impl Simple {
             .child(
                 div()
                     .text_spec(t.role(TextRole::Caption))
-                    .child(if playing {
+                    .when(takes_enter, |line| {
+                        line.debug_selector(|| "enter-takes".into())
+                    })
+                    .child(if takes_enter {
+                        "playing now · Enter chooses it"
+                    } else if playing {
                         "playing now"
                     } else {
                         "point here to hear"

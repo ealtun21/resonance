@@ -72,8 +72,6 @@ pub(crate) struct Simple {
     answers: [FocusHandle; 2],
     /// Rests on the result, so Tab leads to "Use it".
     result: FocusHandle,
-    /// The card under the pointer.
-    pointed: Option<Variant>,
     /// The hero curve from before a running test: the live one would give the variants away.
     before_test: Option<Vec<(f32, f32)>>,
     _subscriptions: [Subscription; 3],
@@ -96,7 +94,6 @@ impl Simple {
             suggesting: None,
             answers,
             result: cx.focus_handle(),
-            pointed: None,
             before_test: None,
             _subscriptions: subscriptions,
         }
@@ -148,7 +145,6 @@ impl Simple {
         }
         if !testing {
             self.before_test = None;
-            self.pointed = None;
         }
         if let Some(model) = tuned {
             self.remember_tune(model, cx);
@@ -236,10 +232,7 @@ impl Simple {
 
     fn on_test_key(&mut self, key: TestKey, window: &mut Window, cx: &mut Context<Self>) {
         match key {
-            TestKey::Listen(variant) => {
-                self.listen(variant, cx);
-                window.focus(self.answer_focus(variant), cx);
-            }
+            TestKey::Listen(variant) => self.hear(variant, window, cx),
             TestKey::Same => self.answer(Choice::SoundTheSame, window, cx),
         }
     }
@@ -266,25 +259,22 @@ impl Simple {
         }
     }
 
-    fn point_at(&mut self, variant: Variant, cx: &mut Context<Self>) {
-        self.pointed = Some(variant);
+    /// Play a variant and let Enter choose it.
+    fn hear(&mut self, variant: Variant, window: &mut Window, cx: &mut Context<Self>) {
         self.listen(variant, cx);
+        window.focus(self.answer_focus(variant), cx);
     }
 
     fn answer(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
         if !self.asking(cx) {
             return;
         }
-        // The next round starts on A; the card pointed at or focused stays the one heard.
-        let heard = self.pointed.or_else(|| {
-            [Variant::A, Variant::B]
-                .into_iter()
-                .find(|&variant| self.answer_focus(variant).is_focused(window))
-        });
+        // The next round starts on A; the card heard last stays the one heard.
+        let heard = self.app.read(cx).playing();
         self.app.update(cx, |session| session.answer(choice));
         if self.asking(cx) {
             if let Some(variant) = heard {
-                self.listen(variant, cx);
+                self.hear(variant, window, cx);
             }
         } else {
             window.focus(&self.result, cx);

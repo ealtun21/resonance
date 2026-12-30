@@ -1,6 +1,7 @@
 //! The Simple page in a headless test window, on the sample session (no threads).
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point};
+use resonance_ipc::Command;
 use resonance_reference::download::{Catalog, DlEvent, ModelEntry};
 
 use super::by_ear::{over_columns, tone_label};
@@ -370,6 +371,49 @@ fn the_test_has_keys_and_ends_when_the_page_is_left(cx: &mut TestAppContext) {
     cx.update(|_, cx| app.update(cx, |session| session.go_to(Page::Effects)));
     cx.run_until_parked();
     assert_eq!(round(&app, cx), None, "leaving the page stops the test");
+}
+
+#[gpui::test]
+fn enter_takes_the_card_that_is_heard(cx: &mut TestAppContext) {
+    let (app, _, cx) = testing::open(cx, sample(TuneTab::ForMe), Equalize::new);
+    let playing = |cx: &mut VisualTestContext| cx.read(|cx| app.read(cx).playing());
+    let heard = |cx: &mut VisualTestContext| {
+        cx.read(|cx| {
+            let session = app.read(cx);
+            let test = session.listening_test().unwrap();
+            let Command::ApplyState { bands, .. } = test.variant_state(session.playing().unwrap())
+            else {
+                panic!("not a whole chain");
+            };
+            tone::ToneValues::read(&bands)
+        })
+    };
+    let found =
+        |cx: &mut VisualTestContext| cx.read(|cx| app.read(cx).listening_test().unwrap().result());
+    let marked = |cx: &mut VisualTestContext, card: &'static str| {
+        let mark = bounds(cx, "enter-takes").center();
+        assert!(bounds(cx, card).contains(&mark));
+    };
+
+    // The keys last named A, the pointer is on B.
+    click(cx, "test-start");
+    marked(cx, "answer-a");
+    cx.simulate_keystrokes("b a");
+    hover(cx, "answer-b");
+    assert_eq!(playing(cx), Some(Variant::B));
+    marked(cx, "answer-b");
+    let wanted = heard(cx);
+    press(cx, "enter");
+    assert_eq!(found(cx), wanted);
+
+    // The other way round, and with the focus on a button in between.
+    click(cx, "test-same");
+    hover(cx, "answer-b");
+    cx.simulate_keystrokes("a");
+    marked(cx, "answer-a");
+    let wanted = heard(cx);
+    press(cx, "enter");
+    assert_eq!(found(cx), wanted);
 }
 
 #[gpui::test]
