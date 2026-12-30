@@ -65,8 +65,8 @@ of the egui GUI stays reachable unless it is listed under "Dropped on purpose".
 - **Effects:** Fidelity, Ambience, Surround, Dynamic Boost, Bass, Crossfeed, Output dither,
   Convolution; "Reset all" and A / B in the header.
 - **Mixer:** master row, applications, outputs, channels (swap, clear routing, per-channel EQ).
-- **Presets:** profiles (filter, save, load, rename, duplicate, export, delete), import and export
-  (preset files, squig.link, profile `.toml`, APO `.txt`), preview, A / B slots, recent activity,
+- **Presets:** profiles (filter, save, load, rename, duplicate, export as `.toml`, delete), import
+  (preset files, APO `.txt`, squig.link, profile `.toml`), preview, A / B slots, recent activity,
   device to profile mapping.
 - **Setup:** appearance, interface size, EQ phase, advanced features, daemon and tray, engine info.
 
