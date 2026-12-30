@@ -5,8 +5,10 @@ use std::time::Duration;
 
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Subscription, Window};
 
-use crate::model::event::Changes;
+use crate::model::event::{AppEvent, Changes};
+use crate::model::service::{ServiceAction, ServiceEvent};
 use crate::model::session::{Session, Startup};
+use crate::model::startup;
 use crate::model::{MeterFrame, Model};
 use crate::theme::{self, Theme};
 
@@ -31,10 +33,23 @@ pub(crate) struct AppHandle {
 }
 
 impl AppHandle {
-    /// Start the session with its background threads, the event pump and the tick.
+    /// Start the session with its background threads, the event pump and the tick, and
+    /// (unless the run mode forbids it) the daemon and the tray.
     pub(crate) fn start(startup: &Startup, cx: &mut App) -> Self {
         let (sender, events) = async_channel::unbounded();
         let app = Self::around(Session::start(startup, &sender), cx);
+        // A daemon that does not come up is reported like a failed press on Start.
+        let started = startup::start_background(startup.run, move |error| {
+            let failed = ServiceEvent::Finished {
+                action: ServiceAction::Start,
+                result: Err(error),
+            };
+            // Fails only once the UI is gone, and then nobody is left to tell.
+            let _closed = sender.send_blocking(AppEvent::Service(failed));
+        });
+        if let Err(error) = started {
+            eprintln!("GUI: could not start the daemon in the background: {error}");
+        }
 
         let pump = app.clone();
         cx.spawn(async move |cx| {

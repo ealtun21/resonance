@@ -5,6 +5,7 @@ use resonance_ipc::tray::{TrayConfig, control};
 use resonance_ipc::{paths, service, transport};
 use std::ffi::OsStr;
 use std::io;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -69,14 +70,41 @@ impl RunMode {
     }
 }
 
-/// Start the daemon and the tray as needed, on a thread of its own.
-pub(crate) fn start_background(mode: RunMode) -> io::Result<()> {
+/// Why the daemon did not come up at startup.
+#[derive(Debug, thiserror::Error)]
+enum StartError {
+    #[error("{} was started but does not answer (its log: {})", daemon.display(), log.display())]
+    NoAnswer { daemon: PathBuf, log: PathBuf },
+    #[error("the daemon service was started but the daemon does not answer")]
+    ServiceSilent,
+    #[error("could not run {}", daemon.display())]
+    Spawn {
+        daemon: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+}
+
+impl From<StartError> for io::Error {
+    fn from(error: StartError) -> Self {
+        Self::other(error)
+    }
+}
+
+/// Start the daemon and the tray as needed, on a thread of its own. `on_failure` hears
+/// why the daemon did not come up.
+pub(crate) fn start_background(
+    mode: RunMode,
+    on_failure: impl FnOnce(io::Error) + Send + 'static,
+) -> io::Result<()> {
     match mode {
         RunMode::NoAutostart | RunMode::Demo => Ok(()),
         RunMode::Normal => std::thread::Builder::new()
             .name("resonance-daemon-spawner".into())
             .spawn(|| {
-                start_daemon();
+                if let Err(e) = start_daemon() {
+                    on_failure(e);
+                }
                 start_tray();
             })
             .map(drop),
@@ -102,17 +130,19 @@ impl DaemonStart {
     }
 }
 
-fn start_daemon() {
+fn start_daemon() -> io::Result<()> {
     match DaemonStart::decide(transport::is_reachable(), service::manager_available) {
-        DaemonStart::AlreadyRunning => {}
+        DaemonStart::AlreadyRunning => Ok(()),
         // No direct spawn after a successful start: it would take the pidfile and
         // lock the service manager's own daemon out.
-        DaemonStart::ServiceManager => {
-            if let Err(e) = service::start() {
+        DaemonStart::ServiceManager => match service::start() {
+            Ok(()) if transport::is_reachable() => Ok(()),
+            Ok(()) => Err(StartError::ServiceSilent.into()),
+            Err(e) => {
                 eprintln!("GUI: service manager start failed ({e}); falling back to direct spawn");
-                spawn_daemon();
+                spawn_daemon()
             }
-        }
+        },
         DaemonStart::Direct => spawn_daemon(),
     }
 }
@@ -125,7 +155,7 @@ fn start_tray() {
     }
 }
 
-fn spawn_daemon() {
+fn spawn_daemon() -> io::Result<()> {
     let daemon = service::daemon_bin();
     let log_path = paths::daemon_log_path();
     eprintln!(
@@ -148,20 +178,27 @@ fn spawn_daemon() {
         }
         Err(e) => eprintln!("GUI: no daemon log at {}: {e}", log_path.display()),
     }
-    match cmd.spawn() {
-        Ok(mut child) => {
-            if !wait_for_daemon(SPAWN_WAIT) {
-                eprintln!("GUI: daemon spawned but not reachable yet, GUI will retry");
-            }
-            // Without a service manager the GUI must reap it.
-            let reaper = std::thread::Builder::new()
-                .name("resonance-daemon-reaper".into())
-                .spawn(move || child.wait().map(drop));
-            if let Err(e) = reaper {
-                eprintln!("GUI: could not watch the daemon process: {e}");
-            }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(source) => return Err(StartError::Spawn { daemon, source }.into()),
+    };
+    let answers = wait_for_daemon(SPAWN_WAIT);
+    // Without a service manager the GUI must reap it.
+    let reaper = std::thread::Builder::new()
+        .name("resonance-daemon-reaper".into())
+        .spawn(move || child.wait().map(drop));
+    if let Err(e) = reaper {
+        eprintln!("GUI: could not watch the daemon process: {e}");
+    }
+    if answers {
+        Ok(())
+    } else {
+        // It may only be slow: the GUI keeps trying, and forgets this once it answers.
+        Err(StartError::NoAnswer {
+            daemon,
+            log: log_path,
         }
-        Err(e) => eprintln!("GUI: failed to spawn {}: {e}", daemon.display()),
+        .into())
     }
 }
 
