@@ -9,7 +9,7 @@ use gpui::{
 use crate::app::AppHandle;
 use crate::icons::{Icon, icon};
 use crate::kit::{self, Button, FocusNext, FocusPrev};
-use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tokens};
+use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint, Tokens};
 
 /// The card is never wider than this share of the page.
 const CARD_MAX_SHARE: f32 = 0.82;
@@ -188,10 +188,11 @@ fn between(from: Bounds<Pixels>, to: Bounds<Pixels>, progress: f32) -> Bounds<Pi
     )
 }
 
-/// The scrim around `hole` and the ring on its edge.
-fn spotlight(hole: Bounds<Pixels>, t: &Tokens) -> [Div; 5] {
+/// The scrim around `hole`, and the ring on its edge with a halo around it.
+fn spotlight(hole: Bounds<Pixels>, t: &Tokens) -> [Div; 6] {
     let shade = || div().absolute().bg(t.scrim);
     let ring = hole.dilate(t.size.focus_ring);
+    let halo = ring.dilate(t.space.s4);
     [
         shade().top_0().left_0().right_0().h(hole.top()),
         shade().top(hole.bottom()).left_0().right_0().bottom_0(),
@@ -205,6 +206,16 @@ fn spotlight(hole: Bounds<Pixels>, t: &Tokens) -> [Div; 5] {
             .left(hole.right())
             .right_0()
             .h(hole.size.height),
+        // A shadow would fill the hole as well: the glow is a second, faint ring.
+        div()
+            .absolute()
+            .top(halo.top())
+            .left(halo.left())
+            .w(halo.size.width)
+            .h(halo.size.height)
+            .rounded(t.radius.readout + t.space.s4)
+            .border(t.space.s4)
+            .border_color(t.accent_tint(Tint::Halo)),
         div()
             .debug_selector(|| "tour-ring".into())
             .absolute()
@@ -215,8 +226,7 @@ fn spotlight(hole: Bounds<Pixels>, t: &Tokens) -> [Div; 5] {
             // No rounder than this, or the square hole shows outside the ring's corners.
             .rounded(t.radius.readout)
             .border(t.size.focus_ring)
-            .border_color(t.accent)
-            .shadow(t.shadow_glow()),
+            .border_color(t.accent),
     ]
 }
 
