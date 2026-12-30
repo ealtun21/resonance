@@ -390,6 +390,8 @@ impl Model {
             DaemonEvent::Disconnected => {
                 self.connection = Connection::Disconnected;
                 self.overlay.clear();
+                // The next daemon may play something else altogether.
+                self.history = History::default();
                 self.frame = MeterFrame::default();
                 self.frame_print = None;
                 self.clip_until = None;

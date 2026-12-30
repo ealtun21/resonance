@@ -251,6 +251,23 @@ fn a_drag_cut_off_by_a_lost_connection_does_not_swallow_later_edits() {
 }
 
 #[test]
+fn the_undo_history_ends_with_the_daemon_but_outlives_a_stall() {
+    let mut rig = Rig::new();
+    rig.model.set_preamp(-1.0);
+    rig.wait(1000);
+    rig.model.set_preamp(-2.0);
+    rig.model.undo();
+    rig.serve();
+    rig.daemon(DaemonEvent::Reconnecting);
+    rig.poll();
+    assert!(rig.model.can_undo() && rig.model.can_redo());
+    rig.daemon(DaemonEvent::Reconnecting);
+    rig.daemon(DaemonEvent::Disconnected);
+    rig.poll();
+    assert!(!rig.model.can_undo() && !rig.model.can_redo());
+}
+
+#[test]
 fn every_action_is_refused_without_a_daemon() {
     let mut rig = Rig::offline();
     let m = &mut rig.model;
