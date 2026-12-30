@@ -771,16 +771,33 @@ impl Presets {
                 .hint("Point at a profile to see its curve.")
                 .into_any_element(),
         };
-        Card::new()
-            .kicker(Kicker::new("Preview"))
-            .head_right(
-                note(name.unwrap_or_default(), t)
-                    .debug_selector(|| "preview-name".into())
-                    .min_w_0()
-                    .truncate(),
-            )
+        let name = SharedString::from(name.unwrap_or_default());
+        // Not the card's own head: its right side does not shrink for a long name.
+        let head = div()
+            .flex()
             .flex_none()
-            .child(body)
+            .items_center()
+            .gap(t.space.s8)
+            .h(t.height.head)
+            .px(t.space.card_x)
+            .border_b(t.size.border)
+            .border_color(t.border)
+            .child(Kicker::new("Preview"))
+            .child({
+                let shown = note(name.clone(), t)
+                    .debug_selector(|| "preview-name".into())
+                    .id("name")
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_right();
+                kit::with_tooltip(shown, Some(name).filter(|name| !name.is_empty()), cx)
+            });
+        Card::new()
+            .flush()
+            .flex_none()
+            .child(head)
+            .child(div().px(t.space.card_x).py(t.space.card_y).child(body))
     }
 
     // ── A/B card ─────────────────────────────────────────────────────────────
@@ -1412,6 +1429,28 @@ mod tests {
         click_again(cx, clean.center());
         let renamed = page.read_with(cx, |page, _| page.rename.as_ref().map(|r| r.from.clone()));
         assert_eq!(renamed.as_deref(), Some("Late Night"));
+    }
+
+    #[gpui::test]
+    fn a_long_profile_name_stays_inside_the_preview_card(cx: &mut TestAppContext) {
+        let (app, _page, cx) = testing::open(cx, Session::sample(), Presets::new);
+        cx.simulate_resize(gpui::size(gpui::px(900.0), gpui::px(700.0)));
+        cx.update(|_, cx| {
+            app.update(cx, |session| {
+                let long = "n".repeat(200);
+                session.apply_event(AppEvent::Daemon(DaemonEvent::Profiles {
+                    names: vec![long.clone()],
+                    saved: None,
+                }));
+                let mut state = demo::state();
+                state.current_preset = Some(long);
+                session.connect(state);
+            });
+        });
+        cx.run_until_parked();
+        let name = testing::bounds(cx, "preview-name");
+        assert!(name.size.width > gpui::px(100.0));
+        assert!(name.right() < gpui::px(900.0 - 18.0), "{name:?}");
     }
 
     #[gpui::test]
