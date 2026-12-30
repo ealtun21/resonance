@@ -385,8 +385,7 @@ impl Bench<'_> {
 }
 
 /// The graph on its page, where the keys and the other band controls are.
-fn page(cx: &mut TestAppContext) -> Bench<'_> {
-    let mut session = Session::sample();
+fn page(cx: &mut TestAppContext, mut session: Session) -> Bench<'_> {
     session.set_mode(UiMode::Advanced);
     let (app, page, cx) = testing::open(cx, session, Equalize::new);
     let plot = page.read_with(cx, |page, cx| page.graph.read(cx).plot.clone());
@@ -841,7 +840,7 @@ fn the_axis_waits_for_the_release_of_a_dragged_node(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_band_is_not_removed_while_the_pointer_holds_a_node(cx: &mut TestAppContext) {
-    let mut bench = page(cx);
+    let mut bench = page(cx, Session::sample());
     let before = bench.bands();
     let node = bench.node(1);
     for (button, release) in [
@@ -918,53 +917,80 @@ fn a_double_click_that_starts_on_a_control_adds_no_band(cx: &mut TestAppContext)
     assert_eq!(bench.bands().len(), before.len() + 1);
 }
 
+/// Eight channels with a reference: a legend of eleven rows.
+fn surround() -> Session {
+    let mut session = Session::sample();
+    session.connect(DaemonState {
+        channels: 8,
+        channel_layout: resonance_ipc::default_channel_layout(8),
+        ..demo::state()
+    });
+    session.set_mode(UiMode::Advanced);
+    session.reference_mut().apply_demo();
+    session
+}
+
+fn resize(bench: &mut Bench, width: f32, height: f32) {
+    bench.cx.simulate_resize(size(px(width), px(height)));
+    bench.cx.run_until_parked();
+}
+
+fn hides_measured(bench: &Bench) -> bool {
+    let measured = SeriesKey::Measured;
+    bench
+        .cx
+        .read(|cx| bench.app.read(cx).reference().is_series_hidden(measured))
+}
+
 #[gpui::test]
-fn the_legend_stays_inside_a_low_plot(cx: &mut TestAppContext) {
-    for (width, height) in [(700.0, 230.0), (1400.0, 230.0)] {
-        let mut session = Session::sample();
-        session.connect(resonance_ipc::DaemonState {
-            channels: 8,
-            channel_layout: resonance_ipc::default_channel_layout(8),
-            ..demo::state()
-        });
-        session.set_mode(UiMode::Advanced);
-        session.reference_mut().apply_demo();
-        let mut bench = bench(cx, session);
-        bench.cx.simulate_resize(size(px(width), px(height)));
-        bench.cx.run_until_parked();
+fn a_long_legend_scrolls_inside_the_plot(cx: &mut TestAppContext) {
+    let mut bench = page(cx, surround());
+    resize(&mut bench, 1400.0, 560.0);
+    let plot = bounds(bench.cx, "graph-plot");
+    let legend = bounds(bench.cx, "graph-legend");
+    assert!(
+        legend.top() >= plot.top() && legend.bottom() <= plot.bottom(),
+        "{legend:?} {plot:?}"
+    );
 
-        let plot = bounds(bench.cx, "graph-plot");
-        let legend = bounds(bench.cx, "graph-legend");
-        assert!(
-            legend.top() >= plot.top() && legend.bottom() <= plot.bottom(),
-            "{legend:?} {plot:?}"
-        );
-        assert!(legend.left() >= plot.left());
-
-        // The last row comes into view with the wheel, and its eye works.
-        let rows = bench
-            .plot
-            .read_with(bench.cx, |plot, _| plot.curves.legend.len());
-        assert_eq!(rows, 11);
-        for _ in 0..10 {
-            bench.wheel(legend.center(), -3.0);
-        }
-        bench.cx.run_until_parked();
-        assert_eq!(bench.view(), ViewRange::FULL);
-        let last = bounds(bench.cx, "legend-10");
-        assert!(
-            last.top() >= legend.top() && last.bottom() <= legend.bottom(),
-            "{last:?} {legend:?}"
-        );
-        click(bench.cx, "legend-10");
-        assert!(bench.cx.read(|cx| {
-            bench
-                .app
-                .read(cx)
-                .reference()
-                .is_series_hidden(SeriesKey::Measured)
-        }));
+    // The last row comes into view with the wheel, and its eye works.
+    for _ in 0..10 {
+        bench.wheel(legend.center(), -3.0);
     }
+    bench.cx.run_until_parked();
+    assert_eq!(bench.view(), ViewRange::FULL);
+    let last = bounds(bench.cx, "legend-10");
+    assert!(
+        last.top() >= legend.top() && last.bottom() <= legend.bottom(),
+        "{last:?} {legend:?}"
+    );
+    click(bench.cx, "legend-10");
+    assert!(hides_measured(&bench));
+}
+
+#[gpui::test]
+fn a_small_plot_has_its_legend_behind_a_button(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, surround());
+    // Low, then high enough but too narrow for a strip of this many rows.
+    for (width, height) in [(1400.0, 500.0), (900.0, 700.0)] {
+        resize(&mut bench, width, height);
+        assert!(!shown(bench.cx, "graph-legend"));
+        let button = bounds(bench.cx, "graph-legend-open");
+        assert!(button.size.width < px(40.0) && button.size.height < px(40.0));
+
+        // It stays open for more than one eye, and Escape closes it.
+        click(bench.cx, "graph-legend-open");
+        bench.cx.run_until_parked();
+        click(bench.cx, "legend-10");
+        assert!(hides_measured(&bench));
+        click(bench.cx, "legend-10");
+        assert!(!hides_measured(&bench));
+        press(bench.cx, "escape");
+        bench.cx.run_until_parked();
+        assert!(!shown(bench.cx, "graph-legend"));
+    }
+    resize(&mut bench, 1400.0, 900.0);
+    assert!(shown(bench.cx, "graph-legend") && !shown(bench.cx, "graph-legend-open"));
 }
 
 #[gpui::test]

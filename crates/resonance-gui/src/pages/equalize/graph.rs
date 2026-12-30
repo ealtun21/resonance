@@ -11,9 +11,9 @@ use gpui::{
     App, BorderStyle, Bounds, ContentMask, Context, Corners, CursorStyle, DispatchPhase, Div,
     ElementId, Entity, FocusHandle, Font, Global, Hitbox, HitboxBehavior, Hsla, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Path, PathBuilder,
-    Pixels, Point, Render, Role, ScrollEvent, ShapedLine, SharedString, StyleRefinement, Task,
-    TextAlign, TextRun, Toggled, WeakEntity, Window, canvas, div, fill, font, point, prelude::*,
-    quad, size,
+    Pixels, Point, Render, Role, ScrollEvent, ShapedLine, SharedString, Stateful, StyleRefinement,
+    Task, TextAlign, TextRun, Toggled, WeakEntity, Window, canvas, div, fill, font, point,
+    prelude::*, quad, size,
 };
 use resonance_ipc::{BandState, BandType, DaemonState};
 
@@ -24,8 +24,8 @@ use crate::curve::{
     node_position, peak_deviation, uses_gain,
 };
 use crate::icons::{Icon, icon};
-use crate::kit::{self, IconButton, Pill, ScrollArea};
-use crate::model::actions::{Axis, GAIN_DB, Q};
+use crate::kit::{self, Align, IconButton, Pill, Popover, ScrollArea};
+use crate::model::actions::{Axis, GAIN_DB, Q, Switch};
 use crate::model::event::Changes;
 use crate::model::format;
 use crate::model::labels::{self, AdvancedFeature};
@@ -50,6 +50,8 @@ const NEW_BAND_Q: f64 = 1.4;
 const TIE_SLACK_PX: f64 = 2.0;
 /// Progress of the normalised view from which the "target" tag shows.
 const TARGET_TAG_FROM: f64 = 0.02;
+/// Most legend rows that fit side by side over a narrow plot.
+const STRIP_ROWS: usize = 5;
 /// Meter frames stop in silence: the bars then fall on their own at this pace.
 const FALL_STEP: Duration = Duration::from_millis(40);
 /// A bar this close to its level has arrived.
@@ -1486,75 +1488,62 @@ impl Plot {
         .size_full()
     }
 
+    /// The curves by name, each with an eye. Where they would take too much of the plot, one
+    /// button opens them.
     fn legend(
         &self,
         t: &Tokens,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        // In a narrow window a column would cover the curves: one strip along the top does not.
-        let plot = window.viewport_size().width - t.height.rail;
-        let narrow = plot < t.size.card_min_w * 3.0;
-        if self.curves.legend.is_empty() {
-            return None;
-        }
         let rows: Vec<_> = self
             .curves
             .legend
             .iter()
-            .enumerate()
-            .map(|(row, (line, label))| {
-                let line = *line;
-                let hidden = self.is_hidden(line, cx);
-                let id = ElementId::from(("legend", row));
-                let focus = kit::focus_handle(&id, window, cx);
-                let (eye, tone) = if hidden {
-                    (Icon::EyeSlash, t.neutral.s600)
-                } else {
-                    (Icon::Eye, t.neutral.s300)
-                };
-                div()
-                    .id(id)
-                    .track_focus(&focus)
-                    .debug_selector(move || format!("legend-{row}"))
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(t.space.s6)
-                    .h(t.size.slider_box)
-                    .px(t.space.s6)
-                    .rounded(t.radius.small)
-                    .cursor_pointer()
-                    .text_spec(t.role(TextRole::Legend))
-                    .text_color(tone)
-                    .whitespace_nowrap()
-                    .role(Role::Button)
-                    .aria_label(label.clone())
-                    .aria_toggled(if hidden {
-                        Toggled::False
-                    } else {
-                        Toggled::True
-                    })
-                    .hover(|s| s.bg(Tint::Active.of(t.neutral.s400)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(line, cx)))
-                    .child(icon(eye).size(t.size.icon_sm).color(tone))
-                    .child(swatch(line, t).when(hidden, |s| s.opacity(t.disabled_opacity)))
-                    .child(label.clone())
-                    .children(kit::focus_ring(&focus, t.radius.small, window, cx))
+            .map(|(line, label)| LegendRow {
+                line: *line,
+                label: label.clone(),
+                shown: Switch::from(!self.is_hidden(*line, cx)),
             })
             .collect();
+        if rows.is_empty() {
+            return None;
+        }
+        let plot = cx.entity();
+        // In a narrow window a column would cover the curves: one strip along the top does not.
+        let width = window.viewport_size().width - t.height.rail;
+        let narrow = width < t.size.card_min_w * 3.0;
+        let at = div()
+            .absolute()
+            .top(t.space.s18 + t.space.s6)
+            .right(t.space.s10);
+        if is_low(window, t) || narrow && rows.len() > STRIP_ROWS {
+            let button =
+                IconButton::new("legend-open", Icon::Eye, "Show or hide curves").bordered();
+            let list = Popover::new("legend-list", button)
+                .align(Align::End)
+                .content(move |window, cx| {
+                    let rows = legend_rows(rows, &plot, window, cx);
+                    div()
+                        .debug_selector(|| "graph-legend".into())
+                        .flex()
+                        .flex_col()
+                        .p(cx.theme().space.s4)
+                        .children(rows)
+                });
+            return Some(
+                at.occlude()
+                    .debug_selector(|| "graph-legend-open".into())
+                    .bg(t.card)
+                    .rounded(t.radius.field)
+                    .child(list),
+            );
+        }
         let rows = div()
             .flex()
-            .map(|legend| {
-                if narrow {
-                    // Clear of the dB labels; more rows than fit one line wrap.
-                    legend.flex_wrap().justify_end().max_w(plot * 0.8)
-                } else {
-                    legend.flex_col()
-                }
-            })
+            .when(!narrow, Styled::flex_col)
             .p(t.space.s4)
-            .children(rows);
+            .children(legend_rows(rows, &plot, window, cx));
         let legend = div()
             .occlude()
             .debug_selector(|| "graph-legend".into())
@@ -1567,16 +1556,7 @@ impl Plot {
             .rounded(t.radius.control)
             .child(ScrollArea::new("legend-rows").min_h_0().child(rows));
         // As tall as the plot, so that a legend with more rows than fit scrolls.
-        Some(
-            div()
-                .absolute()
-                .top(t.space.s18 + t.space.s6)
-                .bottom(foot(t))
-                .right(t.space.s10)
-                .flex()
-                .flex_col()
-                .child(legend),
-        )
+        Some(at.bottom(foot(t)).flex().flex_col().child(legend))
     }
 
     /// A hover target on the node under the pointer: it carries the node's tooltip.
@@ -1636,8 +1616,7 @@ impl Plot {
 
     /// The way into the tour. Once that was seen, the curve of a low window needs the room more.
     fn tour_pill(&self, t: &Tokens, window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
-        let low = window.viewport_size().height < t.size.dialog_tall_h;
-        if low && self.app.model(cx).prefs().tour_seen {
+        if is_low(window, t) && self.app.model(cx).prefs().tour_seen {
             return None;
         }
         let tour = self.tour.clone();
@@ -1660,6 +1639,62 @@ impl Plot {
                 .child(pill),
         )
     }
+}
+
+/// Whether the window leaves the plot so little height that nothing may lie on it for good.
+fn is_low(window: &Window, t: &Tokens) -> bool {
+    window.viewport_size().height < t.size.dialog_tall_h
+}
+
+struct LegendRow {
+    line: Line,
+    label: SharedString,
+    shown: Switch,
+}
+
+fn legend_rows(
+    rows: Vec<LegendRow>,
+    plot: &Entity<Plot>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<Stateful<Div>> {
+    let t = cx.theme().clone();
+    rows.into_iter()
+        .enumerate()
+        .map(|(row, LegendRow { line, label, shown })| {
+            let id = ElementId::from(("legend", row));
+            let focus = kit::focus_handle(&id, window, cx);
+            let (eye, tone, toggled) = match shown {
+                Switch::On => (Icon::Eye, t.neutral.s300, Toggled::True),
+                Switch::Off => (Icon::EyeSlash, t.neutral.s600, Toggled::False),
+            };
+            let plot = plot.clone();
+            div()
+                .id(id)
+                .track_focus(&focus)
+                .debug_selector(move || format!("legend-{row}"))
+                .relative()
+                .flex()
+                .items_center()
+                .gap(t.space.s6)
+                .h(t.size.slider_box)
+                .px(t.space.s6)
+                .rounded(t.radius.small)
+                .cursor_pointer()
+                .text_spec(t.role(TextRole::Legend))
+                .text_color(tone)
+                .whitespace_nowrap()
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .aria_toggled(toggled)
+                .hover(|s| s.bg(Tint::Active.of(t.neutral.s400)))
+                .on_click(move |_, _, cx| plot.update(cx, |plot, cx| plot.toggle(line, cx)))
+                .child(icon(eye).size(t.size.icon_sm).color(tone))
+                .child(swatch(line, &t).when(!shown.is_on(), |s| s.opacity(t.disabled_opacity)))
+                .child(label)
+                .children(kit::focus_ring(&focus, t.radius.small, window, cx))
+        })
+        .collect()
 }
 
 /// The legend's sample of a line.
