@@ -62,7 +62,8 @@ pub(crate) struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
-            theme: "Native (auto)".to_owned(),
+            // The look a fresh install starts with (`Theme::default`).
+            theme: "Nocturne".to_owned(),
             ui_mode: UiMode::default(),
             show_slope: false,
             show_scope: false,
