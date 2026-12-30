@@ -36,6 +36,10 @@ if [[ -z "${SIGN_IDENTITY:-}" ]]; then
     fi
 fi
 
+# The GUI compiles its Metal shaders at build time; the Command Line Tools lack `metal`.
+xcrun -sdk macosx --find metal >/dev/null 2>&1 \
+    || { echo "metal compiler not found: install Xcode and select it with xcode-select" >&2; exit 1; }
+
 echo ">> building release binaries (daemon + GUI + TUI + CLI + tray)"
 # All five binaries land in the bundle — the GUI is the user-facing
 # entry point, the CLI + TUI are symlinked into ~/.local/bin by
@@ -73,6 +77,9 @@ sed "s/__VERSION__/$VERSION/g" "$REPO_DIR/contrib/macos/Info.plist" \
 # Copy (don't symlink) so the bundle is self-contained even if the workspace
 # is moved or rebuilt.
 cp "$BIN" "$APP_OUT/Contents/MacOS/resonanced"
+mkdir -p "$APP_OUT/Contents/Resources/licenses"
+find "$REPO_DIR/crates/resonance-gui/assets" -name '*LICENSE*' \
+    -exec cp {} "$APP_OUT/Contents/Resources/licenses/" \;
 
 # App icon. Render the .icns fresh from our pure-Rust rasteriser
 # (`resonance-gui --dump-iconset`) — gives sharp output at every macOS

@@ -145,8 +145,33 @@ virtual cable or kernel driver. See the
 
 ### From source
 
+Rust 1.100 (rustup picks it up from `rust-toolchain.toml`). Linux packages:
+
 ```sh
-sudo pacman -S pipewire pkgconf   # Arch/CachyOS deps
+# Arch / CachyOS
+sudo pacman -S --needed rustup clang pkgconf pipewire dbus libxcb libxkbcommon \
+    libxkbcommon-x11 wayland fontconfig freetype2 vulkan-icd-loader
+
+# Debian / Ubuntu (24.04 or later)
+sudo apt install build-essential clang pkg-config libpipewire-0.3-dev libspa-0.2-dev \
+    libdbus-1-dev libfontconfig1-dev libfreetype-dev libxcb1-dev libxkbcommon-dev \
+    libxkbcommon-x11-dev libwayland-client0 libvulkan1
+
+# Fedora
+sudo dnf install gcc clang pkgconf-pkg-config pipewire-devel dbus-devel fontconfig-devel \
+    freetype-devel libxcb-devel libxkbcommon-devel libxkbcommon-x11-devel \
+    libwayland-client vulkan-loader
+```
+
+The desktop GUI also needs a Vulkan driver at run time (for example
+`vulkan-radeon`, `vulkan-intel` or `nvidia-utils` on Arch, `mesa-vulkan-drivers`
+on Debian, Ubuntu and Fedora).
+
+macOS needs a full Xcode install (the Metal shader compiler is not in the Command
+Line Tools). Windows needs the MSVC build tools and a Windows 10/11 SDK; the GUI
+runs on Windows 10 1703 or later with a DirectX 10.1 capable GPU.
+
+```sh
 cargo build --release --all       # -> target/release/{resonanced,resonance,resonance-tui,resonance-gui}
 ```
 
@@ -191,3 +216,8 @@ More detail in the [Architecture wiki page](https://github.com/ealtun21/resonanc
 ## License
 
 [GPL-3.0-or-later](LICENSE).
+
+The desktop GUI is built with [GPUI](https://github.com/zed-industries/gpui)
+(Apache-2.0) and embeds the Inter and JetBrains Mono fonts (SIL OFL 1.1) and
+[Phosphor](https://phosphoricons.com) icons (MIT). Their licence files sit next to
+the assets in `crates/resonance-gui/assets/`.
