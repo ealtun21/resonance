@@ -11,7 +11,7 @@ use gpui::{
     HitboxBehavior, HoverListenerMode, InteractiveElement, IntoElement, KeyDownEvent, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Orientation, ParentElement, Pixels,
     Point, RenderOnce, Role, ScrollDelta, ScrollEvent, SharedString, Stateful,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window, canvas, div,
+    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Window, canvas, div,
     prelude::FluentBuilder, relative,
 };
 
@@ -343,7 +343,33 @@ struct Drag {
 #[derive(Default)]
 struct SliderState {
     drag: Option<Drag>,
+    /// Hears when the slider leaves the screen under that drag. It holds on to this state,
+    /// so it goes with the drag.
+    leaving: Option<Subscription>,
     wheel: Wheel,
+}
+
+impl SliderState {
+    fn stop(&mut self) -> Option<Drag> {
+        self.leaving = None;
+        self.drag.take()
+    }
+}
+
+/// Runs `leave` when a control that got the keyboard with a press loses it, which it does
+/// when it is taken off the screen. Its release is not heard then.
+pub(super) fn on_leave(
+    focus: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+    mut leave: impl FnMut(&mut Window, &mut App) + 'static,
+) -> Subscription {
+    window.on_focus_out(focus, cx, move |_, window, cx| {
+        // Another window in front does not end a drag.
+        if window.is_window_active() {
+            leave(window, cx);
+        }
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -418,7 +444,16 @@ fn pointer_layer(
                         gesture.change(start, window, cx);
                     }
                     window.capture_pointer(hitbox.id);
+                    let leaving = on_leave(&focus, window, cx, {
+                        let (state, gesture) = (state.clone(), gesture.clone());
+                        move |window, cx| {
+                            if let Some(drag) = state.update(cx, |state, _| state.stop()) {
+                                gesture.end(drag.last, window, cx);
+                            }
+                        }
+                    });
                     state.update(cx, |state, cx| {
+                        state.leaving = Some(leaving);
                         state.drag = Some(Drag {
                             origin_value: start,
                             origin: at,
@@ -441,7 +476,7 @@ fn pointer_layer(
                     if event.pressed_button.is_none() && !drag.chorded {
                         // The release was lost (it happened outside the window).
                         state.update(cx, |state, cx| {
-                            state.drag = None;
+                            state.stop();
                             cx.notify();
                         });
                         gesture.end(drag.last, window, cx);
@@ -476,7 +511,7 @@ fn pointer_layer(
                 }
                 let drag = state.update(cx, |state, cx| {
                     cx.notify();
-                    state.drag.take()
+                    state.stop()
                 });
                 if let Some(drag) = drag {
                     gesture.end(drag.last, window, cx);
@@ -490,7 +525,7 @@ fn pointer_layer(
 
 /// Ends the drag of a slider that was disabled under the pointer: its release is not heard.
 fn end_drag(state: &Entity<SliderState>, gesture: Gesture, window: &Window, cx: &mut App) {
-    if let Some(drag) = state.update(cx, |state, _| state.drag.take()) {
+    if let Some(drag) = state.update(cx, |state, _| state.stop()) {
         window.defer(cx, move |window, cx| gesture.end(drag.last, window, cx));
     }
 }

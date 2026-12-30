@@ -428,6 +428,26 @@ fn a_release_nobody_saw_ends_the_drag(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_drag_does_not_outlive_its_page(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, Session::sample());
+    let node = bench.node(1);
+    bench.down(node, MouseButton::Left, 1, Modifiers::none());
+    bench.drag(node + offset(40.0, 0.0), MouseButton::Left);
+    let moved = bench.band(1);
+
+    // Ctrl+2 and back, with the button still down.
+    for page in [Page::Effects, Page::Equalize] {
+        bench
+            .cx
+            .update(|_, cx| bench.app.update(cx, |session| session.go_to(page)));
+        bench.cx.run_until_parked();
+    }
+    assert_eq!(bench.gesture(), Gesture::Idle);
+    bench.drag(node + offset(90.0, 30.0), MouseButton::Left);
+    assert_eq!(bench.band(1), moved);
+}
+
+#[gpui::test]
 fn a_right_drag_changes_q_only(cx: &mut TestAppContext) {
     let mut bench = bench(cx, Session::sample());
     let before = bench.band(3);
