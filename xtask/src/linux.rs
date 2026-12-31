@@ -67,7 +67,10 @@ pub(crate) fn run(o: &Opts) -> Result<ExitCode> {
         agent.join(" ")
     );
     let mut run = Command::new("podman");
-    run.args(["run", "--name", &name, "--security-opt", "label=disable"])
+    // No cgroup of its own: a sandboxed service (the CI runner) has a read-only cgroup tree,
+    // and there the container runtime cannot create one.
+    run.args(["run", "--name", &name, "--cgroups=disabled"])
+        .args(["--security-opt", "label=disable"])
         .arg("-v")
         .arg(format!(
             "{}:/e2e/bin:ro",
