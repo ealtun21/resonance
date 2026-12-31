@@ -23,15 +23,6 @@ foreach ($t in 'release', 'apo') {
 Step 'cargo' { cargo build --release -p resonance-daemon -p resonance-cli -p resonance-tui -p resonance-gui -p resonance-tray }
 Step 'apo' { powershell -ExecutionPolicy Bypass -File C:\src\contrib\windows\build-apo.ps1 }
 Step 'stage' { Copy-Item C:\src\target\apo\resonance_apo.dll C:\src\target\release\ -Force }
-# resonance.ico is git-ignored (CI renders it from the GUI icon); a PNG-in-ICO of the tray icon will do.
-Step 'icon' {
-  $png = [IO.File]::ReadAllBytes('C:\src\crates\resonance-tray\assets\icon-64.png')
-  $ms = New-Object IO.MemoryStream; $w = New-Object IO.BinaryWriter $ms
-  $w.Write([uint16]0); $w.Write([uint16]1); $w.Write([uint16]1)                       # ICONDIR
-  $w.Write([byte]64); $w.Write([byte]64); $w.Write([byte]0); $w.Write([byte]0)         # w h colors reserved
-  $w.Write([uint16]1); $w.Write([uint16]32); $w.Write([uint32]$png.Length); $w.Write([uint32]22)
-  $w.Write($png); [IO.File]::WriteAllBytes('C:\src\contrib\windows\resonance.ico', $ms.ToArray())
-}
 $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
 if (-not (Test-Path $iscc)) {
   Step 'innosetup-download' { curl.exe -sL -o C:\innosetup.exe https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe }

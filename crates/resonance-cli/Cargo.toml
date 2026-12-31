@@ -26,6 +26,9 @@ resonance-dsp = { path = "../resonance-dsp" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+[build-dependencies]
+embed-resource = { workspace = true }
+
 [lints]
 workspace = true
 

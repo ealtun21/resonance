@@ -6590,6 +6590,7 @@ dependencies = [
  "clap 4.6.1",
  "clap_complete",
  "cpal",
+ "embed-resource",
  "hound",
  "libc",
  "resonance-dsp",
@@ -6607,6 +6608,7 @@ version = "0.11.2"
 dependencies = [
  "anyhow",
  "cpal",
+ "embed-resource",
  "hound",
  "libc",
  "libspa",
@@ -6672,6 +6674,7 @@ version = "0.11.2"
 dependencies = [
  "anyhow",
  "async-channel",
+ "embed-resource",
  "gpui",
  "gpui_platform",
  "hound",
@@ -6731,6 +6734,7 @@ name = "resonance-tray"
 version = "0.11.2"
 dependencies = [
  "anyhow",
+ "embed-resource",
  "image",
  "ksni",
  "resonance-ipc",
@@ -6744,6 +6748,7 @@ version = "0.11.2"
 dependencies = [
  "anyhow",
  "crossterm",
+ "embed-resource",
  "hound",
  "ratatui",
  "resonance-autoeq",

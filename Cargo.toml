@@ -178,6 +178,10 @@ ksni = "0.2"
 tray-icon = "0.19"
 winit = "0.30"
 
+# Build scripts: version information and icon of the Windows executables
+# (contrib/windows/resource.rs). gpui builds it for Windows anyway.
+embed-resource = "3"
+
 [profile.release]
 opt-level = "z"
 lto = true
