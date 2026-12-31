@@ -16,7 +16,7 @@
 struct Xorshift(u64);
 
 impl Xorshift {
-    fn seeded(channel: usize) -> Self {
+    const fn seeded(channel: usize) -> Self {
         // Distinct non-zero seed per channel so channels dither independently.
         Self(0x9E37_79B9_7F4A_7C15 ^ ((channel as u64).wrapping_add(1)))
     }
@@ -49,12 +49,12 @@ impl DitherStage {
     }
 
     /// Target bit depth: `None` = off (bit-exact passthrough), else 16/20/24.
-    pub fn set_bits(&mut self, bits: Option<u32>) {
+    pub const fn set_bits(&mut self, bits: Option<u32>) {
         self.bits = bits;
     }
 
     #[must_use]
-    pub fn bits(&self) -> Option<u32> {
+    pub const fn bits(&self) -> Option<u32> {
         self.bits
     }
 
@@ -84,13 +84,11 @@ impl DitherStage {
         }
         // One LSB of the signed target grid: full-scale ±1.0 maps to ±2^(bits-1).
         let q = 1.0 / f64::from(1u32 << (bits - 1));
-        let frames = samples.len() / channels;
-        for frame in 0..frames {
-            for (ch, rng) in self.rng.iter_mut().enumerate().take(channels) {
-                let idx = frame * channels + ch;
+        for frame in samples.chunks_exact_mut(channels) {
+            for (sample, rng) in frame.iter_mut().zip(&mut self.rng) {
                 // Two independent uniforms → triangular in (−1, 1) LSB: TPDF.
                 let tpdf = rng.next_f64() - rng.next_f64();
-                samples[idx] = (samples[idx] / q + tpdf).round() * q;
+                *sample = (*sample / q + tpdf).round() * q;
             }
         }
     }
@@ -109,7 +107,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::float_cmp)] // off = exact passthrough, bit-identical asserted
     fn dither_off_is_bit_exact() {
         let mut d = DitherStage::new(2);
         // Default is off.

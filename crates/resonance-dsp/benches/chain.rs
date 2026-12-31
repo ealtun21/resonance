@@ -21,6 +21,7 @@ fn test_buffer() -> Vec<f64> {
 }
 
 /// A 10-band EQ plus every effect engaged — a realistic "loud preset" load.
+#[expect(clippy::unwrap_used, reason = "fixed, valid benchmark parameters")]
 fn full_chain() -> ProcessorChain {
     let freqs = [
         31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
@@ -53,6 +54,7 @@ fn full_chain() -> ProcessorChain {
     chain
 }
 
+#[expect(clippy::unwrap_used, reason = "fixed, valid benchmark parameters")]
 fn bench_chain(c: &mut Criterion) {
     let buffer = test_buffer();
 
@@ -110,6 +112,7 @@ fn noise(len: usize) -> Vec<f64> {
 /// (0.1 s), both stages at the old cap (2 s) and both at the new cap (10 s).
 /// The per-block cost must stay nearly flat past 2 s — that is the point of
 /// the tail stage.
+#[expect(clippy::unwrap_used, reason = "fixed, valid benchmark parameters")]
 fn bench_convolution(c: &mut Criterion) {
     use resonance_dsp::convolution::{ConvolutionEngine, IrData};
     use std::sync::Arc;

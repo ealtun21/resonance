@@ -30,13 +30,15 @@ fn sq(x: f32) -> f32 {
     x * x
 }
 #[inline]
-fn clip(x: f32, lo: f32, hi: f32) -> f32 {
+const fn clip(x: f32, lo: f32, hi: f32) -> f32 {
     x.max(lo).min(hi)
 }
 /// Clamp in place; report whether it changed (to zero optimizer momentum).
 #[inline]
-// float_cmp: intentional — compare clamped value to stored original to detect a change.
-#[allow(clippy::float_cmp)]
+#[expect(
+    clippy::float_cmp,
+    reason = "comparing the clamped value to the original detects a change"
+)]
 fn limit(x: &mut f32, lo: f32, hi: f32) -> bool {
     let orig = *x;
     *x = clip(*x, lo, hi);
@@ -239,11 +241,11 @@ fn spectrum(t: Type, f0: f32, gain: f32, q: f32, f: &[f32], y: &mut [f32]) {
     let a_x1 = -4.0 * (s.a0 * s.a1 + 4.0 * s.a0 * s.a2 + s.a1 * s.a2);
     let a_x2 = 16.0 * s.a0 * s.a2;
 
-    for k in 0..K {
-        let phi = sq((PI / FS * f[k]).sin());
+    for (y_k, f_k) in y.iter_mut().zip(f) {
+        let phi = sq((PI / FS * f_k).sin());
         let b_poly = b_x0 + phi * (b_x1 + phi * b_x2);
         let a_poly = a_x0 + phi * (a_x1 + phi * a_x2);
-        y[k] += 10.0 * (b_poly / a_poly).log10();
+        *y_k += 10.0 * (b_poly / a_poly).log10();
     }
 }
 
@@ -266,12 +268,21 @@ struct Filter {
 struct Peak {
     width: f32,
     height: f32,
-    idx: i32,
+    /// Grid index of the peak; `None` when there is no peak.
+    idx: Option<usize>,
 }
 
 /// scipy-style largest-peak detector (`find_peaks` → prominences → widths).
-// float_cmp: intentional — exact equality walks flat plateaus (scipy find_peaks port).
-#[allow(clippy::float_cmp)]
+#[expect(
+    clippy::float_cmp,
+    reason = "exact equality walks flat plateaus (scipy find_peaks port)"
+)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "x and f are K long and every walk stays in 0..=K-1; the interpolation \
+              neighbour is read only once the walk has left the peak; the per-peak \
+              vectors are all n long"
+)]
 fn largest_peak(x: &[f32], f: &[f32], lim: Lim) -> Peak {
     let i_max = K - 1;
     let mut peaks: Vec<usize> = Vec::new();
@@ -331,7 +342,7 @@ fn largest_peak(x: &[f32], f: &[f32], lim: Lim) -> Peak {
     let mut largest = Peak {
         width: 0.0,
         height: 0.0,
-        idx: -1,
+        idx: None,
     };
     let mut largest_size = 0.0f32;
 
@@ -364,7 +375,7 @@ fn largest_peak(x: &[f32], f: &[f32], lim: Lim) -> Peak {
         let size = width * x_peak;
         if size > largest_size {
             largest = Peak {
-                idx: peak as i32,
+                idx: Some(peak),
                 width,
                 height: x_peak,
             };
@@ -377,12 +388,12 @@ fn largest_peak(x: &[f32], f: &[f32], lim: Lim) -> Peak {
 
 fn init_pk(y: &[f32], f: &[f32], lim_f0: Lim, lim_gain: Lim, lim_q: Lim) -> Filter {
     let mut rect = [0.0f32; K];
-    for k in 0..K {
-        rect[k] = y[k].max(0.0);
+    for (r, y_k) in rect.iter_mut().zip(y) {
+        *r = y_k.max(0.0);
     }
     let peak = largest_peak(&rect, f, lim_f0);
-    for k in 0..K {
-        rect[k] = (-y[k]).max(0.0);
+    for (r, y_k) in rect.iter_mut().zip(y) {
+        *r = (-y_k).max(0.0);
     }
     let dip = largest_peak(&rect, f, lim_f0);
 
@@ -391,22 +402,22 @@ fn init_pk(y: &[f32], f: &[f32], lim_f0: Lim, lim_gain: Lim, lim_q: Lim) -> Filt
     } else {
         dip
     };
-    if p.idx < 0 {
+    let peak_f0 = p.idx.and_then(|i| f.get(i).copied());
+    let (Some(f0), [f_0, f_1, ..]) = (peak_f0, f) else {
         // Residual is flat in this band — contribute nothing.
         return Filter {
             f0: (lim_f0.lo * lim_f0.hi).sqrt(),
             gain: 0.0,
             q: 1.0,
         };
-    }
+    };
 
-    let f0 = f[p.idx as usize];
     let gain = if p.idx == peak.idx {
         peak.height
     } else {
         -dip.height
     };
-    let bw = p.width * (f[1] / f[0]).log2();
+    let bw = p.width * (f_1 / f_0).log2();
     let bw_exp2 = bw.exp2();
     let q = bw_exp2.sqrt() / (bw_exp2 - 1.0);
 
@@ -423,28 +434,32 @@ fn init_shelf(t: Type, y: &[f32], f: &[f32], mut lim_f0: Lim, lim_gain: Lim) -> 
 
     let high = t == Type::Hsc;
     let mut best = 0.0f32;
-    let mut best_idx = 0i32;
+    let mut f0 = f.first().copied().unwrap_or(F0);
     let mut acc = 0.0f32;
+    // Average inwards from the shelf's own end of the grid.
+    let mut grid = y.iter().zip(f);
     for k in 0..K {
-        let idx = if high { K - 1 - k } else { k };
-        acc += y[idx];
+        let next = if high { grid.next_back() } else { grid.next() };
+        let Some((y_k, f_k)) = next else {
+            break;
+        };
+        acc += y_k;
         let avg = (acc / (k as f32 + 1.0)).abs();
         if avg > best {
             best = avg;
-            best_idx = idx as i32;
+            f0 = *f_k;
         }
     }
 
-    let mut f0 = f[best_idx as usize];
     let q = FRAC_1_SQRT_2;
     let _ = limit(&mut f0, lim_f0.lo, lim_f0.hi);
 
     let mut w = [0.0f32; K];
     spectrum(t, f0, 1.0, q, f, &mut w);
     let (mut p, mut c) = (0.0f32, 0.0f32);
-    for k in 0..K {
-        p += w[k] * y[k];
-        c += w[k];
+    for (w_k, y_k) in w.iter().zip(y) {
+        p += w_k * y_k;
+        c += w_k;
     }
     let gain = clip(p / c, lim_gain.lo, lim_gain.hi);
 
@@ -508,8 +523,15 @@ struct Consts<'a> {
 }
 
 /// Loss (MSE in dB) + its gradient into `g`. Faithful to autoeq-c `grad`.
-// similar_names: dy_db0..dy_da2 mirror the b0..b2/a0..a2 coefficient partial-derivative math.
-#[allow(clippy::similar_names)]
+#[expect(
+    clippy::similar_names,
+    reason = "dy_db0..dy_da2 mirror the b0..b2/a0..a2 partial-derivative math"
+)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "x and g hold 3n+1 parameters and the dy_* tables n*K (Wrt::zeros and \
+              Scratch::new for the same n); types is n long, every other array K long"
+)]
 fn grad(c: &Consts, x: &Wrt, g: &mut Wrt, sc: &mut Scratch) -> f32 {
     let n = c.n;
     let r_k = 1.0 / K as f32;
@@ -639,20 +661,28 @@ impl AdaBelief {
         }
     }
     fn step(&mut self, x: &mut Wrt, g: &Wrt) {
-        for w in 0..x.v.len() {
-            self.m[w] = self.b1 * self.m[w] + (1.0 - self.b1) * g.v[w];
-            self.s[w] = self.b2 * self.s[w] + (1.0 - self.b2) * sq(g.v[w] - self.m[w]);
-            let m_hat = self.m[w] / (1.0 - self.b1t);
-            let s_hat = self.s[w] / (1.0 - self.b2t);
+        let state = self.m.iter_mut().zip(&mut self.s);
+        for ((x_w, g_w), (m, s)) in x.v.iter_mut().zip(&g.v).zip(state) {
+            *m = self.b1 * *m + (1.0 - self.b1) * g_w;
+            *s = self.b2 * *s + (1.0 - self.b2) * sq(g_w - *m);
+            let m_hat = *m / (1.0 - self.b1t);
+            let s_hat = *s / (1.0 - self.b2t);
             let den = (s_hat + self.eps_root).sqrt() + self.eps;
-            x.v[w] -= self.lr * m_hat / den;
+            *x_w -= self.lr * m_hat / den;
         }
         self.b1t *= self.b1;
         self.b2t *= self.b2;
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the autoeq-c signature this is a port of"
+)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "run() sizes every per-filter slice to n; x, best and opt hold 3n+1 parameters"
+)]
 fn fit(
     steps: usize,
     types: &[Type],
@@ -667,20 +697,22 @@ fn fit(
     f: &[f32],
     r: &[f32],
 ) -> f32 {
-    let lf_lim: Vec<Lim> = (0..n)
-        .map(|i| Lim {
-            lo: f0_lim[i].lo.ln(),
-            hi: f0_lim[i].hi.ln(),
+    let lf_lim: Vec<Lim> = f0_lim
+        .iter()
+        .map(|lim| Lim {
+            lo: lim.lo.ln(),
+            hi: lim.hi.ln(),
         })
         .collect();
-    let bw_lim: Vec<Lim> = (0..n)
-        .map(|i| Lim {
-            lo: q_to_bw(q_lim[i].hi),
-            hi: q_to_bw(q_lim[i].lo),
+    let bw_lim: Vec<Lim> = q_lim
+        .iter()
+        .map(|lim| Lim {
+            lo: q_to_bw(lim.hi),
+            hi: q_to_bw(lim.lo),
         })
         .collect();
 
-    let phi: Vec<f32> = (0..K).map(|k| sq((PI / FS * f[k]).sin())).collect();
+    let phi: Vec<f32> = f.iter().map(|f_k| sq((PI / FS * f_k).sin())).collect();
 
     let mut x = Wrt::zeros(n);
     for i in 0..n {
@@ -735,7 +767,14 @@ fn fit(
     best_l
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the autoeq-c signature this is a port of"
+)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "run() sizes every per-filter slice to n"
+)]
 fn autoeq_fit(
     steps: usize,
     types: &[Type],
@@ -844,9 +883,8 @@ fn adaptive_smooth(s: &Smooth, f: &[f32], r: &mut [f32]) {
     let x = r.to_vec();
     let clip_idx = search(f, s.clip_f) as i32;
 
-    for k in 0..K {
-        let l = f[k].ln();
-        let x_k = x[k];
+    for (k, ((r_k, f_k), &x_k)) in r.iter_mut().zip(f).zip(&x).enumerate() {
+        let l = f_k.ln();
         let sigma = s.lo + (s.hi - s.lo) * sgm(l, smooth_l0, smooth_l1);
         let bias = s.bias_lo
             + (s.bias_md - s.bias_lo) * sgm(l, bias_l0, bias_l1)
@@ -855,6 +893,10 @@ fn adaptive_smooth(s: &Smooth, f: &[f32], r: &mut [f32]) {
         let (mut a, mut c) = (0.0f32, 0.0f32);
         for j in -H..=H {
             let idx = (k as i32 + j).clamp(0, clip_idx) as usize;
+            #[expect(
+                clippy::indexing_slicing,
+                reason = "idx is clamped to 0..=clip_idx, an index into the K-long grid"
+            )]
             let x_s = x[idx];
             let d_spatial = sq(j as f32 * sigma);
             let d_range = bias * (x_s - x_k);
@@ -862,7 +904,7 @@ fn adaptive_smooth(s: &Smooth, f: &[f32], r: &mut [f32]) {
             a += w * x_s;
             c += w;
         }
-        r[k] = a / c;
+        *r_k = a / c;
     }
 }
 
@@ -881,9 +923,9 @@ fn treble_rolloff(f: &[f32], r: &mut [f32], f_treble: f32) {
         return;
     }
     let inv = 1.0 / (n_treble as f32 - 1.0);
-    for i in 0..n_treble {
+    for (i, r_i) in r.iter_mut().skip(treble_idx).enumerate() {
         let t = i as f32 * inv;
-        r[treble_idx + i] *= (0.5 * PI * t).cos();
+        *r_i *= (0.5 * PI * t).cos();
     }
 }
 
@@ -893,7 +935,7 @@ fn preprocess(f: &[f32], dst: &[f32], src: &[f32], smooth: Option<&Smooth>) -> V
     if let Some(s) = smooth {
         adaptive_smooth(s, f, &mut b);
     }
-    let mut r: Vec<f32> = (0..K).map(|k| dst[k] - b[k]).collect();
+    let mut r: Vec<f32> = dst.iter().zip(&b).map(|(d, s)| d - s).collect();
     center_mean(&mut r);
     let f_treble = if smooth.is_some() { 16000.0 } else { 18500.0 };
     treble_rolloff(f, &mut r, f_treble);
@@ -976,21 +1018,22 @@ pub fn run(
 
     // Headroom preamp: drop level so the loudest boosted point sits at 0 dB.
     let mut y = vec![0.0f32; K];
-    for i in 0..n {
-        spectrum(types[i], f0[i], gain[i], q[i], &f, &mut y);
+    let fitted = || types.iter().zip(&f0).zip(&gain).zip(&q);
+    for (((&t, &f0), &gain), &q) in fitted() {
+        spectrum(t, f0, gain, q, &f, &mut y);
     }
     let max = y.iter().copied().fold(f32::MIN, f32::max).max(0.0);
 
-    let filters = (0..n)
-        .map(|i| EqFilter {
-            kind: match types[i] {
+    let filters = fitted()
+        .map(|(((t, &f0), &gain), &q)| EqFilter {
+            kind: match t {
                 Type::Pk => BandKind::Peak,
                 Type::Lsc => BandKind::LowShelf,
                 Type::Hsc => BandKind::HighShelf,
             },
-            freq: f64::from(f0[i]),
-            gain_db: f64::from(gain[i]),
-            q: f64::from(q[i]),
+            freq: f64::from(f0),
+            gain_db: f64::from(gain),
+            q: f64::from(q),
         })
         .filter(|f| f.gain_db.abs() >= 0.1) // drop inaudible bands
         .collect();

@@ -379,7 +379,9 @@ impl BiquadFilter {
         if !self.enabled {
             return sample;
         }
-        self.states[channel].process(sample, &self.coeffs)
+        self.states
+            .get_mut(channel)
+            .map_or(sample, |state| state.process(sample, &self.coeffs))
     }
 
     pub fn reset(&mut self) {
@@ -451,25 +453,25 @@ pub struct ApoFilterBuilder {
 
 impl ApoFilterBuilder {
     #[must_use]
-    pub fn filter_type(mut self, t: FilterType) -> Self {
+    pub const fn filter_type(mut self, t: FilterType) -> Self {
         self.filter_type = Some(t);
         self
     }
 
     #[must_use]
-    pub fn freq(mut self, hz: f64) -> Self {
+    pub const fn freq(mut self, hz: f64) -> Self {
         self.freq = Some(hz);
         self
     }
 
     #[must_use]
-    pub fn gain_db(mut self, db: f64) -> Self {
+    pub const fn gain_db(mut self, db: f64) -> Self {
         self.gain_db = db;
         self
     }
 
     #[must_use]
-    pub fn q(mut self, q: f64) -> Self {
+    pub const fn q(mut self, q: f64) -> Self {
         self.q = q;
         self
     }
@@ -477,32 +479,32 @@ impl ApoFilterBuilder {
     /// Filter slope in dB/oct — 12 (default, single biquad), 24, or 48. Applies
     /// to shelves + HP/LP; ignored by the single-biquad types.
     #[must_use]
-    pub fn slope_db_oct(mut self, slope: u8) -> Self {
+    pub const fn slope_db_oct(mut self, slope: u8) -> Self {
         self.slope_db_oct = slope;
         self
     }
 
     /// Stereo scope of the band — `Stereo` (default), `Mid`, or `Side`.
     #[must_use]
-    pub fn scope(mut self, scope: BandScope) -> Self {
+    pub const fn scope(mut self, scope: BandScope) -> Self {
         self.scope = scope;
         self
     }
 
     #[must_use]
-    pub fn enabled(mut self, on: bool) -> Self {
+    pub const fn enabled(mut self, on: bool) -> Self {
         self.enabled = on;
         self
     }
 
     #[must_use]
-    pub fn channels(mut self, n: usize) -> Self {
+    pub const fn channels(mut self, n: usize) -> Self {
         self.channels = n;
         self
     }
 
     #[must_use]
-    pub fn sample_rate(mut self, sr: f64) -> Self {
+    pub const fn sample_rate(mut self, sr: f64) -> Self {
         self.sample_rate = Some(sr);
         self
     }
@@ -510,7 +512,7 @@ impl ApoFilterBuilder {
     /// Restrict this band to a subset of channels. Omit (or pass
     /// [`ChannelMask::ALL`]) for a global band.
     #[must_use]
-    pub fn channel_mask(mut self, mask: ChannelMask) -> Self {
+    pub const fn channel_mask(mut self, mask: ChannelMask) -> Self {
         self.channel_mask = mask;
         self
     }
@@ -519,7 +521,7 @@ impl ApoFilterBuilder {
     /// on `Peaking` bands — silently ignored elsewhere (front-ends gate the
     /// control on [`super::filter::FilterType::Peaking`]).
     #[must_use]
-    pub fn dynamics(mut self, params: Option<DynParams>) -> Self {
+    pub const fn dynamics(mut self, params: Option<DynParams>) -> Self {
         self.dynamics = params;
         self
     }
@@ -548,9 +550,8 @@ impl ApoFilterBuilder {
         let channels = if self.channels == 0 { 2 } else { self.channels };
         let slope_db_oct = normalize_slope(self.slope_db_oct);
 
-        let mut coeffs = section_coeffs(filter_type, freq, gain_db, q, slope_db_oct, sr)?;
-        let head = coeffs.remove(0);
-        let extra = coeffs
+        let (head, rest) = section_coeffs(filter_type, freq, gain_db, q, slope_db_oct, sr)?;
+        let extra = rest
             .into_iter()
             .map(|c| BiquadFilter::new(c, channels))
             .collect();
@@ -600,21 +601,24 @@ fn coeffs_for(
     })
 }
 
-/// Per-section Butterworth Q values for an even-order low/high-pass cascade of
-/// `sections` biquads. Their product is maximally flat with the −3 dB point
+/// Per-section Butterworth Q values, `(head, rest)`, for an even-order
+/// low/high-pass cascade of `sections` biquads. Their product is maximally flat with the −3 dB point
 /// exactly at Fc for every order — the standard cascaded-biquad Butterworth
 /// pole-Q table (2nd/4th/8th order).
-fn butterworth_section_qs(sections: usize) -> &'static [f64] {
+const fn butterworth_section_qs(sections: usize) -> (f64, &'static [f64]) {
     match sections {
-        2 => &[0.541_196_100, 1.306_562_965], // 4th order — 24 dB/oct
-        4 => &[0.509_795_579, 0.601_344_887, 0.899_976_223, 2.562_915_447], // 8th order — 48 dB/oct
-        _ => &[std::f64::consts::FRAC_1_SQRT_2], // 2nd order — 12 dB/oct
+        2 => (0.541_196_100, &[1.306_562_965]), // 4th order — 24 dB/oct
+        4 => (
+            0.509_795_579,
+            &[0.601_344_887, 0.899_976_223, 2.562_915_447],
+        ), // 8th order — 48 dB/oct
+        _ => (std::f64::consts::FRAC_1_SQRT_2, &[]), // 2nd order — 12 dB/oct
     }
 }
 
 /// Filter types whose slope is adjustable (shelves + HP/LP). Peaking, Notch,
 /// `BandPass` and `AllPass` are single-biquad and ignore the slope.
-fn is_slope_type(ft: FilterType) -> bool {
+const fn is_slope_type(ft: FilterType) -> bool {
     matches!(
         ft,
         FilterType::LowShelf
@@ -631,7 +635,7 @@ fn is_slope_type(ft: FilterType) -> bool {
 }
 
 /// Number of cascaded biquad sections for a slope: 12→1, 24→2, 48→4.
-fn sections_for_slope(slope_db_oct: u8) -> usize {
+const fn sections_for_slope(slope_db_oct: u8) -> usize {
     match slope_db_oct {
         24 => 2,
         48 => 4,
@@ -640,7 +644,7 @@ fn sections_for_slope(slope_db_oct: u8) -> usize {
 }
 
 /// Normalise an arbitrary slope value to the supported set {12, 24, 48} dB/oct.
-fn normalize_slope(slope_db_oct: u8) -> u8 {
+const fn normalize_slope(slope_db_oct: u8) -> u8 {
     match slope_db_oct {
         24 => 24,
         48 => 48,
@@ -648,7 +652,8 @@ fn normalize_slope(slope_db_oct: u8) -> u8 {
     }
 }
 
-/// Coefficients for every cascaded section realising `filter_type` at `slope`.
+/// Coefficients for every cascaded section realising `filter_type` at `slope`,
+/// as `(head, rest)`.
 /// A single biquad (identical to [`coeffs_for`]) for non-slope types or 12 dB/oct;
 /// a Butterworth cascade otherwise. Shelves split their gain across sections so
 /// the pass-band gain is unchanged as the slope steepens.
@@ -659,26 +664,19 @@ fn section_coeffs(
     q: f64,
     slope_db_oct: u8,
     sr: f64,
-) -> Result<Vec<BiquadCoeffs>, FilterError> {
+) -> Result<(BiquadCoeffs, Vec<BiquadCoeffs>), FilterError> {
     let n = sections_for_slope(slope_db_oct);
     if n == 1 || !is_slope_type(filter_type) {
-        return Ok(vec![coeffs_for(filter_type, freq, gain_db, q, sr)?]);
+        return Ok((coeffs_for(filter_type, freq, gain_db, q, sr)?, Vec::new()));
     }
     let per_section_gain = gain_db / n as f64;
-    butterworth_section_qs(n)
+    let section = |qk: f64| coeffs_for(filter_type, freq, per_section_gain, qk, sr);
+    let (head_q, rest_qs) = butterworth_section_qs(n);
+    let rest = rest_qs
         .iter()
-        .map(|&qk| match filter_type {
-            FilterType::LowPass | FilterType::LowPassQ => BiquadCoeffs::low_pass(freq, qk, sr),
-            FilterType::HighPass | FilterType::HighPassQ => BiquadCoeffs::high_pass(freq, qk, sr),
-            FilterType::LowShelf | FilterType::LowShelf12Db | FilterType::LowShelfQ => {
-                BiquadCoeffs::low_shelf(freq, per_section_gain, qk, sr)
-            }
-            FilterType::HighShelf | FilterType::HighShelf12Db | FilterType::HighShelfQ => {
-                BiquadCoeffs::high_shelf(freq, per_section_gain, qk, sr)
-            }
-            _ => unreachable!("non-slope types return a single biquad above"),
-        })
-        .collect()
+        .map(|&qk| section(qk))
+        .collect::<Result<_, _>>()?;
+    Ok((section(head_q)?, rest))
 }
 
 impl ApoFilter {
@@ -723,23 +721,23 @@ impl ApoFilter {
         // (`SetBand`) and presets, so a NaN gain must not poison the biquad.
         let q = if !q.is_finite() || q <= 0.0 { 0.707 } else { q };
         let gain_db = if gain_db.is_finite() { gain_db } else { 0.0 };
-        let coeffs = section_coeffs(filter_type, freq, gain_db, q, self.slope_db_oct, sr)?;
+        let (head, rest) = section_coeffs(filter_type, freq, gain_db, q, self.slope_db_oct, sr)?;
         self.filter_type = filter_type;
         self.freq = freq;
         self.gain_db = gain_db;
         self.q = q;
-        self.biquad.coeffs = coeffs[0];
+        self.biquad.coeffs = head;
         // Update the extra sections in place when the count is unchanged so live
         // parameter edits keep the running state (click-free); otherwise rebuild.
         let channels = self.biquad.states.len();
-        if self.extra.len() == coeffs.len() - 1 {
-            for (section, c) in self.extra.iter_mut().zip(&coeffs[1..]) {
-                section.coeffs = *c;
+        if self.extra.len() == rest.len() {
+            for (section, c) in self.extra.iter_mut().zip(rest) {
+                section.coeffs = c;
             }
         } else {
-            self.extra = coeffs[1..]
-                .iter()
-                .map(|c| BiquadFilter::new(*c, channels))
+            self.extra = rest
+                .into_iter()
+                .map(|c| BiquadFilter::new(c, channels))
                 .collect();
         }
         // Re-derive the dynamics detector at the new freq/q/rate. The head was
@@ -785,14 +783,14 @@ impl ApoFilter {
     /// Whether the dynamics morph is currently running (set + band active).
     /// The chain uses this to pick the frame-major detection path.
     #[must_use]
-    pub fn dynamics_active(&self) -> bool {
+    pub const fn dynamics_active(&self) -> bool {
         self.enabled && self.realizable && self.dyn_state.is_some()
     }
 
     /// Whether the band is realisable at the bound sample rate (see the
     /// `realizable` field docs — distinct from the user `enabled` intent).
     #[must_use]
-    pub fn is_realizable(&self) -> bool {
+    pub const fn is_realizable(&self) -> bool {
         self.realizable
     }
 
@@ -929,8 +927,6 @@ mod tests {
     }
 
     #[test]
-    // float_cmp: asserts the defaulted gain is exactly 0 dB (flat).
-    #[allow(clippy::float_cmp)]
     fn non_finite_gain_loads_flat() {
         // A non-finite gain defaults to 0 dB so the band loads (flat) instead of
         // producing NaN coefficients.
@@ -1219,8 +1215,6 @@ mod tests {
     }
 
     #[test]
-    // float_cmp: 12 dB/oct must be byte-identical to the pre-slope single biquad.
-    #[allow(clippy::float_cmp)]
     fn slope_12db_is_bit_exact_to_single_biquad() {
         // The default/12 dB path must reproduce the original single-biquad output
         // exactly, so existing presets are unchanged.

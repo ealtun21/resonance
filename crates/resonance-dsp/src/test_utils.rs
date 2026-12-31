@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use crate::chain::ProcessorChain;
 use crate::filter::ApoFilter;
 use crate::resample::StreamResampler;
@@ -8,7 +6,7 @@ use std::f64::consts::PI;
 
 /// Steady-state RMS gain of `filter` at `freq_hz`, measured over the second
 /// half of a 400 ms run (first half is settlement).
-pub fn filter_gain_db(filter: &mut ApoFilter, freq_hz: f64, sample_rate: f64) -> f64 {
+pub(crate) fn filter_gain_db(filter: &mut ApoFilter, freq_hz: f64, sample_rate: f64) -> f64 {
     let total = (sample_rate * 0.4) as usize;
     let half = total / 2;
     let omega = 2.0 * PI * freq_hz / sample_rate;
@@ -29,14 +27,8 @@ pub fn filter_gain_db(filter: &mut ApoFilter, freq_hz: f64, sample_rate: f64) ->
     20.0 * (out_sq / in_sq).sqrt().log10()
 }
 
-/// RMS of a sample slice.
-pub fn rms(samples: &[f64]) -> f64 {
-    let sq: f64 = samples.iter().map(|x| x * x).sum();
-    (sq / samples.len() as f64).sqrt()
-}
-
 /// Generate a mono sine at `freq_hz` with `n` samples starting at `offset`.
-pub fn sine(freq_hz: f64, sample_rate: f64, n: usize, offset: usize) -> Vec<f64> {
+pub(crate) fn sine(freq_hz: f64, sample_rate: f64, n: usize, offset: usize) -> Vec<f64> {
     let omega = 2.0 * PI * freq_hz / sample_rate;
     (0..n)
         .map(|i| (omega * (offset + i) as f64).sin())
@@ -44,7 +36,12 @@ pub fn sine(freq_hz: f64, sample_rate: f64, n: usize, offset: usize) -> Vec<f64>
 }
 
 /// Generate interleaved stereo sine (L = +amplitude, R = -amplitude).
-pub fn stereo_sine(freq_hz: f64, sample_rate: f64, frames: usize, amplitude: f64) -> Vec<f64> {
+pub(crate) fn stereo_sine(
+    freq_hz: f64,
+    sample_rate: f64,
+    frames: usize,
+    amplitude: f64,
+) -> Vec<f64> {
     let omega = 2.0 * PI * freq_hz / sample_rate;
     (0..frames)
         .flat_map(|i| {
@@ -57,7 +54,7 @@ pub fn stereo_sine(freq_hz: f64, sample_rate: f64, frames: usize, amplitude: f64
 // ── Rate-conversion test harness (items 14/15) ─────────────────────────────────
 
 /// Extract one channel from an interleaved buffer.
-pub fn channel(interleaved: &[f64], channels: usize, ch: usize) -> Vec<f64> {
+pub(crate) fn channel(interleaved: &[f64], channels: usize, ch: usize) -> Vec<f64> {
     interleaved
         .iter()
         .skip(ch)
@@ -69,7 +66,7 @@ pub fn channel(interleaved: &[f64], channels: usize, ch: usize) -> Vec<f64> {
 /// Dominant (max-magnitude) frequency in a mono signal, via a Hann-windowed
 /// FFT. The DC bin is excluded. Returns the frequency in Hz — used to prove a
 /// rate conversion does not shift pitch (the item-14 pitch-bug guard).
-pub fn fft_peak_hz(mono: &[f64], sample_rate: f64) -> f64 {
+pub(crate) fn fft_peak_hz(mono: &[f64], sample_rate: f64) -> f64 {
     let n = mono.len();
     let mut planner = FftPlanner::new();
     let fft = planner.plan_fft_forward(n);
@@ -117,7 +114,7 @@ pub fn fft_peak_hz(mono: &[f64], sample_rate: f64) -> f64 {
 /// for integer m so spectral leakage is negligible). Energy in the fundamental
 /// bin (±1) is the signal; everything else (excluding DC) is noise+distortion.
 /// Lower is better; a high-quality resampler sits well below −80 dB.
-pub fn thd_n_db(mono: &[f64], sample_rate: f64, fundamental_hz: f64) -> f64 {
+pub(crate) fn thd_n_db(mono: &[f64], sample_rate: f64, fundamental_hz: f64) -> f64 {
     let n = mono.len();
     let mut planner = FftPlanner::new();
     let fft = planner.plan_fft_forward(n);
@@ -142,7 +139,7 @@ pub fn thd_n_db(mono: &[f64], sample_rate: f64, fundamental_hz: f64) -> f64 {
 /// deviceless. `chain` must already be built at `dsp_hz`. Returns the
 /// interleaved playback-rate output. Resamplers bypass when adjacent rates are
 /// equal, so the common single-rate path is a pure passthrough.
-pub fn process_offline(
+pub(crate) fn process_offline(
     input: &[f64],
     capture_hz: f64,
     dsp_hz: f64,

@@ -225,7 +225,7 @@ fn channel_name_to_index(s: &str) -> Option<usize> {
 }
 
 /// Inverse of [`channel_name_to_index`] for the channels APO names (0..8).
-fn channel_index_to_name(i: usize) -> Option<&'static str> {
+const fn channel_index_to_name(i: usize) -> Option<&'static str> {
     Some(match i {
         0 => "L",
         1 => "R",
@@ -259,9 +259,23 @@ fn channel_bits_to_names(bits: u64) -> Vec<String> {
 #[must_use]
 pub fn write_apo(preamp_db: f64, bands: &[EqBand], convolution: Option<&str>) -> String {
     let mut out = String::new();
-    writeln!(out, "Preamp: {preamp_db:.1} dB").unwrap();
+    #[expect(
+        clippy::expect_used,
+        reason = "fmt::Write for String never returns an error"
+    )]
+    render_apo(&mut out, preamp_db, bands, convolution).expect("writing to a String");
+    out
+}
+
+fn render_apo(
+    out: &mut String,
+    preamp_db: f64,
+    bands: &[EqBand],
+    convolution: Option<&str>,
+) -> std::fmt::Result {
+    writeln!(out, "Preamp: {preamp_db:.1} dB")?;
     if let Some(ir) = convolution {
-        writeln!(out, "Convolution: {ir}").unwrap();
+        writeln!(out, "Convolution: {ir}")?;
     }
     // APO scopes filters to the most recent `Channel:` directive (default: all).
     // Emit one only when a band's target differs from what's currently in scope,
@@ -279,7 +293,7 @@ pub fn write_apo(preamp_db: f64, bands: &[EqBand], convolution: Option<&str>) ->
                 // scope in place instead — the numeric fallback means any real
                 // (non-zero) mask always yields at least one token.
                 if !names.is_empty() {
-                    writeln!(out, "Channel: {}", names.join(" ")).unwrap();
+                    writeln!(out, "Channel: {}", names.join(" "))?;
                     current = b.channels;
                 }
             }
@@ -292,18 +306,17 @@ pub fn write_apo(preamp_db: f64, bands: &[EqBand], convolution: Option<&str>) ->
             "Filter {n}: {state} {kw} Fc {fc:.0} Hz",
             n = i + 1,
             fc = b.freq,
-        )
-        .unwrap();
+        )?;
         if filter_uses_gain(b.filter_type) {
-            write!(out, " Gain {g:.1} dB", g = b.gain_db).unwrap();
+            write!(out, " Gain {g:.1} dB", g = b.gain_db)?;
         }
-        writeln!(out, " Q {q:.3}", q = b.q).unwrap();
+        writeln!(out, " Q {q:.3}", q = b.q)?;
     }
-    out
+    Ok(())
 }
 
 /// `EqualizerAPO` keyword for a filter type (inverse of [`parse_filter_type`]).
-fn apo_keyword(t: ApoFilterType) -> &'static str {
+const fn apo_keyword(t: ApoFilterType) -> &'static str {
     match t {
         ApoFilterType::Peaking => "PK",
         ApoFilterType::LowShelf => "LS",
@@ -323,7 +336,7 @@ fn apo_keyword(t: ApoFilterType) -> &'static str {
 }
 
 /// Whether a filter type carries a meaningful `Gain` term.
-fn filter_uses_gain(t: ApoFilterType) -> bool {
+const fn filter_uses_gain(t: ApoFilterType) -> bool {
     matches!(
         t,
         ApoFilterType::Peaking
@@ -375,10 +388,10 @@ fn parse_graphic_eq(s: &str, ln: usize) -> Result<Vec<(f64, f64)>, ApoError> {
             let (freq_str, gain_str) = if let Some(g) = parts.next() {
                 (first, g)
             } else {
-                let idx = first
+                first
                     .find('-')
-                    .ok_or_else(|| err(ln, "missing gain in GraphicEQ"))?;
-                (&first[..idx], &first[idx..])
+                    .and_then(|idx| first.split_at_checked(idx))
+                    .ok_or_else(|| err(ln, "missing gain in GraphicEQ"))?
             };
             let freq = parse_finite(freq_str, ln, "GraphicEQ freq")?;
             let gain_db = parse_finite(gain_str, ln, "GraphicEQ gain")?;
@@ -396,6 +409,10 @@ fn parse_db(s: &str, ln: usize) -> Result<f64, ApoError> {
 /// `"nan"`/`"inf"`, which would poison the DSP chain with NaN/Inf coefficients,
 /// so every numeric field from an untrusted preset goes through this.
 fn parse_finite(s: &str, ln: usize, what: &str) -> Result<f64, ApoError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the message names the field and line; a source would change the text clients print"
+    )]
     let v = s
         .parse::<f64>()
         .map_err(|_| err(ln, &format!("invalid {what} value")))?;
@@ -724,10 +741,11 @@ mod tests {
             "GraphicEQ: -",              // lone minus (glued-pair split edge)
             "GraphicEQ: 20",             // single freq, no gain
             "GraphicEQ: 20-",            // glued pair with empty gain
+            "GraphicEQ: 2\u{e9}-3",      // multi-byte text before the glued split
         ];
         for c in cases {
             // The only contract is "does not panic"; the Result value is irrelevant.
-            let _ = parse_apo(c);
+            drop(parse_apo(c));
         }
     }
 

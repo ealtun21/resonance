@@ -69,7 +69,9 @@ mod tests {
     /// Fresh scratch dir per test so parallel tests never share sidecars.
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("resonance-meta-test-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }

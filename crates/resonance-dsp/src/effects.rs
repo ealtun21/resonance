@@ -94,23 +94,13 @@ impl Effect for FidelityEffect {
         }
 
         let drive = self.intensity * AURAL_DRIVE_MAX;
-        let frames = samples.len() / channels;
 
-        for frame in 0..frames {
-            for ch in 0..channels {
-                let idx = frame * channels + ch;
-                let x = samples[idx];
-                let hp = biquad_tick(
-                    x,
-                    &mut self.states[ch],
-                    self.b0,
-                    self.b1,
-                    self.b2,
-                    self.a1,
-                    self.a2,
-                );
+        for frame in samples.chunks_exact_mut(channels) {
+            for (sample, state) in frame.iter_mut().zip(&mut self.states) {
+                let x = *sample;
+                let hp = biquad_tick(x, state, self.b0, self.b1, self.b2, self.a1, self.a2);
                 let odd = (drive * hp).sin();
-                samples[idx] = (x + AURAL_ODD * odd).clamp(-1.0, 1.0);
+                *sample = (x + AURAL_ODD * odd).clamp(-1.0, 1.0);
             }
         }
     }
@@ -184,9 +174,13 @@ impl Comb {
 
     #[inline]
     fn tick(&mut self, input: f64, feedback: f64, damp: f64) -> f64 {
-        let out = self.buf[self.idx];
+        // `idx` wraps below `buf.len()`, so the slot always exists.
+        let Some(slot) = self.buf.get_mut(self.idx) else {
+            return 0.0;
+        };
+        let out = *slot;
         self.filter_store = out * (1.0 - damp) + self.filter_store * damp;
-        self.buf[self.idx] = input + self.filter_store * feedback;
+        *slot = input + self.filter_store * feedback;
         self.idx += 1;
         if self.idx >= self.buf.len() {
             self.idx = 0;
@@ -217,9 +211,13 @@ impl Allpass {
 
     #[inline]
     fn tick(&mut self, input: f64, feedback: f64) -> f64 {
-        let buf_out = self.buf[self.idx];
+        // `idx` wraps below `buf.len()`, so the slot always exists.
+        let Some(slot) = self.buf.get_mut(self.idx) else {
+            return 0.0;
+        };
+        let buf_out = *slot;
         let output = -input + buf_out;
-        self.buf[self.idx] = input + buf_out * feedback;
+        *slot = input + buf_out * feedback;
         self.idx += 1;
         if self.idx >= self.buf.len() {
             self.idx = 0;
@@ -248,17 +246,15 @@ impl AmbienceEffect {
         let combs = (0..channels)
             .map(|ch| {
                 let spread = STEREO_SPREAD_44K * (ch & 1);
-                std::array::from_fn(|i| {
-                    Comb::new((((COMB_TUNING_44K[i] + spread) as f64) * scale) as usize)
-                })
+                COMB_TUNING_44K
+                    .map(|tuning| Comb::new((((tuning + spread) as f64) * scale) as usize))
             })
             .collect();
         let allpasses = (0..channels)
             .map(|ch| {
                 let spread = STEREO_SPREAD_44K * (ch & 1);
-                std::array::from_fn(|i| {
-                    Allpass::new((((ALLPASS_TUNING_44K[i] + spread) as f64) * scale) as usize)
-                })
+                ALLPASS_TUNING_44K
+                    .map(|tuning| Allpass::new((((tuning + spread) as f64) * scale) as usize))
             })
             .collect();
         Self {
@@ -296,24 +292,26 @@ impl Effect for AmbienceEffect {
                 AMBIENCE_DRY + (1.0 - t) * (1.0 - AMBIENCE_DRY),
             )
         };
-        let frames = samples.len() / channels;
 
-        for frame in 0..frames {
-            for ch in 0..channels {
-                let idx = frame * channels + ch;
-                let x = samples[idx];
+        for frame in samples.chunks_exact_mut(channels) {
+            for ((sample, combs), allpasses) in frame
+                .iter_mut()
+                .zip(&mut self.combs)
+                .zip(&mut self.allpasses)
+            {
+                let x = *sample;
 
                 let mut acc = 0.0;
-                for comb in &mut self.combs[ch] {
+                for comb in combs {
                     acc += comb.tick(x, decay, COMB_DAMP);
                 }
                 acc *= 1.0 / 8.0;
 
-                for ap in &mut self.allpasses[ch] {
+                for ap in allpasses {
                     acc = ap.tick(acc, lat6);
                 }
 
-                samples[idx] = dry * x + wet * acc;
+                *sample = dry * x + wet * acc;
             }
         }
     }
@@ -367,7 +365,7 @@ pub struct SurroundEffect {
 
 impl SurroundEffect {
     #[must_use]
-    pub fn new(_sample_rate: f64) -> Self {
+    pub const fn new(_sample_rate: f64) -> Self {
         Self {
             intensity: 0.0,
             enabled: true,
@@ -385,16 +383,17 @@ impl Effect for SurroundEffect {
         let scaled = self.intensity * SURROUND_INTENSITY_SCALE;
         let gain_side = (1.0 + 3.0 * scaled).max(0.0);
         let comp = 1.0 - 0.3 * scaled;
-        let frames = samples.len() / channels;
 
-        for frame in 0..frames {
-            let l = samples[frame * channels];
-            let r = samples[frame * channels + 1];
+        for frame in samples.chunks_exact_mut(channels) {
+            let [left, right] = frame else {
+                continue;
+            };
+            let (l, r) = (*left, *right);
             let mono = f64::midpoint(l, r);
             let out_l = mono * comp + gain_side * (l - mono);
             let out_r = mono * comp + gain_side * (r - mono);
-            samples[frame * channels] = out_l.clamp(-1.0, 1.0);
-            samples[frame * channels + 1] = out_r.clamp(-1.0, 1.0);
+            *left = out_l.clamp(-1.0, 1.0);
+            *right = out_r.clamp(-1.0, 1.0);
         }
     }
 
@@ -484,12 +483,12 @@ impl Effect for DynamicBoostEffect {
         self.ensure_channels(channels);
 
         let makeup = 10.0_f64.powf(self.intensity * MAXI_BOOST_MAX_DB / 20.0);
-        let frames = samples.len() / channels;
 
-        for frame in 0..frames {
+        for frame in samples.chunks_exact_mut(channels) {
             // Peak of the makeup-scaled current frame (lookahead target).
-            let peak = (0..channels)
-                .map(|ch| (samples[frame * channels + ch] * makeup).abs())
+            let peak = frame
+                .iter()
+                .map(|s| (s * makeup).abs())
                 .fold(0.0f64, f64::max);
 
             // Fast attack toward rising peaks, slow release.
@@ -500,9 +499,10 @@ impl Effect for DynamicBoostEffect {
             };
 
             // Write makeup-scaled samples into the lookahead ring buffer.
-            for ch in 0..channels {
-                let write_pos = (self.delay_idx + ch) % self.delay_len;
-                self.delay_buf[write_pos] = samples[frame * channels + ch] * makeup;
+            // The buffer holds a whole number of frames and `delay_idx` always
+            // sits on a frame boundary, so a frame never straddles the wrap.
+            for (slot, s) in self.delay_buf.iter_mut().skip(self.delay_idx).zip(&*frame) {
+                *slot = s * makeup;
             }
 
             // Gain reduction: only attenuate when the envelope exceeds the ceiling.
@@ -513,12 +513,11 @@ impl Effect for DynamicBoostEffect {
             };
 
             let read_start = (self.delay_idx + channels) % self.delay_len;
-            for ch in 0..channels {
-                let read_pos = (read_start + ch) % self.delay_len;
-                samples[frame * channels + ch] = (self.delay_buf[read_pos] * gr).clamp(-1.0, 1.0);
+            for (s, delayed) in frame.iter_mut().zip(self.delay_buf.iter().skip(read_start)) {
+                *s = (delayed * gr).clamp(-1.0, 1.0);
             }
 
-            self.delay_idx = (self.delay_idx + channels) % self.delay_len;
+            self.delay_idx = read_start;
         }
     }
 
@@ -600,11 +599,9 @@ impl Effect for BassBoostEffect {
         if !self.enabled || self.intensity == 0.0 {
             return;
         }
-        let frames = samples.len() / channels;
-        for frame in 0..frames {
-            for ch in 0..channels {
-                let idx = frame * channels + ch;
-                samples[idx] = self.states[ch].process(samples[idx], &self.coeffs);
+        for frame in samples.chunks_exact_mut(channels) {
+            for (sample, state) in frame.iter_mut().zip(&mut self.states) {
+                *sample = state.process(*sample, &self.coeffs);
             }
         }
     }
@@ -681,17 +678,19 @@ impl Effect for CrossfeedEffect {
         }
         let level = self.intensity * CROSSFEED_LEVEL_MAX;
         let norm = 1.0 / (1.0 + level);
-        let frames = samples.len() / channels;
-        for frame in 0..frames {
-            let il = frame * channels;
-            let ir = il + 1;
-            let l = samples[il];
-            let r = samples[ir];
+        let [lp_l, lp_r, ..] = self.lp.as_mut_slice() else {
+            return;
+        };
+        for frame in samples.chunks_exact_mut(channels) {
+            let [left, right, ..] = frame else {
+                continue;
+            };
+            let (l, r) = (*left, *right);
             // Low-pass each source channel (state carried across frames).
-            self.lp[0] += self.alpha * (l - self.lp[0]);
-            self.lp[1] += self.alpha * (r - self.lp[1]);
-            samples[il] = (l + level * self.lp[1]) * norm;
-            samples[ir] = (r + level * self.lp[0]) * norm;
+            *lp_l += self.alpha * (l - *lp_l);
+            *lp_r += self.alpha * (r - *lp_r);
+            *left = (l + level * *lp_r) * norm;
+            *right = (r + level * *lp_l) * norm;
         }
     }
 

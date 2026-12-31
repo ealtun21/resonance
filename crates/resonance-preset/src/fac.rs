@@ -289,6 +289,10 @@ pub fn parse_fac(content: &str) -> Result<Preset, FacError> {
 /// Parse the leading `"value: label"` integer prefix of a line.
 fn parse_prefixed_int(line: &str, ln: usize) -> Result<i32, FacError> {
     let val = line.split(':').next().unwrap_or("").trim();
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the message quotes the line; a source would change the text clients print"
+    )]
     val.parse::<i32>().map_err(|_| FacError::ParseError {
         line: ln,
         msg: format!("expected integer prefix, got '{line}'"),
@@ -449,8 +453,6 @@ mod tests {
         assert!(matches!(err, FacError::ParseError { .. }), "got {err:?}");
     }
 
-    // float_cmp: MIDI→intensity normalisation is exact division by a constant.
-    #[allow(clippy::float_cmp)]
     #[test]
     fn assemble_effects_maps_main_and_flags() {
         let knobs = KnobBlock {
@@ -472,8 +474,6 @@ mod tests {
         assert!(fx.bass.enabled);
     }
 
-    // float_cmp: numeric_prefix parses an exact decimal literal; non-finite rejected.
-    #[allow(clippy::float_cmp)]
     #[test]
     fn numeric_prefix_parses_value_and_rejects_headers_and_nonfinite() {
         assert_eq!(numeric_prefix("62.5: CF"), Some(62.5));
@@ -502,7 +502,7 @@ mod tests {
         ];
         for c in cases {
             // The only contract is "does not panic"; the Result value is irrelevant.
-            let _ = parse_fac(c);
+            drop(parse_fac(c));
         }
     }
 }
