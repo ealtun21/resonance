@@ -98,5 +98,8 @@ libwayland-client = "*"
 vulkan-loader = "*"
 fontconfig = "*"
 
+[build-dependencies]
+embed-resource = { workspace = true }
+
 [lints]
 workspace = true

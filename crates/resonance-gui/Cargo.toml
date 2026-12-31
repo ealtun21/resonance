@@ -48,5 +48,8 @@ ureq = { workspace = true }
 gpui = { version = "=0.3.0", default-features = false, features = ["test-support"] }
 tempfile = "3"
 
+[build-dependencies]
+embed-resource = { workspace = true }
+
 [lints]
 workspace = true
