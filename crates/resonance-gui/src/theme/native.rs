@@ -121,6 +121,10 @@ fn system_accent() -> Option<Srgb> {
 }
 
 #[cfg(target_os = "macos")]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "same signature as the other platforms, where the lookup can fail"
+)]
 fn system_accent() -> Option<Srgb> {
     // AppleAccentColor: -1 graphite, 0 red .. 6 pink; absent means the default blue.
     let index = std::process::Command::new("defaults")
