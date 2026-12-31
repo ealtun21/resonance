@@ -74,6 +74,11 @@ pub(crate) struct DeviceRow {
     pub(crate) profile: Option<String>,
 }
 
+/// The undo step of turning an effect on or off.
+pub(super) fn effect_switch(effect: FxEffectId) -> Edit {
+    Edit::Whole(format!("{} effect", effect.label()).into())
+}
+
 /// `None` for NaN and infinities, which must never reach the filters.
 fn within(value: f64, range: &RangeInclusive<f64>) -> Option<f64> {
     value
@@ -459,8 +464,7 @@ impl Model {
             return;
         };
         let cmd = Command::SetEffectEnabled { effect, enabled };
-        let edit = Edit::Whole(format!("{} effect", effect.label()).into());
-        self.edit_with(edit, cmd, [Pending::Effects(effects)]);
+        self.edit_with(effect_switch(effect), cmd, [Pending::Effects(effects)]);
     }
 
     fn changed_effects(

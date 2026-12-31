@@ -26,6 +26,7 @@ use crate::model::event::Changes;
 use crate::model::format;
 use crate::model::labels::AdvancedFeature;
 use crate::model::library::{other_slot, slot_name};
+use crate::model::session::Session;
 use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint};
 
 const AMOUNT_STEP: f64 = 0.01;
@@ -237,7 +238,7 @@ impl Effects {
         let app = self.app.clone();
         let toggle = Toggle::new("on", effect.label(), on).on_change(move |on, _, cx| {
             let switch = Switch::from(*on);
-            app.update(cx, |s| s.model.set_effect_enabled(effect, switch));
+            app.update(cx, |s| s.set_effect_enabled(effect, switch));
         });
         let slider = Slider::new(
             "amount",
@@ -260,12 +261,12 @@ impl Effects {
         .on_change({
             let app = self.app.clone();
             move |amount, _, cx| {
-                app.update(cx, |s| s.model.set_effect_intensity(effect, *amount));
+                app.update(cx, |s| s.set_effect_intensity(effect, *amount));
             }
         })
         .on_end({
             let app = self.app.clone();
-            move |_, _, cx| app.update(cx, |s| s.model.end_gesture())
+            move |_, _, cx| app.update(cx, Session::end_effect_gesture)
         });
         let t = cx.theme();
         let percent = div()
@@ -705,6 +706,26 @@ mod tests {
         // The click and the key step come within the merge window: one undo step.
         cx.update(|_, cx| app.update(cx, |session| session.model.undo()));
         assert!((state(&app, cx).effects.bass_intensity - before).abs() < 1e-6);
+    }
+
+    #[gpui::test]
+    fn in_simple_mode_an_effect_makes_room_for_itself(cx: &mut TestAppContext) {
+        let (app, _, cx) = open(cx, UiMode::Simple);
+        let before = state(&app, cx);
+        // The right end of the slider: full strength.
+        let slider = testing::bounds(cx, "fx-bass-amount");
+        let end = gpui::point(slider.right() - px(1.0), slider.center().y);
+        cx.simulate_click(end, gpui::Modifiers::none());
+        let after = state(&app, cx);
+        assert!(after.effects.bass_intensity > 0.95, "{:?}", after.effects);
+        assert!(after.preamp_db < before.preamp_db - 1.0);
+        let said = cx.update(|_, cx| app.model(cx).status().map(|status| status.text.clone()));
+        assert!(said.is_some_and(|text| text.starts_with("Preamp lowered to")));
+        // The boost and its room are one undo step.
+        cx.update(|_, cx| app.update(cx, |session| session.model.undo()));
+        let undone = state(&app, cx);
+        assert!((undone.preamp_db - before.preamp_db).abs() < 1e-9);
+        assert_eq!(undone.effects, before.effects);
     }
 
     #[gpui::test]

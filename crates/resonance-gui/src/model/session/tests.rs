@@ -3,7 +3,7 @@ use crate::model::prefs::Loaded;
 use crate::model::reference::RefOption;
 use crate::model::worker::{DaemonEvent, Op, OpOutput, Request};
 use crate::model::{Source, StatusKind, TEST_RUNNING, demo};
-use resonance_ipc::DaemonState;
+use resonance_ipc::{DaemonState, EffectsState};
 use resonance_reference::reference::TargetSel;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -416,12 +416,13 @@ fn peak(bands: &[BandState]) -> f64 {
         .fold(f64::NEG_INFINITY, |peak, (_, db)| peak.max(db))
 }
 
-/// Connected, without any bands.
+/// Connected, without any bands or effects.
 fn flat(preamp_db: f64) -> Session {
     let mut session = Session::offline();
     session.connect(DaemonState {
         preamp_db,
         bands: Vec::new(),
+        effects: EffectsState::default(),
         ..demo::state()
     });
     // With the files known, being back at the start is seen as such.
@@ -447,7 +448,7 @@ fn a_fit_gets_room_for_what_rises_above_the_graph() {
         preamp_db: own_db,
         enabled: true,
         bands: bands.clone(),
-        effects: demo::state().effects,
+        effects: EffectsState::default(),
     });
     let Command::ApplyState { preamp_db, .. } = fit else {
         panic!("another command: {fit:?}");
@@ -498,6 +499,127 @@ fn a_tone_drag_takes_the_preamp_along_in_one_step() {
     near(preamp(&session), 0.0);
     assert!(session.model.state().unwrap().bands.is_empty());
     assert!(!session.model.can_undo());
+}
+
+#[test]
+fn an_effect_drag_takes_the_preamp_along_in_one_step() {
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} is not {b}");
+    let mut session = flat(0.0);
+    session.model.begin_gesture();
+    session.set_effect_intensity(FxEffectId::Bass, 0.5);
+    // Room first, then the boost.
+    assert!(matches!(
+        session.commands().as_slice(),
+        [
+            Command::SetPreamp { .. },
+            ..,
+            Command::SetEffectIntensity { .. }
+        ]
+    ));
+    near(preamp(&session), -7.5);
+    session.set_effect_intensity(FxEffectId::Bass, 1.0);
+    near(preamp(&session), -15.0);
+    // Back within the same drag, the preamp comes back too, after the effect.
+    session.set_effect_intensity(FxEffectId::Bass, 0.2);
+    assert!(matches!(
+        session.commands().as_slice(),
+        [
+            ..,
+            Command::SetEffectIntensity { .. },
+            Command::SetPreamp { .. }
+        ]
+    ));
+    assert_eq!(session.status_text(), None);
+    session.end_effect_gesture();
+    near(preamp(&session), -3.0);
+    assert_eq!(
+        session.status_text(),
+        Some("Preamp lowered to \u{2212}3.0 dB to avoid clipping")
+    );
+
+    session.model.undo();
+    near(preamp(&session), 0.0);
+    assert_eq!(
+        session.model.state().unwrap().effects,
+        EffectsState::default()
+    );
+    assert!(!session.model.can_undo());
+}
+
+#[test]
+fn switching_an_effect_on_makes_room_for_it_in_the_same_step() {
+    let mut session = Session::offline();
+    session.connect(DaemonState {
+        preamp_db: -2.0,
+        bands: Vec::new(),
+        effects: EffectsState {
+            bass_intensity: 0.4,
+            fidelity_intensity: 0.5,
+            fidelity_enabled: true,
+            ..EffectsState::default()
+        },
+        ..demo::state()
+    });
+    session.requests();
+    session.set_effect_enabled(FxEffectId::Bass, Switch::On);
+    assert!(matches!(
+        session.commands().as_slice(),
+        [Command::SetPreamp { .. }, Command::SetEffectEnabled { .. }]
+    ));
+    assert!((preamp(&session) + 6.0).abs() < 1e-9);
+    // What the preamp cannot answer for is named.
+    assert_eq!(
+        session.status_text(),
+        Some("Preamp lowered to \u{2212}6.0 dB to avoid clipping. Fidelity can still clip")
+    );
+    session.model.undo();
+    assert!((preamp(&session) + 2.0).abs() < 1e-9 && !session.model.can_undo());
+    assert!(!session.model.state().unwrap().effects.bass_enabled);
+}
+
+#[test]
+fn in_advanced_mode_an_effect_leaves_the_preamp_alone() {
+    let mut session = flat(0.0);
+    session.set_mode(UiMode::Advanced);
+    session.model.begin_gesture();
+    session.set_effect_intensity(FxEffectId::Bass, 1.0);
+    session.end_effect_gesture();
+    session.set_effect_enabled(FxEffectId::Bass, Switch::Off);
+    session.set_effect_enabled(FxEffectId::Bass, Switch::On);
+    assert!(preamp(&session).abs() < 1e-9);
+    assert!(
+        !session
+            .commands()
+            .iter()
+            .any(|command| matches!(command, Command::SetPreamp { .. }))
+    );
+}
+
+#[test]
+fn a_fit_leaves_room_for_the_bass_effect() {
+    let dir = tempfile::tempdir().unwrap();
+    let (events, fitted) = mpsc::channel();
+    let (model, workers) = Model::new(Source::Daemon, Loaded::default(), None);
+    let reference = ReferenceModel::in_memory(move |event| events.send(event).unwrap());
+    let mut session = Session::assemble(model, reference);
+    session.workers = Some(workers);
+    let state = demo::state();
+    assert!(state.effects.bass_enabled && state.effects.bass_intensity > 0.5);
+    session.connect(state.clone());
+    session.requests();
+    session.load_measurement(&curve_file(&dir));
+    session.reference_mut().select_target(TargetSel::Ultra);
+    session.auto_eq();
+    session.feed(AppEvent::Reference(
+        fitted.recv_timeout(Duration::from_secs(120)).unwrap(),
+    ));
+    let fit = session.sent_chain();
+    let peak = tone::peak_db(&fit.bands, &fit.effects, state.sample_rate, state.channels);
+    assert!(
+        fit.preamp_db + peak <= 0.011,
+        "{} over",
+        fit.preamp_db + peak
+    );
 }
 
 #[test]

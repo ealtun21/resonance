@@ -3,7 +3,7 @@
 
 use crate::curve::Response;
 use resonance_ipc::{
-    BandScope, BandState, BandType, ChannelMask, Command, DaemonState, EffectsState,
+    BandScope, BandState, BandType, ChannelMask, Command, DaemonState, EffectsState, FxEffectId,
 };
 use std::fmt;
 use std::hash::{BuildHasher, Hasher};
@@ -204,16 +204,42 @@ fn write_slot(mut bands: Vec<BandState>, slot: ToneSlot, value: f64) -> Vec<Band
 
 // ── Headroom ───────────────────────────────────────────────────────────────
 
-/// `preamp_db`, or as much less (in 0.1 dB steps) as keeps the loudest point of `bands` at full
-/// scale, anywhere from 0 Hz to half the sample rate. Never more than `preamp_db`.
-// shortcut: the static curve only, without band dynamics and the effects after the equalizer;
-// count those in when they are heard to clip.
+/// The Bass effect is one band, as `resonance-dsp` builds it: its place, its width and the gain
+/// at full strength.
+const BASS_HZ: f64 = 90.0;
+const BASS_Q: f64 = 2.5;
+const BASS_FULL_DB: f64 = 15.0;
+
+/// `preamp_db`, or as much less (in 0.1 dB steps) as keeps the loudest point of the sound at
+/// full scale. Never more than `preamp_db`.
 pub(crate) fn clear_of_clipping(
     preamp_db: f64,
     bands: &[BandState],
+    effects: &EffectsState,
     sample_rate: f64,
     channels: usize,
 ) -> f64 {
+    let peak = peak_db(bands, effects, sample_rate, channels);
+    if preamp_db + peak <= PEAK_TOLERANCE_DB {
+        preamp_db
+    } else {
+        // `+ 0.0` turns a negative zero into a plain one.
+        -((peak - PEAK_TOLERANCE_DB) * 10.0).ceil() / 10.0 + 0.0
+    }
+}
+
+/// The most gain in dB a steady tone gets from `bands` and the Bass effect behind them,
+/// anywhere from 0 Hz to half the sample rate. With the preamp this far below zero, they turn
+/// no tone that fits into one that clips.
+// shortcut: band dynamics and the effects of `unpredictable` are left out; count dynamics in
+// when they are heard to clip.
+pub(crate) fn peak_db(
+    bands: &[BandState],
+    effects: &EffectsState,
+    sample_rate: f64,
+    channels: usize,
+) -> f64 {
+    let bass = bass_boost(effects);
     let everywhere = bands.iter().all(|band| band.channels == ChannelMask::ALL);
     let channels = if everywhere { 1 } else { channels.max(1) };
     // A cut in the middle does not make room for what is only at the sides.
@@ -222,23 +248,48 @@ pub(crate) fn clear_of_clipping(
     } else {
         &[BandScope::Mid, BandScope::Side]
     };
-    let peak = (0..channels)
+    (0..channels)
         .flat_map(|channel| scopes.iter().map(move |&scope| (channel, scope)))
         .map(|(channel, scope)| {
             let heard: Vec<_> = bands
                 .iter()
                 .filter(|band| band.scope == BandScope::Stereo || band.scope == scope)
+                .chain(&bass)
                 .cloned()
                 .collect();
             Response::of_channel(&heard, channel, sample_rate).peak_db()
         })
-        .fold(f64::NEG_INFINITY, f64::max);
-    if preamp_db + peak <= PEAK_TOLERANCE_DB {
-        preamp_db
-    } else {
-        // `+ 0.0` turns a negative zero into a plain one.
-        -((peak - PEAK_TOLERANCE_DB) * 10.0).ceil() / 10.0 + 0.0
-    }
+        .fold(f64::NEG_INFINITY, f64::max)
+}
+
+/// The Bass effect as the band it is, while it makes anything louder. A cut makes no room:
+/// the effects before it may have held the level down already.
+fn bass_boost(effects: &EffectsState) -> Option<BandState> {
+    let (intensity, enabled) = effects.get(FxEffectId::Bass);
+    (enabled && intensity > 0.0).then(|| BandState {
+        freq: BASS_HZ,
+        q: BASS_Q,
+        ..ToneSlot::Bass.band(intensity * BASS_FULL_DB)
+    })
+}
+
+/// The effects that are on and can clip whatever the preamp is: `peak_db` cannot tell what
+/// they add. Fidelity adds overtones and Ambience an echo to the full signal; Dynamic Boost
+/// holds the level just under full scale itself, and a Bass boost comes after it.
+pub(crate) fn unpredictable(effects: &EffectsState) -> impl Iterator<Item = FxEffectId> {
+    let on = |effect| {
+        let (intensity, enabled) = effects.get(effect);
+        enabled && intensity != 0.0
+    };
+    let boosted = bass_boost(effects).is_some();
+    [
+        (FxEffectId::Fidelity, true),
+        (FxEffectId::Ambience, true),
+        (FxEffectId::DynamicBoost, boosted),
+    ]
+    .into_iter()
+    .filter(move |&(effect, counts)| counts && on(effect))
+    .map(|(effect, _)| effect)
 }
 
 // ── Slider edits ───────────────────────────────────────────────────────────
@@ -371,6 +422,7 @@ impl StartingPoint {
             preamp_db: clear_of_clipping(
                 state.preamp_db,
                 &bands,
+                &state.effects,
                 state.sample_rate,
                 state.channels,
             ),
@@ -640,6 +692,7 @@ impl ListeningTest {
         clear_of_clipping(
             self.before.preamp_db,
             bands,
+            &self.before.effects,
             self.sample_rate,
             self.channels,
         )
@@ -1155,6 +1208,7 @@ mod tests {
         let kept = clear_of_clipping(
             before.preamp_db,
             &test.bands_with(&test.result()),
+            &before.effects,
             before.sample_rate,
             before.channels,
         );
@@ -1169,38 +1223,49 @@ mod tests {
     /// Whether the loudest point stays at or below full scale, measured on a finer grid than
     /// the rule uses.
     fn fits(s: &DaemonState) -> bool {
+        let heard: Vec<_> = s
+            .bands
+            .iter()
+            .cloned()
+            .chain(bass_boost(&s.effects))
+            .collect();
         (0..s.channels).all(|channel| {
-            Response::of_channel(&s.bands, channel, s.sample_rate)
+            Response::of_channel(&heard, channel, s.sample_rate)
                 .trace(ViewRange::FULL, 3000)
                 .into_iter()
                 .all(|(_, db)| db + s.preamp_db <= 0.02)
         })
     }
 
+    /// The rule with every effect off.
+    fn clear(preamp_db: f64, bands: &[BandState], sample_rate: f64) -> f64 {
+        clear_of_clipping(preamp_db, bands, &EffectsState::default(), sample_rate, 2)
+    }
+
     #[test]
     fn the_preamp_goes_down_to_the_peak_and_never_up() {
         let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} is not {b}");
         let voice = [ToneSlot::Voice.band(3.0)];
-        near(clear_of_clipping(0.0, &voice, 48_000.0, 2), -3.0);
-        near(clear_of_clipping(-3.0, &voice, 48_000.0, 2), -3.0);
-        near(clear_of_clipping(-9.0, &voice, 48_000.0, 2), -9.0);
+        near(clear(0.0, &voice, 48_000.0), -3.0);
+        near(clear(-3.0, &voice, 48_000.0), -3.0);
+        near(clear(-9.0, &voice, 48_000.0), -9.0);
         let cut = [ToneSlot::Voice.band(-3.0)];
-        near(clear_of_clipping(0.0, &cut, 48_000.0, 2), 0.0);
-        near(clear_of_clipping(4.0, &[], 48_000.0, 2), 0.0);
+        near(clear(0.0, &cut, 48_000.0), 0.0);
+        near(clear(4.0, &[], 48_000.0), 0.0);
         // Bands on different channels do not add up, wherever the louder one is.
         let on = |channel, gain_db| BandState {
             channels: ChannelMask::single(channel),
             ..own_band(1000.0, gain_db)
         };
         let apart = [on(0, 3.0), on(1, 5.0)];
-        near(clear_of_clipping(0.0, &apart, 48_000.0, 2), -5.0);
+        near(clear(0.0, &apart, 48_000.0), -5.0);
         // Neither do bands on the middle and the sides.
         let mid_cut = BandState {
             scope: BandScope::Mid,
             ..own_band(1000.0, -3.0)
         };
         let scoped = [own_band(1000.0, 4.0), mid_cut];
-        near(clear_of_clipping(0.0, &scoped, 48_000.0, 2), -4.0);
+        near(clear(0.0, &scoped, 48_000.0), -4.0);
     }
 
     #[test]
@@ -1214,11 +1279,87 @@ mod tests {
         for rate in [48_000.0, 96_000.0] {
             let top = Response::of(&air, rate).db_at(rate / 2.0);
             assert!(top - Response::of(&air, rate).db_at(20_000.0) > 0.2);
-            assert!(clear_of_clipping(0.0, &air, rate, 2) + top <= PEAK_TOLERANCE_DB);
+            assert!(clear(0.0, &air, rate) + top <= PEAK_TOLERANCE_DB);
             let bottom = Response::of(&rumble, rate).db_at(0.0);
             assert!(bottom - Response::of(&rumble, rate).db_at(20.0) > 0.2);
-            assert!(clear_of_clipping(0.0, &rumble, rate, 2) + bottom <= PEAK_TOLERANCE_DB);
+            assert!(clear(0.0, &rumble, rate) + bottom <= PEAK_TOLERANCE_DB);
         }
+    }
+
+    /// How much louder in dB the real effect makes a tone, once it has settled.
+    fn measured_db(effect: &mut dyn resonance_dsp::effects::Effect, hz: f64, side: f64) -> f64 {
+        const RATE: f64 = 48_000.0;
+        const LEVEL: f64 = 0.05;
+        let mut samples: Vec<f64> = (0..48_000)
+            .flat_map(|i| {
+                let tone = LEVEL * (std::f64::consts::TAU * hz * f64::from(i) / RATE).sin();
+                [tone, tone * side]
+            })
+            .collect();
+        effect.process(&mut samples, 2);
+        let settled = samples.iter().skip(48_000);
+        let peak = settled.fold(0.0_f64, |peak, sample| peak.max(sample.abs()));
+        20.0 * (peak / LEVEL).log10()
+    }
+
+    fn with_bass(intensity: f64) -> EffectsState {
+        EffectsState {
+            bass_intensity: intensity,
+            bass_enabled: true,
+            ..EffectsState::default()
+        }
+    }
+
+    #[test]
+    fn the_bass_effect_counts_as_much_as_it_plays() {
+        use resonance_dsp::effects::{BassBoostEffect, Effect};
+        for intensity in [0.25, 0.7, 1.0] {
+            let mut bass = BassBoostEffect::new(2, 48_000.0);
+            bass.set_intensity(intensity);
+            let played = measured_db(&mut bass, BASS_HZ, 1.0);
+            let counted = peak_db(&[], &with_bass(intensity), 48_000.0, 2);
+            assert!((played - counted).abs() < 0.02, "{played} is not {counted}");
+            let preamp = clear_of_clipping(0.0, &[], &with_bass(intensity), 48_000.0, 2);
+            assert!(preamp + played <= 0.02 && preamp + played > -0.12);
+        }
+        // On top of a band at the same place, the two add up.
+        let band = [own_band(BASS_HZ, 4.0)];
+        let both = peak_db(&band, &with_bass(1.0), 48_000.0, 2);
+        assert!((both - 19.0).abs() < 0.01, "{both}");
+        // A cut makes no room, and neither does an effect that is off.
+        assert!((peak_db(&band, &with_bass(-1.0), 48_000.0, 2) - 4.0).abs() < 0.01);
+        let off = EffectsState {
+            bass_enabled: false,
+            ..with_bass(1.0)
+        };
+        assert!((peak_db(&band, &off, 48_000.0, 2) - 4.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn effects_with_a_level_nobody_can_tell_are_named() {
+        let named = |effects: &EffectsState| unpredictable(effects).collect::<Vec<_>>();
+        assert!(named(&with_bass(1.0)).is_empty());
+        let all = EffectsState {
+            fidelity_intensity: 0.5,
+            fidelity_enabled: true,
+            ambience_intensity: 0.5,
+            ambience_enabled: true,
+            dynamic_boost_intensity: 0.5,
+            dynamic_boost_enabled: true,
+            crossfeed_intensity: 0.5,
+            crossfeed_enabled: true,
+            ..EffectsState::default()
+        };
+        // Dynamic Boost holds the level itself: it only counts with a Bass boost behind it.
+        assert_eq!(named(&all), [FxEffectId::Fidelity, FxEffectId::Ambience]);
+        let boosted = EffectsState {
+            bass_intensity: 0.5,
+            bass_enabled: true,
+            fidelity_enabled: false,
+            ambience_intensity: 0.0,
+            ..all
+        };
+        assert_eq!(named(&boosted), [FxEffectId::DynamicBoost]);
     }
 
     #[test]

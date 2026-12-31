@@ -2,6 +2,7 @@
 //! them. The UI owns one [`Session`], feeds it every [`AppEvent`] and a tick, makes its
 //! changes through it, and redraws what [`Session::settle`] reports afterwards.
 
+use super::actions::{self, Switch};
 use super::browser::Purpose;
 use super::event::{AppEvent, Changes};
 use super::format;
@@ -18,7 +19,7 @@ use super::tone::{
 use super::undo::{Dial, Edit, Label, Snapshot};
 use super::{Connection, Hold, Model};
 use async_channel::Sender as EventSender;
-use resonance_ipc::{BandState, Command, DaemonState};
+use resonance_ipc::{BandState, Command, DaemonState, EffectsState, FxEffectId};
 use resonance_reference::reference::MeasurementBundle;
 use serde::de::DeserializeOwned;
 use std::cmp::Ordering;
@@ -420,6 +421,7 @@ impl Session {
                 preamp_db: tone::clear_of_clipping(
                     preamp_db,
                     &bands,
+                    &effects,
                     state.sample_rate,
                     state.channels,
                 ),
@@ -596,7 +598,8 @@ impl Session {
         };
         let current = state.preamp_db;
         let fitting = |bands: &[BandState]| {
-            tone::clear_of_clipping(preamp_db, bands, state.sample_rate, state.channels)
+            let (rate, channels) = (state.sample_rate, state.channels);
+            tone::clear_of_clipping(preamp_db, bands, &state.effects, rate, channels)
         };
         let edit = Edit::Dial(Dial::Tone(slot));
         // Shown at once, so the next edit of a drag starts from this one.
@@ -645,11 +648,113 @@ impl Session {
         }
     }
 
-    /// What to say when the preamp is lower now than `before_db`.
+    /// What to say when the preamp is lower now than `before_db`: what was done, and which
+    /// effects that are on it cannot answer for.
     fn lowered_from(&self, before_db: f64) -> Option<String> {
-        let db = self.model.state()?.preamp_db;
-        (db < before_db)
-            .then(|| format!("Preamp lowered to {} to avoid clipping", format::gain(db)))
+        let state = self.model.state()?;
+        let lowered = format!(
+            "Preamp lowered to {} to avoid clipping",
+            format::gain(state.preamp_db)
+        );
+        let others: Vec<_> = tone::unpredictable(&state.effects)
+            .map(FxEffectId::label)
+            .collect();
+        (state.preamp_db < before_db).then(|| match others.as_slice() {
+            [] => lowered,
+            [rest @ .., last] if !rest.is_empty() => {
+                format!("{lowered}. {} and {last} can still clip", rest.join(", "))
+            }
+            only => format!("{lowered}. {} can still clip", only.concat()),
+        })
+    }
+
+    // ── Effects ──────────────────────────────────────────────────────────────
+    // In Simple mode the preamp makes room for the effects whose gain is known, as it does for
+    // the tone sliders. In Advanced mode the preamp is the user's own.
+
+    /// Set how strong an effect is. Its slider wraps this in a gesture that ends with
+    /// [`Self::end_effect_gesture`].
+    pub(crate) fn set_effect_intensity(&mut self, effect: FxEffectId, value: f64) {
+        let after = self.effects_with(|effects| effects.set(effect, value, true));
+        let edit = Edit::Dial(Dial::Effect(effect));
+        self.with_room(edit, after, |model| {
+            model.set_effect_intensity(effect, value);
+        });
+    }
+
+    /// End the drag of an effect slider and say what became of the preamp.
+    pub(crate) fn end_effect_gesture(&mut self) {
+        let start = self.model.history.gesture_start().map(|b| b.preamp_db);
+        self.model.end_gesture();
+        if let Some(note) = start.and_then(|db| self.lowered_from(db)) {
+            self.model.say(note);
+        }
+    }
+
+    /// Turn an effect on or off, as one undo step.
+    pub(crate) fn set_effect_enabled(&mut self, effect: FxEffectId, switch: Switch) {
+        let before_db = self.model.state().map(|state| state.preamp_db);
+        let after = self.effects_with(|effects| {
+            let (value, _) = effects.get(effect);
+            effects.set(effect, value, switch.is_on());
+        });
+        self.model.begin_gesture();
+        self.with_room(actions::effect_switch(effect), after, |model| {
+            model.set_effect_enabled(effect, switch);
+        });
+        self.model.end_gesture();
+        if let Some(note) = before_db.and_then(|db| self.lowered_from(db)) {
+            self.model.say(note);
+        }
+    }
+
+    /// The effects as shown, after `change`.
+    fn effects_with(&self, change: impl FnOnce(&mut EffectsState)) -> Option<EffectsState> {
+        let mut effects = self.model.state()?.effects.clone();
+        change(&mut effects);
+        Some(effects)
+    }
+
+    /// Run an edit that leads to the effects `after`. In Simple mode the preamp goes down
+    /// before it or back up after it, so the quieter of the two comes first; both are one undo
+    /// step. Within a gesture the preamp comes back up, but not beyond its start.
+    fn with_room(
+        &mut self,
+        edit: Edit,
+        after: Option<EffectsState>,
+        change: impl FnOnce(&mut Model),
+    ) {
+        let simple = self.model.prefs().ui_mode == UiMode::Simple;
+        let free = matches!(self.model.hold, Hold::Free) && self.model.connection().is_connected();
+        let room = self
+            .model
+            .state()
+            .zip(after)
+            .filter(|_| simple && free)
+            .map(|(state, after)| {
+                let history = &self.model.history;
+                let start = history
+                    .gesture_start()
+                    .map_or(state.preamp_db, |before| before.preamp_db);
+                let (rate, channels) = (state.sample_rate, state.channels);
+                let db = tone::clear_of_clipping(start, &state.bands, &after, rate, channels);
+                (db, db.total_cmp(&state.preamp_db))
+            })
+            .filter(|(db, _)| db.is_finite());
+        let preamp = |db| (Command::SetPreamp { db }, [Pending::Preamp(db)]);
+        match room {
+            Some((db, Ordering::Less)) => {
+                let (command, expected) = preamp(db);
+                self.model.edit_with(edit, command, expected);
+                change(&mut self.model);
+            }
+            Some((db, Ordering::Greater)) => {
+                change(&mut self.model);
+                let (command, expected) = preamp(db);
+                self.model.send_with(command, expected);
+            }
+            Some((_, Ordering::Equal)) | None => change(&mut self.model),
+        }
     }
 
     /// Set all eight sliders to a starting point, as one undo step.
