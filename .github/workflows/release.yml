@@ -155,11 +155,11 @@ jobs:
     needs: e2e-gate
     strategy:
       matrix:
-        # arm64 = Apple Silicon (macos-14 runner). Intel x86_64 dropped —
+        # arm64 = Apple Silicon (macos-15 runner). Intel x86_64 dropped —
         # GitHub's macos-13 Intel runners are slow to provision and the
         # vast majority of macOS users are on Apple Silicon now.
         include:
-          - runner: macos-14
+          - runner: macos-15
             arch: arm64
     runs-on: ${{ matrix.runner }}
     steps:
