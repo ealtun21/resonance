@@ -51,12 +51,14 @@ pub fn set_devices(dir: &Path, input: &str, output: &str, rate: u32) -> Result<(
 }
 
 #[cfg(target_os = "macos")]
+#[expect(unsafe_code, reason = "getuid is libc FFI")]
 fn uid() -> String {
     // SAFETY: getuid has no preconditions.
     unsafe { getuid() }.to_string()
 }
 
 #[cfg(target_os = "macos")]
+#[expect(unsafe_code, reason = "getuid is libc FFI")]
 unsafe extern "C" {
     fn getuid() -> u32;
 }
