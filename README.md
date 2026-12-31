@@ -59,7 +59,21 @@ unsigned, so the installer sets the `DisableProtectedAudioDG` registry value to
 let it load, and some applications that play protected audio may go silent
 while it is installed. Uninstalling restores the audio settings.
 
-<!-- verify-downloads -->
+### Checking a download
+
+The archives, the RPM and the Windows installer each have a `.sha256` file next
+to them on the release page. From version 0.12.0 they also carry a build
+attestation: proof that the file was built from this repository by its release
+workflow on GitHub's runners. Check it with the [GitHub CLI](https://cli.github.com/):
+
+```sh
+gh attestation verify resonance-setup.exe --repo ealtun21/resonance
+```
+
+The Windows programs are not code-signed. SmartScreen asks before it runs the
+installer, and an antivirus can flag a new release until it has seen the file
+often enough. If yours does, please open an
+[issue](https://github.com/ealtun21/resonance/issues) with the detection name.
 
 ## First steps
 
