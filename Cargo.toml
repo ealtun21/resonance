@@ -94,7 +94,6 @@ assert_is_empty = "allow"
 
 [workspace.dependencies]
 # DSP
-biquad = "0.6"
 rustfft = "6"
 # Async sample-rate conversion (sinc/FFT) for capture↔playback rate
 # reconciliation. Pure Rust, allocation-free hot path via process_into_buffer.

@@ -808,15 +808,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "biquad"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8dee8f423f64504139bdc53d7fbe6a1cd8eff4f354be3652e7cf26385c9f1cb4"
-dependencies = [
- "num-traits",
-]
-
-[[package]]
 name = "bit-set"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6643,7 +6634,6 @@ name = "resonance-dsp"
 version = "0.11.2"
 dependencies = [
  "approx",
- "biquad",
  "criterion 0.7.0",
  "rubato",
  "rustfft",
@@ -6759,7 +6749,6 @@ dependencies = [
  "serde",
  "serde_json",
  "toml 1.1.2+spec-1.1.0",
- "tracing-subscriber",
 ]
 
 [[package]]

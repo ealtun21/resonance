@@ -8,7 +8,6 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-biquad = { workspace = true }
 rustfft = { workspace = true }
 rubato = { workspace = true }
 thiserror = { workspace = true }
