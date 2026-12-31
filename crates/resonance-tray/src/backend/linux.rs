@@ -13,6 +13,10 @@ struct TrayApp {
 
 impl TrayApp {
     fn emit(&self, a: MenuAction) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the action thread only ends with the process"
+        )]
         let _ = self.actions.send(a);
     }
 }
@@ -196,10 +200,8 @@ fn check_label(text: &str, on: bool) -> String {
 fn rgba_to_argb(rgba: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(rgba.len());
     for px in rgba.chunks_exact(4) {
-        out.push(px[3]); // A
-        out.push(px[0]); // R
-        out.push(px[1]); // G
-        out.push(px[2]); // B
+        let &[r, g, b, a] = px else { continue };
+        out.extend([a, r, g, b]);
     }
     out
 }
@@ -209,10 +211,11 @@ fn rgba_to_argb(rgba: &[u8]) -> Vec<u8> {
 /// # Errors
 /// Currently infallible on this path (the ksni service is spawned on its own
 /// thread), but returns `Result` to match the cross-platform `run` signature.
-// Result is required for signature parity with the win/mac backend and
-// `backend::run`; the ksni path just cannot fail here yet.
-#[allow(clippy::unnecessary_wraps)]
-pub fn run(
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "Result for parity with the Windows/macOS backend, where starting the tray can fail"
+)]
+pub(super) fn run(
     init: MenuModel,
     updates: Receiver<MenuModel>,
     actions: Sender<MenuAction>,
