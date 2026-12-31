@@ -77,3 +77,62 @@ pub(crate) fn press(cx: &mut VisualTestContext, key: &'static str) {
         keystroke: Keystroke::parse(key).expect("keystroke"),
     });
 }
+
+/// Set for a test that runs alone in a child process, with folders of its own.
+pub(crate) const ISOLATED_ENV: &str = "RESONANCE_TEST_ISOLATED";
+
+/// Runs [`sandbox`] before `main`. The environment may only change while the process has one
+/// thread, and the test harness starts its threads before any test could do it.
+#[used]
+#[cfg_attr(
+    target_vendor = "apple",
+    unsafe(link_section = "__DATA,__mod_init_func")
+)]
+#[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
+#[cfg_attr(
+    not(any(target_vendor = "apple", windows)),
+    unsafe(link_section = ".init_array")
+)]
+#[expect(
+    unsafe_code,
+    reason = "the only way to run code before the threads of the test harness exist"
+)]
+static BEFORE_MAIN: extern "C" fn() = sandbox;
+
+/// Points the home, settings, data and cache folders at a place of this run that nothing
+/// creates, so that no test reads or writes the real ones.
+extern "C" fn sandbox() {
+    if std::env::var_os(ISOLATED_ENV).is_some() {
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("resonance-gui-test-{}", std::process::id()));
+    let folders = [
+        ("HOME", root.clone()),
+        ("XDG_CONFIG_HOME", root.join("config")),
+        ("XDG_DATA_HOME", root.join("data")),
+        ("XDG_CACHE_HOME", root.join("cache")),
+    ];
+    for (name, folder) in folders {
+        #[expect(unsafe_code, reason = "`set_var` is unsafe since the 2024 edition")]
+        // SAFETY: `main` has not started, so no other thread exists that could read the
+        // environment at the same time.
+        unsafe {
+            std::env::set_var(name, folder);
+        }
+    }
+}
+
+#[test]
+fn tests_do_not_see_the_real_folders_of_the_user() {
+    use resonance_ipc::paths;
+    let temp = std::env::temp_dir();
+    let folders = [
+        paths::config_dir(),
+        paths::user_curve_dir(),
+        paths::curve_cache_dir(),
+        crate::model::browser::home_dir(),
+    ];
+    for folder in folders {
+        assert!(folder.starts_with(&temp), "{}", folder.display());
+    }
+}

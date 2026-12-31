@@ -4,7 +4,7 @@ use resonance_reference::download::SourceMeta;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
-const CHILD: &str = "RESONANCE_TEST_ISOLATED";
+const CHILD: &str = crate::testing::ISOLATED_ENV;
 
 /// The target library, the state file and the download cache live in the user's directories. Run
 /// the test in a child process that has its own.
