@@ -24,16 +24,16 @@ use std::io;
 use std::path::PathBuf;
 use std::process::Command;
 
-pub const UNIT_NAME: &str = "com.ealtun21.resonanced";
+pub(super) const UNIT_NAME: &str = "com.ealtun21.resonanced";
 
-pub const UNAVAILABLE_MESSAGE: &str =
+pub(super) const UNAVAILABLE_MESSAGE: &str =
     "launchctl is not available — start the daemon by running `resonanced`";
 
 fn home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string()))
 }
 
-pub fn unit_path() -> PathBuf {
+pub(super) fn unit_path() -> PathBuf {
     home()
         .join("Library")
         .join("LaunchAgents")
@@ -162,6 +162,7 @@ fn plist_text(enabled: bool, exec: &std::path::Path) -> String {
     )
 }
 
+#[expect(unsafe_code, reason = "getuid is libc FFI")]
 fn uid() -> u32 {
     // SAFETY: getuid never fails and has no preconditions.
     unsafe { libc::getuid() }
@@ -181,8 +182,10 @@ fn launchctl(args: &[&str]) -> io::Result<std::process::Output> {
 
 /// Treat launchctl's "already loaded" (errno 37) and "no such process" (errno
 /// 113) as non-fatal — they're the success cases for idempotent transitions.
-// Terminal consumer of a one-shot launchctl `Output`; callers never reuse it.
-#[allow(clippy::needless_pass_by_value)]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the last user of a one-shot launchctl output; callers never reuse it"
+)]
 fn check_launchctl(out: std::process::Output, what: &str) -> io::Result<()> {
     if out.status.success() {
         return Ok(());
@@ -212,7 +215,7 @@ fn check_launchctl(out: std::process::Output, what: &str) -> io::Result<()> {
     }))
 }
 
-pub fn manager_available() -> bool {
+pub(super) fn manager_available() -> bool {
     Command::new("launchctl")
         .arg("version")
         .output()
@@ -221,11 +224,11 @@ pub fn manager_available() -> bool {
 
 /// `launchctl print` exits 0 when the service exists in the domain. Pair with
 /// PID inspection to distinguish "loaded" from "loaded and running".
-pub fn is_installed() -> bool {
+pub(super) fn is_installed() -> bool {
     unit_path().is_file()
 }
 
-pub fn is_active() -> bool {
+pub(super) fn is_active() -> bool {
     let Ok(out) = launchctl(&["print", &service_target()]) else {
         return false;
     };
@@ -245,7 +248,7 @@ pub fn is_active() -> bool {
 /// reflects the persistent autostart intent rather than the transient
 /// domain-load state. Scan for the `<key>RunAtLoad</key>` element and look at
 /// the next `<true/>`/`<false/>` token, tolerant of whitespace/newlines.
-pub fn is_enabled() -> bool {
+pub(super) fn is_enabled() -> bool {
     let Ok(text) = std::fs::read_to_string(unit_path()) else {
         return false;
     };
@@ -287,6 +290,10 @@ fn install_with(enabled: bool) -> io::Result<()> {
     // label: bootstrapping while it's still registered fails with "Bootstrap
     // failed: 5: Input/output error" (a race seen when upgrading over a running
     // daemon). Bounded (~500 ms) so a wedged service can't hang install.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best effort: nothing is loaded on a first install"
+    )]
     let _ = launchctl(&["bootout", &service_target()]);
     for _ in 0..50 {
         if !is_loaded() {
@@ -306,13 +313,17 @@ fn install_with(enabled: bool) -> io::Result<()> {
     }
 }
 
-pub fn install() -> io::Result<()> {
+pub(super) fn install() -> io::Result<()> {
     // Installed but not autostarting (RunAtLoad=false), like systemd writing the
     // unit without `enable`. `enable` rewrites the plist with RunAtLoad=true.
     install_with(false)
 }
 
-pub fn uninstall() -> io::Result<()> {
+pub(super) fn uninstall() -> io::Result<()> {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best effort: an uninstall must still remove the unit when it was never loaded"
+    )]
     let _ = launchctl(&["bootout", &service_target()]);
     let path = unit_path();
     if path.exists() {
@@ -328,7 +339,7 @@ fn is_loaded() -> bool {
     launchctl(&["print", &service_target()]).is_ok_and(|o| o.status.success())
 }
 
-pub fn start() -> io::Result<()> {
+pub(super) fn start() -> io::Result<()> {
     // `kickstart` starts the service in its current domain. If it isn't loaded
     // at all, bootstrap first (install() writes the plist + bootstraps). We key
     // off domain load-state, not `is_enabled` — a started-but-not-autostarting
@@ -343,15 +354,19 @@ pub fn start() -> io::Result<()> {
     check_launchctl(launchctl(&["kickstart", &service_target()])?, "kickstart")
 }
 
-pub fn stop() -> io::Result<()> {
+pub(super) fn stop() -> io::Result<()> {
     check_launchctl(launchctl(&["kill", "SIGTERM", &service_target()])?, "kill")
 }
 
-pub fn restart() -> io::Result<()> {
+pub(super) fn restart() -> io::Result<()> {
     if !is_loaded() {
         install()?;
     }
     // Refresh the staged binary so a rebuilt daemon is what comes back up.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best effort: the binary staged before still restarts"
+    )]
     let _ = stage_binary();
     check_launchctl(
         launchctl(&["kickstart", "-k", &service_target()])?,
@@ -362,7 +377,7 @@ pub fn restart() -> io::Result<()> {
 /// Enable autostart AND start now (mirrors systemd `enable --now` / xdg
 /// `write_desktop(true) + start()`): rewrite the plist with `RunAtLoad=true`,
 /// (re)bootstrap it, then kickstart so the daemon is running immediately.
-pub fn enable() -> io::Result<()> {
+pub(super) fn enable() -> io::Result<()> {
     install_with(true)?;
     // `install_with` already booted the agent out and back in with RunAtLoad=true
     // (which starts it), so a plain `kickstart` just guarantees it's running now.
@@ -375,7 +390,7 @@ pub fn enable() -> io::Result<()> {
 /// `write_desktop(false) + stop()`): rewrite the plist with `RunAtLoad=false`
 /// so it won't come back at login, then bootout to unload and stop it. The
 /// bootout result is propagated as an error (no silent `let _ = …`).
-pub fn disable() -> io::Result<()> {
+pub(super) fn disable() -> io::Result<()> {
     install_with(false)?;
     check_launchctl(launchctl(&["bootout", &service_target()])?, "bootout")
 }

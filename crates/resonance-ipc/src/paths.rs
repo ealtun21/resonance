@@ -333,11 +333,14 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let saved = std::env::var_os("XDG_CONFIG_HOME");
+        // SAFETY: the env lock above keeps every other test of the crate away from the
+        // environment while it changes.
         unsafe {
             std::env::remove_var("XDG_CONFIG_HOME");
         }
         let d = config_dir();
         if let Some(v) = saved {
+            // SAFETY: as above, under the env lock.
             unsafe {
                 std::env::set_var("XDG_CONFIG_HOME", v);
             }

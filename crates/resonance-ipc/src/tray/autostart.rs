@@ -67,16 +67,16 @@ mod imp {
 mod imp {
     use super::{PathBuf, io};
 
-    pub fn unit_path() -> PathBuf {
+    pub(super) fn unit_path() -> PathBuf {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
         PathBuf::from(home).join("Library/LaunchAgents/com.ealtun21.resonance-tray.plist")
     }
 
-    pub fn is_enabled() -> bool {
+    pub(super) fn is_enabled() -> bool {
         unit_path().is_file()
     }
 
-    pub fn enable() -> io::Result<()> {
+    pub(super) fn enable() -> io::Result<()> {
         let exec = crate::tray::tray_bin();
         let plist = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -93,6 +93,10 @@ mod imp {
             std::fs::create_dir_all(dir)?;
         }
         std::fs::write(&path, plist)?;
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best effort: the agent written above still loads at the next login"
+        )]
         let _ = std::process::Command::new("launchctl")
             .arg("load")
             .arg(&path)
@@ -100,8 +104,12 @@ mod imp {
         Ok(())
     }
 
-    pub fn disable() -> io::Result<()> {
+    pub(super) fn disable() -> io::Result<()> {
         let path = unit_path();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best effort: removing the agent below is what disables it"
+        )]
         let _ = std::process::Command::new("launchctl")
             .arg("unload")
             .arg(&path)
