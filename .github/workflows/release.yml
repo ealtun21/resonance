@@ -41,6 +41,11 @@ jobs:
     # 24.04 is the floor: the libspa 0.10 crate needs PipeWire 1.x dev headers,
     # which 22.04 (pipewire 0.3.48) lacks. Sets a glibc 2.39 runtime floor.
     runs-on: ubuntu-24.04
+    # Replaces the workflow-level block: checkout, then attesting.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
 
@@ -139,6 +144,14 @@ jobs:
           cp target/generate-rpm/*.rpm dist/
           ( cd dist && for f in *.rpm; do sha256sum "$f" > "$f.sha256"; done )
 
+      # Check a download with `gh attestation verify <file> --repo ealtun21/resonance`.
+      - name: Attest build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.rpm
+
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -162,6 +175,11 @@ jobs:
           - runner: macos-15
             arch: arm64
     runs-on: ${{ matrix.runner }}
+    # Replaces the workflow-level block: checkout, then attesting.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
 
@@ -187,6 +205,12 @@ jobs:
           cp README.md LICENSE "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           ( cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256" )
+
+      # Check a download with `gh attestation verify <file> --repo ealtun21/resonance`.
+      - name: Attest build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: dist/*.tar.gz
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
