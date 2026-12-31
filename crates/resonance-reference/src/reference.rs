@@ -116,7 +116,7 @@ pub enum Channel {
 
 impl Channel {
     #[must_use]
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Channel::Avg => "L+R",
             Channel::Left => "L",
@@ -288,7 +288,7 @@ impl Default for ReferenceState {
 impl ReferenceState {
     /// True when overlays should be drawn (enabled + something to show).
     #[must_use]
-    pub fn active(&self) -> bool {
+    pub const fn active(&self) -> bool {
         // Overlays only make sense against a measurement — comparing the bare EQ
         // curve to a target tells you nothing.
         self.enabled && self.measurement.is_some()
@@ -296,7 +296,7 @@ impl ReferenceState {
 
     /// The normalised view only applies with a measurement to deviate.
     #[must_use]
-    pub fn norm_view(&self) -> bool {
+    pub const fn norm_view(&self) -> bool {
         self.normalized && self.measurement.is_some()
     }
 
@@ -373,7 +373,7 @@ impl ReferenceState {
 
     /// Whether the active target can be removed (anything but "None").
     #[must_use]
-    pub fn active_target_removable(&self) -> bool {
+    pub const fn active_target_removable(&self) -> bool {
         !matches!(self.target_sel, TargetSel::None)
     }
 
@@ -442,7 +442,7 @@ impl ReferenceState {
         self.rebuild_target();
     }
 
-    fn reset_adjust(&mut self) {
+    const fn reset_adjust(&mut self) {
         self.adj_tilt = 0.0;
         self.adj_bass = 0.0;
         self.adj_ear = 0.0;
@@ -470,13 +470,21 @@ impl ReferenceState {
         }
         let mut body = String::from("frequency,raw\n");
         for &(f, db) in &curve.points {
-            writeln!(body, "{f:.2},{db:.3}").unwrap();
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "writing to a String never fails"
+            )]
+            let _ = writeln!(body, "{f:.2},{db:.3}");
         }
         // Write beside the file, then rename: a full disk never leaves half a curve.
         let temporary = dir.join(format!("{name}.txt.tmp"));
         let written = std::fs::write(&temporary, body)
             .and_then(|()| std::fs::rename(&temporary, dir.join(format!("{name}.txt"))));
         if written.is_err() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the write failure is what gets reported; a leftover .tmp is never listed as a target"
+            )]
             let _ = std::fs::remove_file(&temporary);
             return None;
         }
@@ -506,6 +514,10 @@ impl ReferenceState {
             .find(|t| t.name == label && !t.builtin)
             .and_then(|t| t.path.clone());
         if let Some(path) = user_path {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the reload below lists the target again if its file is still there"
+            )]
             let _ = std::fs::remove_file(path);
         } else {
             self.hidden.insert(label.to_string());
@@ -527,11 +539,20 @@ impl ReferenceState {
 
     fn save_hidden(&self) {
         let dir = resonance_ipc::paths::config_dir();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a missing directory makes the write below fail, which is ignored for its own reason"
+        )]
         let _ = std::fs::create_dir_all(&dir);
-        let body = self.hidden.iter().fold(String::new(), |mut acc, n| {
-            let _ = writeln!(acc, "{n}");
-            acc
-        });
+        let body: String = self
+            .hidden
+            .iter()
+            .flat_map(|n| [n.as_str(), "\n"])
+            .collect();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the targets stay hidden for this session; only remembering it is lost"
+        )]
         let _ = std::fs::write(dir.join("hidden_targets.txt"), body);
     }
 
@@ -984,8 +1005,6 @@ mod tests {
     }
 
     #[test]
-    // exact-value round-trip: restored customizer floats must equal the stored ones
-    #[allow(clippy::float_cmp)]
     fn persist_round_trip_preserves_toggles_and_customizer() {
         let s = ReferenceState {
             enabled: true,
