@@ -63,6 +63,8 @@ Source: "resonance.ico";                           DestDir: "{app}"; Flags: igno
 Source: "..\..\crates\resonance-gui\assets\*LICENSE*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs
 Source: "install-apo.ps1";                         DestDir: "{app}"; Flags: ignoreversion
 Source: "uninstall-apo.ps1";                       DestDir: "{app}"; Flags: ignoreversion
+; Run by the daemon for a playback device that does not carry the APO yet.
+Source: "attach-endpoint.ps1";                     DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Resonance";        Filename: "{app}\{#AppExe}"; IconFilename: "{app}\resonance.ico"

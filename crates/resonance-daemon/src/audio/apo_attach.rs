@@ -1,13 +1,17 @@
 //! The first step of `contrib/windows/attach-endpoint.ps1`, done in-process: does a render
 //! endpoint already carry the Resonance APO? Only an endpoint that still needs it gets the
-//! script, which is a `PowerShell` child process.
+//! script, which is a `PowerShell` child process; [`installed_script`] finds the copy to run.
 //!
 //! The check may be stricter than the script's, never looser. An endpoint wrongly reported as
 //! attached would stay without the equalizer; one wrongly reported as not attached only costs
 //! the script run, and the script then decides for itself.
 
-/// The per-endpoint attach script, compiled into the daemon.
+use std::path::{Path, PathBuf};
+
+/// The per-endpoint attach script, compiled in for a daemon that was not installed.
 pub(super) const SCRIPT: &str = include_str!("../../../../contrib/windows/attach-endpoint.ps1");
+/// File name of the copy the installer puts next to the executables.
+const INSTALLED_SCRIPT: &str = "attach-endpoint.ps1";
 
 /// CLSID of the Resonance APO: `$clsid` in the script.
 const APO_CLSID: &str = "{7C3D2A1E-9B6F-4E2A-8D5C-1F0A3B4C5D6E}";
@@ -50,6 +54,13 @@ fn is_apo_clsid(data: &[u8]) -> bool {
 /// The line the script prints on its fast path.
 pub(super) fn already_attached(guid: &str) -> String {
     format!("attach-endpoint: already attached {guid}")
+}
+
+/// The script next to `exe`, where the installer puts it. `None` for a daemon that was not
+/// installed (a development build, the e2e harness).
+pub(super) fn installed_script(exe: &Path) -> Option<PathBuf> {
+    let script = exe.parent()?.join(INSTALLED_SCRIPT);
+    script.is_file().then_some(script)
 }
 
 /// The script's fast path: one of the endpoint's effect slots already holds our CLSID. A
@@ -167,6 +178,38 @@ mod tests {
         ] {
             assert_eq!(fx_properties_path(odd), None, "{odd:?}");
         }
+    }
+
+    #[test]
+    fn the_installed_script_is_the_one_next_to_the_executable() {
+        let dir = std::env::temp_dir().join(format!("res-apo-attach-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("resonanced.exe");
+        assert_eq!(installed_script(&exe), None, "not installed");
+
+        let script = dir.join("attach-endpoint.ps1");
+        std::fs::write(&script, SCRIPT).unwrap();
+        assert_eq!(installed_script(&exe), Some(script));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_installer_puts_the_script_next_to_the_daemon() {
+        let installer = include_str!("../../../../contrib/windows/resonance.iss");
+        let dest_of = |file: &str| {
+            installer
+                .lines()
+                .find(|line| line.starts_with("Source:") && line.contains(file))
+                .and_then(|line| line.split_once("DestDir:"))
+                .and_then(|(_, rest)| rest.split(';').next())
+                .map(str::trim)
+        };
+        assert_eq!(
+            dest_of(&format!("\"{INSTALLED_SCRIPT}\"")),
+            Some(r#""{app}""#)
+        );
+        assert_eq!(dest_of(r"\resonanced.exe"), Some(r#""{app}""#));
     }
 
     #[cfg(target_os = "windows")]

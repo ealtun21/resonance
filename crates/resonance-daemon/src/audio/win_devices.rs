@@ -250,21 +250,10 @@ pub(crate) fn endpoint_guid(wasapi_id: &str) -> Option<&str> {
     wasapi_id.rsplit('.').next().filter(|s| s.starts_with('{'))
 }
 
-/// Dynamically attach the Resonance APO to one render endpoint (by registry
-/// GUID). An endpoint that already carries the APO is recognised in-process and
-/// starts no child: the daemon asks for every endpoint at every start. Any other
-/// gets the bundled per-endpoint script via PowerShell — it reuses the
-/// installer's proven ownership/slot recipe, is idempotent, and never restarts
-/// audiosrv. Returns the script's status line (or the one it would have printed).
-/// Lets a hot-plugged DAC / Bluetooth device get the EQ without re-running the
-/// installer (the daemon calls this for every newly-seen endpoint).
-pub(crate) fn attach_apo_endpoint(guid: &str) -> String {
+/// The compiled-in attach script as a file in the temp directory: for a daemon
+/// that was not installed, which has no copy of the script next to it.
+fn temp_script() -> std::path::PathBuf {
     use std::io::Write;
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    if apo_attach::is_attached(guid) {
-        return apo_attach::already_attached(guid);
-    }
     let script = std::env::temp_dir().join("resonance_attach_endpoint.ps1");
     if let Ok(mut f) = std::fs::File::create(&script) {
         #[expect(
@@ -273,6 +262,28 @@ pub(crate) fn attach_apo_endpoint(guid: &str) -> String {
         )]
         let _ = f.write_all(apo_attach::SCRIPT.as_bytes());
     }
+    script
+}
+
+/// Dynamically attach the Resonance APO to one render endpoint (by registry
+/// GUID). An endpoint that already carries the APO is recognised in-process and
+/// starts no child: the daemon asks for every endpoint at every start. Any other
+/// gets the per-endpoint script via PowerShell (the installed copy, else the
+/// compiled-in one) — it reuses the installer's proven ownership/slot recipe, is
+/// idempotent, and never restarts audiosrv. Returns the script's status line (or
+/// the one it would have printed).
+/// Lets a hot-plugged DAC / Bluetooth device get the EQ without re-running the
+/// installer (the daemon calls this for every newly-seen endpoint).
+pub(crate) fn attach_apo_endpoint(guid: &str) -> String {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if apo_attach::is_attached(guid) {
+        return apo_attach::already_attached(guid);
+    }
+    let script = std::env::current_exe()
+        .ok()
+        .and_then(|exe| apo_attach::installed_script(&exe))
+        .unwrap_or_else(temp_script);
     match std::process::Command::new("powershell.exe")
         .creation_flags(CREATE_NO_WINDOW)
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
