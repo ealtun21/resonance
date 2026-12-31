@@ -784,7 +784,7 @@ impl ReferenceModel {
             .then_some(self.state.measurement_name.as_str())
     }
 
-    pub(crate) fn is_stereo(&self) -> bool {
+    pub(crate) const fn is_stereo(&self) -> bool {
         matches!(&self.state.measurement_lr, Some((_, Some(_))))
     }
 

@@ -101,7 +101,7 @@ impl Results {
         self.get(self.marked)
     }
 
-    pub(super) fn mark(&mut self, index: usize) {
+    pub(super) const fn mark(&mut self, index: usize) {
         self.marked = index;
     }
 

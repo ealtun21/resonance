@@ -749,7 +749,7 @@ fn page_shortcuts_work_while_their_page_is_on_screen(cx: &mut TestAppContext) {
     let count = Rc::new(Cell::new(0));
     cx.update(|_, cx| {
         cx.bind_keys([KeyBinding::new("x", Probe, Some("Equalize && !TextInput"))]);
-        let count = count.clone();
+        let count = Rc::clone(&count);
         cx.on_action(move |_: &Probe, _| count.set(count.get() + 1));
     });
     let reaches_page = |cx: &mut VisualTestContext| {
@@ -801,7 +801,7 @@ fn the_keyboard_stays_in_the_dialog_when_its_control_lets_go(cx: &mut TestAppCon
     cx.update(|window, cx| {
         let content = cx.new(|cx| Vanishing {
             focus: cx.focus_handle(),
-            gone: gone.clone(),
+            gone: Rc::clone(&gone),
         });
         let focus = content.read(cx).focus.clone();
         dialog::open(Dialog::new("Rows").content(content), window, cx);
@@ -862,9 +862,9 @@ fn a_held_enter_never_answers_the_dialog_it_opened(cx: &mut TestAppContext) {
     let saved = Rc::new(Cell::new(0));
     cx.update(|_, cx| {
         cx.bind_keys([KeyBinding::new("f9", Probe, None)]);
-        let saved = saved.clone();
+        let saved = Rc::clone(&saved);
         cx.on_action(move |_: &Probe, cx| {
-            let saved = saved.clone();
+            let saved = Rc::clone(&saved);
             cx.defer(move |cx| {
                 let window = cx.windows().first().copied().unwrap();
                 window

@@ -263,12 +263,12 @@ mod tests {
         let seen = Rc::new(Cell::new(Changes::NONE));
         let meters = Rc::new(Cell::new(0));
         let (_watcher, cx) = cx.add_window_view(|window, cx| {
-            let seen = seen.clone();
+            let seen = Rc::clone(&seen);
             app.subscribe_in(window, cx, move |_, changes, _, _| {
                 seen.set(seen.get() | changes);
             })
             .detach();
-            let meters = meters.clone();
+            let meters = Rc::clone(&meters);
             cx.observe(app.meters(), move |_, _, _| meters.set(meters.get() + 1))
                 .detach();
             Watcher

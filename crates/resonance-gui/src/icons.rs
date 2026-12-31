@@ -164,7 +164,7 @@ impl AssetSource for Assets {
 
 /// An icon element: `icon(Icon::Gear).size(t.size.icon_nav).color(t.accent)`.
 /// Without a size it is 13 px; without a colour it takes the surrounding text colour.
-pub(crate) fn icon(icon: Icon) -> IconElement {
+pub(crate) const fn icon(icon: Icon) -> IconElement {
     IconElement {
         icon,
         size: None,

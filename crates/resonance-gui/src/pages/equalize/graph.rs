@@ -269,7 +269,7 @@ fn line_color(line: Line, t: &Tokens) -> Hsla {
 }
 
 /// Stroke width and dash of a line.
-fn line_stroke(line: Line, t: &Tokens) -> (Pixels, Option<[Pixels; 2]>) {
+const fn line_stroke(line: Line, t: &Tokens) -> (Pixels, Option<[Pixels; 2]>) {
     match line {
         Line::Series(SeriesKey::Target) => (t.size.curve_thin, Some(t.size.curve_dash)),
         Line::Series(SeriesKey::Measured) => (t.size.curve_thin, None),
@@ -915,7 +915,7 @@ impl Plot {
         }
     }
 
-    fn frame(&self) -> Frame {
+    const fn frame(&self) -> Frame {
         Frame {
             area: self.area,
             axes: PlotAxes {

@@ -86,7 +86,7 @@ fn main() -> ExitCode {
     };
     let single = instance.is_some();
     let exit = Rc::new(Cell::new(ExitCode::SUCCESS));
-    let outcome = exit.clone();
+    let outcome = Rc::clone(&exit);
     run(move |cx| open_app(startup, single, outcome, cx));
     drop(instance);
     exit.get()

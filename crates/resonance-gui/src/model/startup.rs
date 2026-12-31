@@ -248,7 +248,10 @@ mod tests {
         assert!(!singleton::take_raise(&name));
         drop(first);
         let lock = paths::runtime_dir().join(format!("{name}.lock"));
-        // the lock file only exists on Unix
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "clean-up only, and the lock file only exists on Unix"
+        )]
         let _ = std::fs::remove_file(lock);
     }
 }

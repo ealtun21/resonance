@@ -418,7 +418,7 @@ mod tests {
                 tx.send(request.clone()).unwrap();
             }
             let fake = Fake::default();
-            let looks = fake.looks.clone();
+            let looks = Rc::clone(&fake.looks);
             // The requests end while the thread waits, which ends the thread.
             let end = std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(100));

@@ -240,7 +240,7 @@ impl Simple {
                 .is_some_and(|test| test.progress() != TestProgress::Finished)
     }
 
-    fn answer_focus(&self, variant: Variant) -> &FocusHandle {
+    const fn answer_focus(&self, variant: Variant) -> &FocusHandle {
         let [a, b] = &self.answers;
         match variant {
             Variant::A => a,

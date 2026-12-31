@@ -407,9 +407,9 @@ fn text_input_edits_selects_and_reports(cx: &mut TestAppContext) {
         },
         |state, _, _| {
             let (changes, submitted, cancels) = (
-                state.changes.clone(),
-                state.submitted.clone(),
-                state.cancels.clone(),
+                Rc::clone(&state.changes),
+                Rc::clone(&state.submitted),
+                Rc::clone(&state.cancels),
             );
             div()
                 .absolute()
@@ -738,12 +738,12 @@ fn menu_runs_an_action_and_closes(cx: &mut TestAppContext) {
     let (_host, cx) = host(
         cx,
         {
-            let ran = ran.clone();
+            let ran = Rc::clone(&ran);
             move |_, _| ran
         },
         |ran, _, _| {
             let run = |name: &'static str| {
-                let ran = ran.clone();
+                let ran = Rc::clone(ran);
                 move |_: &mut Window, _: &mut gpui::App| ran.borrow_mut().push(name)
             };
             div()
@@ -785,11 +785,11 @@ fn popover_keeps_clicks_inside_and_closes_on_one_outside(cx: &mut TestAppContext
     let (_host, cx) = host(
         cx,
         {
-            let inside = inside.clone();
+            let inside = Rc::clone(&inside);
             move |_, _| inside
         },
         |inside, _, _| {
-            let inside = inside.clone();
+            let inside = Rc::clone(inside);
             div()
                 .absolute()
                 .left(px(100.0))
@@ -846,9 +846,9 @@ fn dialog_traps_focus_and_answers_enter_and_escape(cx: &mut TestAppContext) {
         },
         |state, _, _| {
             let (confirmed, cancelled, behind) = (
-                state.confirmed.clone(),
-                state.cancelled.clone(),
-                state.behind.clone(),
+                Rc::clone(&state.confirmed),
+                Rc::clone(&state.cancelled),
+                Rc::clone(&state.behind),
             );
             div()
                 .size_full()
@@ -862,7 +862,8 @@ fn dialog_traps_focus_and_answers_enter_and_escape(cx: &mut TestAppContext) {
                         .child(marked(
                             "open",
                             Button::new("open", "Delete…").on_click(move |_, window, cx| {
-                                let (confirmed, cancelled) = (confirmed.clone(), cancelled.clone());
+                                let (confirmed, cancelled) =
+                                    (Rc::clone(&confirmed), Rc::clone(&cancelled));
                                 dialog::open(
                                     Dialog::new("Delete the profile?")
                                         .message("This cannot be undone.")
@@ -1208,12 +1209,12 @@ fn context_menu_opens_at_the_pointer(cx: &mut TestAppContext) {
     let (_host, cx) = host(
         cx,
         {
-            let ran = ran.clone();
+            let ran = Rc::clone(&ran);
             move |_, _| ran
         },
         |ran, _, _| {
             let run = |name: &'static str| {
-                let ran = ran.clone();
+                let ran = Rc::clone(ran);
                 move |_: &mut Window, _: &mut gpui::App| ran.borrow_mut().push(name)
             };
             div()
@@ -1369,11 +1370,11 @@ fn virtual_list_builds_only_the_rows_on_screen(cx: &mut TestAppContext) {
     let (host, cx) = host(
         cx,
         {
-            let built = built.clone();
+            let built = Rc::clone(&built);
             move |_, _| (built, UniformListScrollHandle::new())
         },
         |state, _, _| {
-            let built = state.0.clone();
+            let built = Rc::clone(&state.0);
             div()
                 .absolute()
                 .left(px(100.0))
@@ -2182,7 +2183,7 @@ fn a_typed_number_goes_to_its_row_before_the_press_selects_another(cx: &mut Test
     let (host, cx) = host(
         cx,
         {
-            let log = log.clone();
+            let log = Rc::clone(&log);
             move |_, _| Rows {
                 selected: Some(0),
                 log,
@@ -2196,7 +2197,7 @@ fn a_typed_number_goes_to_its_row_before_the_press_selects_another(cx: &mut Test
                 .flex()
                 .gap(px(20.0))
                 .children(state.selected.map(|index| {
-                    let log = state.log.clone();
+                    let log = Rc::clone(&state.log);
                     marked(
                         "field",
                         NumberField::new(("field", index), 1.0, PERCENT).on_change(
@@ -2263,7 +2264,7 @@ fn the_caret_blinks_only_while_its_field_has_focus(cx: &mut TestAppContext) {
     let (_host, cx) = host(
         cx,
         {
-            let draws = draws.clone();
+            let draws = Rc::clone(&draws);
             move |window, cx| (draws, cx.new(|cx| TextInputState::new(window, cx)))
         },
         |(draws, input), _, _| {
@@ -2456,13 +2457,13 @@ fn a_long_menu_follows_the_highlight(cx: &mut TestAppContext) {
     let (_host, cx) = host(
         cx,
         {
-            let ran = ran.clone();
+            let ran = Rc::clone(&ran);
             move |_, _| ran
         },
         |ran, _, _| {
             let menu = Menu::new("menu", IconButton::new("more", Icon::DotsThree, "More"));
             let menu = (0..20_usize).fold(menu, |menu, index| {
-                let ran = ran.clone();
+                let ran = Rc::clone(ran);
                 let menu = menu.item(
                     MenuItem::new(format!("Action {index}"))
                         .on_click(move |_, _| ran.borrow_mut().push(index)),
@@ -2729,7 +2730,7 @@ fn a_dialog_action_waits_until_its_condition_is_met(cx: &mut TestAppContext) {
     let saved = Rc::new(Cell::new(0));
     let name = cx.update(|window, cx| {
         let name = cx.new(|cx| TextInputState::new(window, cx));
-        let (typed, saved) = (name.clone(), saved.clone());
+        let (typed, saved) = (name.clone(), Rc::clone(&saved));
         let save = DialogAction::confirm("Save")
             .disabled_when(move |cx| typed.read(cx).text().is_empty())
             .on_click(move |_, _| saved.set(saved.get() + 1));

@@ -133,16 +133,24 @@ impl ToneValues {
         for band in bands.iter().filter(|b| b.enabled) {
             if let Some(slot) = ToneSlot::of(band) {
                 // Two bands in one slot are the same filter twice, so their gains add up.
-                values.0[slot as usize] += band.gain_db;
+                values.set(slot, values.get(slot) + band.gain_db);
             }
         }
         values
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`ToneSlot` has eight variants numbered 0 to 7 and the array has eight entries"
+    )]
     pub(crate) const fn get(&self, slot: ToneSlot) -> f64 {
         self.0[slot as usize]
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`ToneSlot` has eight variants numbered 0 to 7 and the array has eight entries"
+    )]
     const fn set(&mut self, slot: ToneSlot, db: f64) {
         self.0[slot as usize] = db;
     }

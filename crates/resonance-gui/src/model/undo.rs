@@ -249,7 +249,7 @@ impl History {
         steps.map(|step| &mut step.target.origin)
     }
 
-    fn break_step(&mut self) {
+    const fn break_step(&mut self) {
         self.single_edit = None;
         self.grouping = match self.grouping {
             Grouping::Timed { .. } => Grouping::Timed { last_edit: None },

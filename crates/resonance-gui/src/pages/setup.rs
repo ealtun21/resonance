@@ -50,7 +50,7 @@ const FEATURES: [(AdvancedFeature, &str); 5] = [
     ),
 ];
 
-fn feature_flag(prefs: &mut Prefs, feature: AdvancedFeature) -> &mut bool {
+const fn feature_flag(prefs: &mut Prefs, feature: AdvancedFeature) -> &mut bool {
     match feature {
         AdvancedFeature::Slope => &mut prefs.show_slope,
         AdvancedFeature::Scope => &mut prefs.show_scope,
@@ -830,7 +830,7 @@ fn switch(
 ) -> gpui::Stateful<gpui::Div> {
     let t = cx.theme();
     let set = Rc::new(set);
-    let by_label = set.clone();
+    let by_label = Rc::clone(&set);
     div()
         .id(SharedString::from(format!("{id}-row")))
         .debug_selector(move || id.into())

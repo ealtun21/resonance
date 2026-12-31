@@ -33,15 +33,15 @@ pub(crate) fn scheme(cx: &App) -> Scheme {
 }
 
 /// Modification time of the desktop's colour scheme file; a change means "look again".
+#[cfg(target_os = "linux")]
 pub(crate) fn source_mtime() -> Option<std::time::SystemTime> {
-    #[cfg(target_os = "linux")]
-    {
-        std::fs::metadata(kde::path()?).ok()?.modified().ok()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
-    }
+    std::fs::metadata(kde::path()?).ok()?.modified().ok()
+}
+
+/// Only KDE has a colour scheme file to watch.
+#[cfg(not(target_os = "linux"))]
+pub(crate) const fn source_mtime() -> Option<std::time::SystemTime> {
+    None
 }
 
 #[cfg(target_os = "linux")]
@@ -153,7 +153,7 @@ fn system_accent() -> Option<Srgb> {
 
 /// Only KDE keeps its own answer; elsewhere the toolkit's appearance is authoritative.
 #[cfg(not(target_os = "linux"))]
-fn desktop_is_dark() -> Option<bool> {
+const fn desktop_is_dark() -> Option<bool> {
     None
 }
 

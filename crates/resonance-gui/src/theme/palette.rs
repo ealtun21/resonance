@@ -51,7 +51,7 @@ impl<T: Copy> Ramp<T> {
         Ramp::from_array(self.to_array().map(f))
     }
 
-    fn reversed(self) -> Self {
+    const fn reversed(self) -> Self {
         let mut steps = self.to_array();
         steps.reverse();
         Self::from_array(steps)
