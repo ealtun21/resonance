@@ -2,8 +2,9 @@
 //! install in the guest, run the agent, pull the report back.
 
 use crate::vm::{self, Guest};
-use crate::{Opts, repo_root, status};
-use anyhow::{Result, ensure};
+use crate::{Opts, remove_dir, repo_root, status};
+use anyhow::{Context, Result, ensure};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
@@ -11,8 +12,8 @@ use std::time::{Duration, Instant};
 const NAME: &str = "e2e-windows";
 const USER: &str = "Quickemu";
 
-fn base_dir() -> PathBuf {
-    vm::home().join("windows/base")
+fn base_dir() -> Result<PathBuf> {
+    Ok(vm::home()?.join("windows/base"))
 }
 
 fn stamp() -> Result<u64> {
@@ -24,7 +25,7 @@ fn stamp() -> Result<u64> {
 /// A run directory holding the quickemu conf, an overlay disk on the base
 /// image and a private copy of the UEFI variables.
 fn make_overlay(run: &Path) -> Result<()> {
-    let base = base_dir();
+    let base = base_dir()?;
     let disk = base.join("disk.qcow2");
     ensure!(
         disk.exists(),
@@ -136,10 +137,10 @@ fn lifecycle(g: &Guest, out: &Path) -> Result<bool> {
     Ok(ok)
 }
 
-pub fn run(o: &Opts) -> Result<ExitCode> {
-    let root = repo_root();
+pub(crate) fn run(o: &Opts) -> Result<ExitCode> {
+    let root = repo_root()?;
     let stamp = stamp()?;
-    let run_dir = vm::home().join(format!("windows/run-{stamp}"));
+    let run_dir = vm::home()?.join(format!("windows/run-{stamp}"));
     make_overlay(&run_dir)?;
     let out = root.join(format!("target/e2e/run-{stamp}/windows"));
     println!("windows: booting {}", run_dir.display());
@@ -156,7 +157,7 @@ pub fn run(o: &Opts) -> Result<ExitCode> {
             o.tier
         );
         if let Some(f) = &o.scenario {
-            agent.push_str(&format!(" --filter {f}"));
+            write!(agent, " --filter {f}")?;
         }
         if o.update_baseline {
             agent.push_str(" --update-baseline");
@@ -186,11 +187,11 @@ pub fn run(o: &Opts) -> Result<ExitCode> {
         println!(
             "guest kept running in {} (ssh key {})",
             run_dir.display(),
-            vm::ssh_key().display()
+            vm::ssh_key()?.display()
         );
     } else {
         g.shutdown("shutdown /s /t 0");
-        let _ = std::fs::remove_dir_all(&run_dir);
+        remove_dir(&run_dir);
     }
     result.map(|ok| {
         if ok {
@@ -207,11 +208,18 @@ const VIRTIO_URL: &str =
 const SCREAM_URL: &str =
     "https://github.com/duncanthrax/scream/releases/download/4.0/Scream4.0.zip";
 
+fn create_parent(file: &Path) -> Result<()> {
+    let dir = file
+        .parent()
+        .with_context(|| format!("{} has no parent directory", file.display()))?;
+    Ok(std::fs::create_dir_all(dir)?)
+}
+
 fn curl(url: &str, to: &Path) -> Result<()> {
     if to.exists() {
         return Ok(());
     }
-    std::fs::create_dir_all(to.parent().expect("has a parent"))?;
+    create_parent(to)?;
     let tmp = to.with_extension("part");
     ensure!(
         status(
@@ -227,9 +235,9 @@ fn curl(url: &str, to: &Path) -> Result<()> {
 }
 
 fn ensure_ssh_key() -> Result<String> {
-    let key = vm::ssh_key();
+    let key = vm::ssh_key()?;
     if !key.exists() {
-        std::fs::create_dir_all(key.parent().expect("has a parent"))?;
+        create_parent(&key)?;
         ensure!(
             status(
                 Command::new("ssh-keygen")
@@ -276,14 +284,14 @@ fn run_as_system(
 /// Install Windows 10 LTSC unattended under quickemu, then provision it (SSH is
 /// installed by the answer file): build tools, rust, Scream with a locally
 /// signed catalog, a warm source/build cache. The result is `windows/base`.
-pub fn image() -> Result<ExitCode> {
-    let base = base_dir();
+pub(crate) fn image() -> Result<ExitCode> {
+    let base = base_dir()?;
     if base.join("disk.qcow2").exists() {
         println!("windows base image is up to date: {}", base.display());
         return Ok(ExitCode::SUCCESS);
     }
-    let root = repo_root();
-    let home = vm::home();
+    let root = repo_root()?;
+    let home = vm::home()?;
     let pubkey = ensure_ssh_key()?;
     let dl = home.join("downloads");
     let (iso, virtio) = (dl.join("windows-10-ltsc.iso"), dl.join("virtio-win.iso"));
@@ -295,7 +303,7 @@ pub fn image() -> Result<ExitCode> {
     curl(VIRTIO_URL, &virtio)?;
 
     let build = home.join("windows/image-build");
-    let _ = std::fs::remove_dir_all(&build);
+    remove_dir(&build);
     let vmdir = build.join(NAME);
     std::fs::create_dir_all(&vmdir)?;
     // Answer file carrying our ssh key, packed as the ISO quickemu attaches as `unattended.iso`.
@@ -374,7 +382,7 @@ pub fn image() -> Result<ExitCode> {
     std::fs::create_dir_all(&base)?;
     std::fs::rename(vmdir.join("disk.qcow2"), base.join("disk.qcow2"))?;
     std::fs::copy(vmdir.join("OVMF_VARS.fd"), base.join("OVMF_VARS.fd"))?;
-    let _ = std::fs::remove_dir_all(&build);
+    remove_dir(&build);
     println!("windows image: ready at {}", base.display());
     Ok(ExitCode::SUCCESS)
 }
