@@ -25,11 +25,17 @@ use anyhow::Result;
 use std::{sync::Arc, thread::JoinHandle};
 
 /// Default channel count when nothing overrides it (stereo).
-pub const CHANNELS: usize = 2;
+pub(crate) const CHANNELS: usize = 2;
 /// Target sample rate for the DSP chain. Backends negotiate this with the
 /// system and may fall back to whatever the device offers.
-#[allow(dead_code)] // pipewire backend + stub use it; macOS reads device rate live
-pub const SAMPLE_RATE: u32 = 48_000;
+#[cfg_attr(
+    all(any(target_os = "macos", target_os = "windows"), not(test)),
+    expect(
+        dead_code,
+        reason = "macOS reads the device rate live and on Windows the APO owns the DSP"
+    )
+)]
+pub(crate) const SAMPLE_RATE: u32 = 48_000;
 
 /// The channel count Resonance processes. Defaults to [`CHANNELS`] (stereo) and
 /// can be overridden with `RESONANCE_CHANNELS` (1..=64) — the manual override for
@@ -39,8 +45,7 @@ pub const SAMPLE_RATE: u32 = 48_000;
 /// its ports/scratch to it *and* the daemon builds its shadow chain at the same
 /// count, so a `ReplaceChain` from the daemon can never hand the RT thread a
 /// chain whose channel count disagrees with the live ports.
-#[allow(dead_code)] // unused on Windows (APO owns the DSP + its own width)
-pub fn target_channels() -> usize {
+pub(crate) fn target_channels() -> usize {
     std::env::var("RESONANCE_CHANNELS")
         .ok()
         .and_then(|s| s.trim().parse::<usize>().ok())
@@ -48,7 +53,7 @@ pub fn target_channels() -> usize {
         .unwrap_or(CHANNELS)
 }
 /// Capacity of the spectrum SPSC ring buffer (mono `f32` samples).
-pub const SPECTRUM_BUF: usize = 8192;
+pub(crate) const SPECTRUM_BUF: usize = 8192;
 
 // ── Platform backends ────────────────────────────────────────────────────────
 
@@ -86,7 +91,7 @@ mod win_measure;
 #[cfg(target_os = "windows")]
 pub(crate) mod win_sinks;
 #[cfg(target_os = "windows")]
-pub use win_measure::measure_loopback;
+pub(crate) use win_measure::measure_loopback;
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 mod stub;
@@ -101,7 +106,7 @@ use stub as backend;
 /// Not defined on Windows: there's no daemon-side backend there (the APO owns
 /// the DSP), so nothing constructs or spawns it.
 #[cfg(not(target_os = "windows"))]
-pub struct BackendCtx {
+pub(crate) struct BackendCtx {
     /// IPC → RT: chain-mutating commands.
     pub cmd_rx: rtrb::Consumer<AudioCommand>,
     /// RT → IPC: post-DSP mono samples for the spectrum view.
@@ -132,7 +137,7 @@ pub struct BackendCtx {
 /// Returns a `JoinHandle` so the daemon's `main` can wait on shutdown. Not
 /// present on Windows (the APO owns the DSP; `main.rs` skips it there).
 #[cfg(not(target_os = "windows"))]
-pub fn spawn(ctx: BackendCtx) -> Result<JoinHandle<()>> {
+pub(crate) fn spawn(ctx: BackendCtx) -> Result<JoinHandle<()>> {
     backend::spawn(ctx)
 }
 
@@ -140,7 +145,11 @@ pub fn spawn(ctx: BackendCtx) -> Result<JoinHandle<()>> {
 
 /// Apply a `AudioCommand` to the live `ProcessorChain` from the RT thread.
 /// Shared by every backend so the command-dispatch logic stays in one place.
-pub fn apply_command(chain: &mut ProcessorChain, cmd: AudioCommand) {
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "an update that fails leaves the band without the edit, and the RT thread has nowhere to report it"
+)]
+pub(crate) fn apply_command(chain: &mut ProcessorChain, cmd: AudioCommand) {
     use resonance_dsp::filter::ApoFilter;
     match cmd {
         AudioCommand::SetPower(on) => chain.enabled = on,

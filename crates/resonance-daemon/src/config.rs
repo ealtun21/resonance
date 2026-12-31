@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 /// A saved chain state. Mirrors the tunable parts of `DaemonState`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct Profile {
+pub(crate) struct Profile {
     pub preamp_db: f64,
     pub enabled: bool,
     pub effects: EffectsState,
@@ -39,7 +39,7 @@ pub struct Profile {
 
 /// The persisted slice of the convolution stage: enough to restore it from disk.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct ConvolutionProfile {
+pub(crate) struct ConvolutionProfile {
     /// Source WAV path.
     pub path: String,
     /// False = keep the IR loaded but bypassed.
@@ -48,7 +48,7 @@ pub struct ConvolutionProfile {
 
 impl Profile {
     /// Capture the current daemon state into a profile.
-    pub fn from_state(s: &DaemonState) -> Self {
+    pub(crate) fn from_state(s: &DaemonState) -> Self {
         Self {
             preamp_db: s.preamp_db,
             enabled: s.enabled,
@@ -64,13 +64,13 @@ impl Profile {
     }
 
     /// Read a named profile from the config dir.
-    pub fn load(name: &str) -> Result<Self, String> {
+    pub(crate) fn load(name: &str) -> Result<Self, String> {
         load_profile(name)
     }
 
     /// Convert a parsed preset (`.fac` / APO `.txt`) into a saveable profile.
     /// The chain starts enabled; effect intensities/bands carry over verbatim.
-    pub fn from_preset(p: &Preset) -> Self {
+    pub(crate) fn from_preset(p: &Preset) -> Self {
         let bands = p
             .bands
             .iter()
@@ -127,7 +127,7 @@ impl Profile {
     }
 
     /// Build a processing chain from this profile at the given format.
-    pub fn into_chain(self, channels: usize, sample_rate: f64) -> ProcessorChain {
+    pub(crate) fn into_chain(self, channels: usize, sample_rate: f64) -> ProcessorChain {
         let mut builder = ProcessorChain::builder()
             .channels(channels)
             .sample_rate(sample_rate)
@@ -179,7 +179,7 @@ impl Profile {
 
 /// Platform-aware config dir. Re-exported through the daemon to keep callers
 /// simple — defers to the shared `resonance_ipc::paths::config_dir`.
-pub fn config_dir() -> PathBuf {
+pub(crate) fn config_dir() -> PathBuf {
     resonance_ipc::paths::config_dir()
 }
 
@@ -195,7 +195,7 @@ fn profile_path(name: &str) -> PathBuf {
 }
 
 /// The name a profile goes by once stored, as [`list_profiles`] reports it.
-pub fn stored_name(name: &str) -> String {
+pub(crate) fn stored_name(name: &str) -> String {
     let safe = sanitize_name(name);
     if safe.is_empty() {
         "_".to_string()
@@ -206,7 +206,7 @@ pub fn stored_name(name: &str) -> String {
 
 /// Clamp a preamp value to a sane dB range, mapping non-finite to 0 dB.
 /// `f64::clamp` would propagate NaN, so the finite check must come first.
-fn sane_preamp(db: f64) -> f64 {
+const fn sane_preamp(db: f64) -> f64 {
     if db.is_finite() {
         db.clamp(-60.0, 24.0)
     } else {
@@ -233,14 +233,14 @@ fn known_sinks_path() -> PathBuf {
 
 // ── Profile I/O ──────────────────────────────────────────────────────────────
 
-pub fn save_profile(name: &str, profile: &Profile) -> Result<(), String> {
+pub(crate) fn save_profile(name: &str, profile: &Profile) -> Result<(), String> {
     let dir = profiles_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let toml = toml::to_string_pretty(profile).map_err(|e| e.to_string())?;
     write_atomic(&profile_path(name), &toml)
 }
 
-pub fn load_profile(name: &str) -> Result<Profile, String> {
+pub(crate) fn load_profile(name: &str) -> Result<Profile, String> {
     let content = std::fs::read_to_string(profile_path(name))
         .map_err(|e| format!("profile '{name}': {e}"))?;
     toml::from_str(&content).map_err(|e| e.to_string())
@@ -248,22 +248,22 @@ pub fn load_profile(name: &str) -> Result<Profile, String> {
 
 /// Read a profile from an arbitrary `.toml` path (our own export format), used
 /// when importing/exporting outside the managed profiles directory.
-pub fn load_profile_file(path: &str) -> Result<Profile, String> {
+pub(crate) fn load_profile_file(path: &str) -> Result<Profile, String> {
     let content = std::fs::read_to_string(path).map_err(|e| format!("read '{path}': {e}"))?;
     toml::from_str(&content).map_err(|e| format!("parse '{path}': {e}"))
 }
 
 /// Serialise a profile to our `.toml` format and write it to an arbitrary path.
-pub fn export_profile_file(path: &str, profile: &Profile) -> Result<(), String> {
+pub(crate) fn export_profile_file(path: &str, profile: &Profile) -> Result<(), String> {
     let toml = toml::to_string_pretty(profile).map_err(|e| e.to_string())?;
     std::fs::write(path, toml).map_err(|e| format!("write '{path}': {e}"))
 }
 
-pub fn delete_profile(name: &str) -> Result<(), String> {
+pub(crate) fn delete_profile(name: &str) -> Result<(), String> {
     std::fs::remove_file(profile_path(name)).map_err(|e| format!("profile '{name}': {e}"))
 }
 
-pub fn rename_profile(from: &str, to: &str) -> Result<(), String> {
+pub(crate) fn rename_profile(from: &str, to: &str) -> Result<(), String> {
     let to = sanitize_name(to);
     if to.is_empty() {
         return Err("new name is empty".to_string());
@@ -281,14 +281,14 @@ pub fn rename_profile(from: &str, to: &str) -> Result<(), String> {
 
 /// Reduce an arbitrary string to a safe single-segment profile name (no path
 /// separators, no surrounding whitespace).
-pub fn sanitize_name(name: &str) -> String {
+pub(crate) fn sanitize_name(name: &str) -> String {
     name.trim()
         .replace(['/', '\\'], "_")
         .trim_matches('.')
         .to_string()
 }
 
-pub fn list_profiles() -> Vec<String> {
+pub(crate) fn list_profiles() -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(profiles_dir()) else {
         return Vec::new();
     };
@@ -308,38 +308,38 @@ pub fn list_profiles() -> Vec<String> {
 // ── Mappings (output node.name → profile name) ───────────────────────────────
 
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
-pub struct Mappings {
+pub(crate) struct Mappings {
     #[serde(default)]
     pub mappings: BTreeMap<String, String>,
 }
 
 impl Mappings {
-    pub fn load() -> Self {
+    pub(crate) fn load() -> Self {
         std::fs::read_to_string(mappings_path())
             .ok()
             .and_then(|c| toml::from_str(&c).ok())
             .unwrap_or_default()
     }
 
-    pub fn save(&self) -> Result<(), String> {
+    pub(crate) fn save(&self) -> Result<(), String> {
         std::fs::create_dir_all(config_dir()).map_err(|e| e.to_string())?;
         let toml = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
         write_atomic(&mappings_path(), &toml)
     }
 
-    pub fn get(&self, output: &str) -> Option<&str> {
+    pub(crate) fn get(&self, output: &str) -> Option<&str> {
         self.mappings.get(output).map(String::as_str)
     }
 
-    pub fn set(&mut self, output: String, profile: String) {
+    pub(crate) fn set(&mut self, output: String, profile: String) {
         self.mappings.insert(output, profile);
     }
 
-    pub fn remove(&mut self, output: &str) {
+    pub(crate) fn remove(&mut self, output: &str) {
         self.mappings.remove(output);
     }
 
-    pub fn list(&self) -> Vec<(String, String)> {
+    pub(crate) fn list(&self) -> Vec<(String, String)> {
         self.mappings
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
@@ -355,20 +355,20 @@ impl Mappings {
 // sink we have ever observed; clients merge it in so labels and mappings survive
 // a device being removed and reconnected.
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
-pub struct KnownSinks {
+pub(crate) struct KnownSinks {
     #[serde(default)]
     pub devices: BTreeMap<String, String>,
 }
 
 impl KnownSinks {
-    pub fn load() -> Self {
+    pub(crate) fn load() -> Self {
         std::fs::read_to_string(known_sinks_path())
             .ok()
             .and_then(|c| toml::from_str(&c).ok())
             .unwrap_or_default()
     }
 
-    pub fn save(&self) -> Result<(), String> {
+    pub(crate) fn save(&self) -> Result<(), String> {
         std::fs::create_dir_all(config_dir()).map_err(|e| e.to_string())?;
         let toml = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
         write_atomic(&known_sinks_path(), &toml)
@@ -376,7 +376,7 @@ impl KnownSinks {
 
     /// Record a `node.name → description`. Returns true if it added or changed an
     /// entry (so the caller can skip writing the file when nothing changed).
-    pub fn remember(&mut self, name: String, desc: String) -> bool {
+    pub(crate) fn remember(&mut self, name: String, desc: String) -> bool {
         if desc.is_empty() {
             return false;
         }
@@ -389,7 +389,7 @@ impl KnownSinks {
         }
     }
 
-    pub fn list(&self) -> Vec<(String, String)> {
+    pub(crate) fn list(&self) -> Vec<(String, String)> {
         self.devices
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))

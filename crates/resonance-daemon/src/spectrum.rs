@@ -30,7 +30,7 @@ impl SpectrumEnvelope {
     /// delivery never trips it.
     const STARVE_TICKS: u32 = 16;
 
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             bins: [0.0; BINS],
             starved_ticks: 0,
@@ -38,7 +38,7 @@ impl SpectrumEnvelope {
     }
 
     /// Record whether the ring delivered new samples since the last tick.
-    fn note_feed(&mut self, got_new: bool) {
+    const fn note_feed(&mut self, got_new: bool) {
         if got_new {
             self.starved_ticks = 0;
         } else {
@@ -48,7 +48,7 @@ impl SpectrumEnvelope {
 
     /// The ring has been silent long enough that re-FFTing it would just hold a
     /// constant (frozen) spectrum.
-    fn starved(&self) -> bool {
+    const fn starved(&self) -> bool {
         self.starved_ticks >= Self::STARVE_TICKS
     }
 
@@ -105,7 +105,7 @@ impl SpectrumEnvelope {
 
 /// Drains the spectrum ring buffer periodically, computes FFT-based band energies,
 /// and publishes normalised bins to `SharedState`.
-pub async fn run(mut rx: rtrb::Consumer<f32>, state: SharedState) {
+pub(crate) async fn run(mut rx: rtrb::Consumer<f32>, state: SharedState) {
     let mut planner = FftPlanner::<f32>::new();
     let fft = planner.plan_fft_forward(FFT_SIZE);
 
@@ -137,7 +137,9 @@ pub async fn run(mut rx: rtrb::Consumer<f32>, state: SharedState) {
         drained.clear();
         for _ in 0..available {
             if let Ok(s) = rx.pop() {
-                buf[write_pos % FFT_SIZE] = s;
+                if let Some(slot) = buf.get_mut(write_pos % FFT_SIZE) {
+                    *slot = s;
+                }
                 write_pos += 1;
                 drained.push(s);
             }
@@ -147,7 +149,7 @@ pub async fn run(mut rx: rtrb::Consumer<f32>, state: SharedState) {
         // Mirror the fresh samples into the rolling capture buffer that backs
         // `CaptureOutput` (the `resonance verify` harness). One lock per tick.
         if !drained.is_empty() {
-            let mut inner = state.0.lock().unwrap();
+            let mut inner = state.lock();
             let cap = &mut inner.capture;
             for &s in &drained {
                 if cap.len() == crate::state::CAPTURE_BUF {
@@ -167,7 +169,7 @@ pub async fn run(mut rx: rtrb::Consumer<f32>, state: SharedState) {
         // Use the live chain rate so bins are labelled correctly at 44.1k etc.
         // (was hardcoded 48k → ~9% bin-frequency error on a 44.1k device).
         let (sr, watching) = {
-            let inner = state.0.lock().unwrap();
+            let inner = state.lock();
             let watching = inner
                 .last_poll
                 .is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
@@ -192,9 +194,9 @@ pub async fn run(mut rx: rtrb::Consumer<f32>, state: SharedState) {
         }
 
         let start = write_pos % FFT_SIZE;
-        for (i, slot) in fft_buf.iter_mut().enumerate() {
-            let sample_idx = (start + i) % FFT_SIZE;
-            *slot = Complex::new(buf[sample_idx] * window[i], 0.0);
+        let oldest_first = buf.iter().cycle().skip(start);
+        for ((slot, &s), &w) in fft_buf.iter_mut().zip(oldest_first).zip(&window) {
+            *slot = Complex::new(s * w, 0.0);
         }
 
         fft.process(&mut fft_buf);
@@ -202,7 +204,7 @@ pub async fn run(mut rx: rtrb::Consumer<f32>, state: SharedState) {
         let hz_per_bin = sr / FFT_SIZE as f64;
         let norm = 2.0 / FFT_SIZE as f32;
 
-        for (m, c) in half_mags.iter_mut().zip(fft_buf[..FFT_SIZE / 2].iter()) {
+        for (m, c) in half_mags.iter_mut().zip(&fft_buf) {
             *m = c.norm() * norm;
         }
         let mags = fold_to_bands(&half_mags, hz_per_bin, &edges);
@@ -236,17 +238,16 @@ fn fold_to_bands(mags: &[f32], hz_per_bin: f64, edges: &[f64]) -> [f32; BINS] {
     if mags.is_empty() || !hz_per_bin.is_finite() || hz_per_bin <= 0.0 {
         return out;
     }
-    for (b, slot) in out.iter_mut().enumerate() {
-        let (lo, hi) = (edges[b], edges[b + 1]);
+    for (slot, band) in out.iter_mut().zip(edges.windows(2)) {
+        let &[lo, hi] = band else { continue };
         // FFT bins whose centre falls in [lo, hi): k in [ceil(lo/step), ceil(hi/step)).
         // ceil(lo/step) >= 1 here (lo >= FREQ_MIN >= step at these rates) so DC is
         // never included.
         let k_start = (lo / hz_per_bin).ceil() as usize;
         let k_end = ((hi / hz_per_bin).ceil() as usize).min(mags.len());
-        *slot = if k_start < k_end {
-            mags[k_start..k_end].iter().copied().fold(0.0, f32::max)
-        } else {
-            interp_mag(mags, (lo * hi).sqrt() / hz_per_bin)
+        *slot = match mags.get(k_start..k_end) {
+            Some(bins) if !bins.is_empty() => bins.iter().copied().fold(0.0, f32::max),
+            _ => interp_mag(mags, (lo * hi).sqrt() / hz_per_bin),
         };
     }
     out
