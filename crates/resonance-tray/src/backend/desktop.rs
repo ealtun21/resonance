@@ -41,6 +41,10 @@ enum UserEvent {
 /// other platforms use wouldn't be visible here. Power state stays visible
 /// through the checkable "Power" menu item and the tooltip text.
 #[cfg(target_os = "macos")]
+#[expect(
+    clippy::expect_used,
+    reason = "from_rgba only rejects a buffer that is not width * height * 4 bytes, and the decoder returns exactly that"
+)]
 fn to_icon(_model: &MenuModel) -> Icon {
     let i = icons::template();
     Icon::from_rgba(i.rgba, i.width, i.height).expect("tray icon rgba is valid")
