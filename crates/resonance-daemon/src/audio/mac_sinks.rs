@@ -29,7 +29,12 @@
 //! master control that tracks the System Settings slider); devices that don't
 //! expose it fall back to the per-channel `kAudioDevicePropertyVolumeScalar`.
 
-use crate::state::SinkCtl;
+#![expect(
+    unsafe_code,
+    reason = "every call here is a CoreAudio HAL function, and those are unsafe to call"
+)]
+
+use crate::state::{SinkCtl, lock};
 use objc2_core_audio::{
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectHasProperty,
     AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyElement,
@@ -66,7 +71,7 @@ const VIRTUAL_MASTER_VOLUME: AudioObjectPropertySelector = 0x766d_7663;
 const TAP_DEVICE_NAME: &str = super::system_tap::TAP_DEVICE_NAME;
 
 /// Build a property address on a given scope + element.
-fn address(
+const fn address(
     selector: AudioObjectPropertySelector,
     scope: AudioObjectPropertyScope,
     element: AudioObjectPropertyElement,
@@ -85,7 +90,7 @@ fn device_ids() -> Vec<AudioObjectID> {
         kAudioObjectPropertyScopeGlobal,
         kAudioObjectPropertyElementMain,
     );
-    let addr_ptr = NonNull::new(std::ptr::from_mut(&mut addr)).unwrap();
+    let addr_ptr = NonNull::from(&mut addr);
     let mut size: u32 = 0;
     // SAFETY: system object + valid stack pointers; queries the array byte size.
     let st = unsafe {
@@ -94,7 +99,7 @@ fn device_ids() -> Vec<AudioObjectID> {
             addr_ptr,
             0,
             std::ptr::null(),
-            NonNull::new(std::ptr::from_mut(&mut size)).unwrap(),
+            NonNull::from(&mut size),
         )
     };
     if st != 0 || size == 0 {
@@ -110,8 +115,8 @@ fn device_ids() -> Vec<AudioObjectID> {
             addr_ptr,
             0,
             std::ptr::null(),
-            NonNull::new(std::ptr::from_mut(&mut io)).unwrap(),
-            NonNull::new(ids.as_mut_ptr().cast::<c_void>()).unwrap(),
+            NonNull::from(&mut io),
+            NonNull::from(ids.as_mut_slice()).cast::<c_void>(),
         )
     };
     if st == 0 { ids } else { Vec::new() }
@@ -126,17 +131,11 @@ fn output_channel_count(dev: AudioObjectID) -> usize {
         kAudioObjectPropertyScopeOutput,
         kAudioObjectPropertyElementMain,
     );
-    let addr_ptr = NonNull::new(std::ptr::from_mut(&mut addr)).unwrap();
+    let addr_ptr = NonNull::from(&mut addr);
     let mut size: u32 = 0;
     // SAFETY: valid stack pointers; queries the buffer-list byte size.
     let st = unsafe {
-        AudioObjectGetPropertyDataSize(
-            dev,
-            addr_ptr,
-            0,
-            std::ptr::null(),
-            NonNull::new(std::ptr::from_mut(&mut size)).unwrap(),
-        )
+        AudioObjectGetPropertyDataSize(dev, addr_ptr, 0, std::ptr::null(), NonNull::from(&mut size))
     };
     if st != 0 || (size as usize) < std::mem::size_of::<AudioBufferList>() {
         return 0;
@@ -156,8 +155,8 @@ fn output_channel_count(dev: AudioObjectID) -> usize {
             addr_ptr,
             0,
             std::ptr::null(),
-            NonNull::new(std::ptr::from_mut(&mut io)).unwrap(),
-            NonNull::new(raw.as_mut_ptr().cast::<c_void>()).unwrap(),
+            NonNull::from(&mut io),
+            NonNull::from(raw.as_mut_slice()).cast::<c_void>(),
         )
     };
     if st != 0 {
@@ -190,11 +189,11 @@ fn read_cfstring(
     let st = unsafe {
         AudioObjectGetPropertyData(
             dev,
-            NonNull::new(std::ptr::from_mut(&mut addr)).unwrap(),
+            NonNull::from(&mut addr),
             0,
             std::ptr::null(),
-            NonNull::new(std::ptr::from_mut(&mut size)).unwrap(),
-            NonNull::new(std::ptr::from_mut(&mut ptr).cast::<c_void>()).unwrap(),
+            NonNull::from(&mut size),
+            NonNull::from(&mut ptr).cast::<c_void>(),
         )
     };
     if st != 0 || ptr.is_null() {
@@ -214,7 +213,7 @@ fn read_f32(
     element: AudioObjectPropertyElement,
 ) -> Option<f32> {
     let mut addr = address(selector, scope, element);
-    let addr_ptr = NonNull::new(std::ptr::from_mut(&mut addr)).unwrap();
+    let addr_ptr = NonNull::from(&mut addr);
     // SAFETY: address is a valid stack pointer for the query.
     if !unsafe { AudioObjectHasProperty(dev, addr_ptr) } {
         return None;
@@ -228,8 +227,8 @@ fn read_f32(
             addr_ptr,
             0,
             std::ptr::null(),
-            NonNull::new(std::ptr::from_mut(&mut size)).unwrap(),
-            NonNull::new(std::ptr::from_mut(&mut value).cast::<c_void>()).unwrap(),
+            NonNull::from(&mut size),
+            NonNull::from(&mut value).cast::<c_void>(),
         )
     };
     (st == 0).then_some(value)
@@ -243,7 +242,7 @@ fn read_u32(
     element: AudioObjectPropertyElement,
 ) -> Option<u32> {
     let mut addr = address(selector, scope, element);
-    let addr_ptr = NonNull::new(std::ptr::from_mut(&mut addr)).unwrap();
+    let addr_ptr = NonNull::from(&mut addr);
     // SAFETY: address is a valid stack pointer for the query.
     if !unsafe { AudioObjectHasProperty(dev, addr_ptr) } {
         return None;
@@ -257,8 +256,8 @@ fn read_u32(
             addr_ptr,
             0,
             std::ptr::null(),
-            NonNull::new(std::ptr::from_mut(&mut size)).unwrap(),
-            NonNull::new(std::ptr::from_mut(&mut value).cast::<c_void>()).unwrap(),
+            NonNull::from(&mut size),
+            NonNull::from(&mut value).cast::<c_void>(),
         )
     };
     (st == 0).then_some(value)
@@ -274,7 +273,7 @@ fn write_f32(
     mut value: f32,
 ) -> bool {
     let mut addr = address(selector, scope, element);
-    let addr_ptr = NonNull::new(std::ptr::from_mut(&mut addr)).unwrap();
+    let addr_ptr = NonNull::from(&mut addr);
     // SAFETY: address is a valid stack pointer for the query.
     if !unsafe { AudioObjectHasProperty(dev, addr_ptr) } {
         return false;
@@ -287,7 +286,7 @@ fn write_f32(
             0,
             std::ptr::null(),
             std::mem::size_of::<f32>() as u32,
-            NonNull::new(std::ptr::from_mut(&mut value).cast::<c_void>()).unwrap(),
+            NonNull::from(&mut value).cast::<c_void>(),
         )
     };
     st == 0
@@ -303,7 +302,7 @@ fn write_u32(
     mut value: u32,
 ) -> bool {
     let mut addr = address(selector, scope, element);
-    let addr_ptr = NonNull::new(std::ptr::from_mut(&mut addr)).unwrap();
+    let addr_ptr = NonNull::from(&mut addr);
     // SAFETY: address is a valid stack pointer for the query.
     if !unsafe { AudioObjectHasProperty(dev, addr_ptr) } {
         return false;
@@ -316,7 +315,7 @@ fn write_u32(
             0,
             std::ptr::null(),
             std::mem::size_of::<u32>() as u32,
-            NonNull::new(std::ptr::from_mut(&mut value).cast::<c_void>()).unwrap(),
+            NonNull::from(&mut value).cast::<c_void>(),
         )
     };
     st == 0
@@ -447,13 +446,13 @@ fn device_by_uid(uid: &str) -> Option<(AudioObjectID, usize)> {
 /// a matching device was found and the write succeeded. Control-plane entry
 /// point (used by the `--set-sink` debug mode); needs no TCC.
 #[must_use]
-pub fn set_volume_by_uid(uid: &str, volume: f64) -> bool {
+pub(crate) fn set_volume_by_uid(uid: &str, volume: f64) -> bool {
     device_by_uid(uid).is_some_and(|(dev, ch)| set_volume(dev, ch, volume))
 }
 
 /// Set an output device's mute by UID. Returns whether it was found + applied.
 #[must_use]
-pub fn set_mute_by_uid(uid: &str, muted: bool) -> bool {
+pub(crate) fn set_mute_by_uid(uid: &str, muted: bool) -> bool {
     device_by_uid(uid).is_some_and(|(dev, ch)| set_mute(dev, ch, muted))
 }
 
@@ -461,7 +460,7 @@ pub fn set_mute_by_uid(uid: &str, muted: bool) -> bool {
 /// `name` = device UID (stable identity); `description` = human-readable name.
 /// Sorted by description then name for a stable UI order.
 #[must_use]
-pub fn enumerate_output_sinks() -> Vec<SinkVolume> {
+pub(crate) fn enumerate_output_sinks() -> Vec<SinkVolume> {
     let mut sinks: Vec<SinkVolume> = device_ids()
         .into_iter()
         .filter_map(|dev| {
@@ -519,7 +518,7 @@ fn overlay_pending(sinks: &mut [SinkVolume], pending: &HashMap<String, (f64, boo
 /// device volume/mute each cycle (source of truth for external changes) with any
 /// just-set optimistic values overlaid until the read-back catches up. Exits
 /// when the daemon drops the receiver. Needs no TCC (device volume only).
-pub fn spawn_sink_enumeration(
+pub(super) fn spawn_sink_enumeration(
     sinks_vol_tx: tokio::sync::mpsc::UnboundedSender<Vec<SinkVolume>>,
     pending: Arc<Mutex<HashMap<String, (f64, bool)>>>,
 ) {
@@ -529,7 +528,7 @@ pub fn spawn_sink_enumeration(
             loop {
                 let mut sinks = enumerate_output_sinks();
                 {
-                    let mut p = pending.lock().unwrap();
+                    let mut p = lock(&pending);
                     overlay_pending(&mut sinks, &p);
                     // Drop pending hints the device has now agreed with, so a
                     // later external change isn't masked by a stale optimistic
@@ -556,7 +555,7 @@ pub fn spawn_sink_enumeration(
 /// UID. On a successful write, records the value in `pending` so the enumeration
 /// thread reflects it before the next read-back. Exits on sender drop. Needs no
 /// TCC. Applies exactly the client's perceptual `0..1` scalar — NO cube.
-pub fn spawn_sink_control(
+pub(super) fn spawn_sink_control(
     sink_ctl_rx: std::sync::mpsc::Receiver<SinkCtl>,
     pending: Arc<Mutex<HashMap<String, (f64, bool)>>>,
 ) {
@@ -569,7 +568,7 @@ pub fn spawn_sink_control(
                         let v = volume.clamp(0.0, 1.0);
                         if let Some((dev, ch)) = device_by_uid(&name) {
                             if set_volume(dev, ch, v) {
-                                let mut p = pending.lock().unwrap();
+                                let mut p = lock(&pending);
                                 let e = p.entry(name).or_insert((v, read_mute(dev, ch)));
                                 e.0 = v;
                             }
@@ -578,7 +577,7 @@ pub fn spawn_sink_control(
                     SinkCtl::SetMute { name, muted } => {
                         if let Some((dev, ch)) = device_by_uid(&name) {
                             if set_mute(dev, ch, muted) {
-                                let mut p = pending.lock().unwrap();
+                                let mut p = lock(&pending);
                                 let e = p
                                     .entry(name)
                                     .or_insert((read_volume(dev, ch).unwrap_or(1.0), muted));
