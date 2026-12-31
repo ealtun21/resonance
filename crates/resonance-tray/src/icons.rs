@@ -4,12 +4,16 @@
 
 const ICON_PNG: &[u8] = include_bytes!("../assets/icon-64.png");
 
-pub struct IconRgba {
+pub(crate) struct IconRgba {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the PNG is compiled in, and the unit tests decode it"
+)]
 fn decode() -> IconRgba {
     let img = image::load_from_memory(ICON_PNG)
         .expect("embedded tray icon PNG must decode")
@@ -26,7 +30,7 @@ fn decode() -> IconRgba {
 /// the active/bypassed color distinction doesn't apply under a template icon).
 #[cfg(not(target_os = "macos"))]
 #[must_use]
-pub fn active() -> IconRgba {
+pub(crate) fn active() -> IconRgba {
     decode()
 }
 
@@ -34,16 +38,14 @@ pub fn active() -> IconRgba {
 /// state. Windows/Linux only — see [`active`].
 #[cfg(not(target_os = "macos"))]
 #[must_use]
-pub fn bypassed() -> IconRgba {
+pub(crate) fn bypassed() -> IconRgba {
     let mut icon = decode();
     for px in icon.rgba.chunks_exact_mut(4) {
+        let [r, g, b, _alpha] = px else { continue };
         // Rec.601 luma, then dim to 60%.
-        let luma =
-            (0.299 * f32::from(px[0]) + 0.587 * f32::from(px[1]) + 0.114 * f32::from(px[2])) * 0.6;
+        let luma = (0.299 * f32::from(*r) + 0.587 * f32::from(*g) + 0.114 * f32::from(*b)) * 0.6;
         let v = luma.round().clamp(0.0, 255.0) as u8;
-        px[0] = v;
-        px[1] = v;
-        px[2] = v;
+        (*r, *g, *b) = (v, v, v);
     }
     icon
 }
@@ -56,16 +58,14 @@ pub fn bypassed() -> IconRgba {
 /// the sole caller (tests also run it on every platform).
 #[cfg(any(target_os = "macos", test))]
 #[must_use]
-pub fn template() -> IconRgba {
+pub(crate) fn template() -> IconRgba {
     let mut icon = decode();
     for px in icon.rgba.chunks_exact_mut(4) {
-        let luma = (0.299 * f32::from(px[0]) + 0.587 * f32::from(px[1]) + 0.114 * f32::from(px[2]))
-            / 255.0;
+        let [r, g, b, alpha] = px else { continue };
+        let luma = (0.299 * f32::from(*r) + 0.587 * f32::from(*g) + 0.114 * f32::from(*b)) / 255.0;
         let t = ((luma - 0.2) / 0.18).clamp(0.0, 1.0);
-        px[3] = (f32::from(px[3]) * t * t * (3.0 - 2.0 * t)).round() as u8;
-        px[0] = 0;
-        px[1] = 0;
-        px[2] = 0;
+        *alpha = (f32::from(*alpha) * t * t * (3.0 - 2.0 * t)).round() as u8;
+        (*r, *g, *b) = (0, 0, 0);
     }
     icon
 }

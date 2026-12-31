@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// One block's worth of measurements, produced on the RT thread.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Sample {
+pub(crate) struct Sample {
     pub in_peak: f32,
     pub out_peak: f32,
     pub in_rms: f32,
@@ -18,7 +18,7 @@ pub struct Sample {
 }
 
 #[derive(Default)]
-pub struct AtomicMeters {
+pub(crate) struct AtomicMeters {
     in_peak: AtomicU32,
     out_peak: AtomicU32,
     in_rms: AtomicU32,
@@ -47,13 +47,13 @@ pub struct AtomicMeters {
 
 impl AtomicMeters {
     /// Record the live DSP sample rate (RT thread). Cheap relaxed store.
-    pub fn set_sample_rate(&self, hz: f64) {
+    pub(crate) fn set_sample_rate(&self, hz: f64) {
         self.live_sample_rate
             .store(hz.round().max(0.0) as u32, Ordering::Relaxed);
     }
 
     /// The live DSP sample rate in Hz, or `None` if no backend has reported one.
-    pub fn sample_rate(&self) -> Option<f64> {
+    pub(crate) fn sample_rate(&self) -> Option<f64> {
         match self.live_sample_rate.load(Ordering::Relaxed) {
             0 => None,
             hz => Some(f64::from(hz)),
@@ -61,13 +61,13 @@ impl AtomicMeters {
     }
 
     /// Record the live capture-side rate (RT thread / stream setup).
-    pub fn set_capture_rate(&self, hz: f64) {
+    pub(crate) fn set_capture_rate(&self, hz: f64) {
         self.live_capture_rate
             .store(hz.round().max(0.0) as u32, Ordering::Relaxed);
     }
 
     /// The live capture rate in Hz, or `None` if no backend has reported one.
-    pub fn capture_rate(&self) -> Option<f64> {
+    pub(crate) fn capture_rate(&self) -> Option<f64> {
         match self.live_capture_rate.load(Ordering::Relaxed) {
             0 => None,
             hz => Some(f64::from(hz)),
@@ -75,16 +75,18 @@ impl AtomicMeters {
     }
 
     /// Record the live channel count the RT path is running at (RT thread).
-    /// Only the `PipeWire` backend follows the device channel count, so this writer
-    /// is unused on macOS/Windows (their backends are stereo-bounded / APO-owned);
-    /// `channels()` still reads it everywhere and falls back to the mirror width.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub fn set_channels(&self, channels: usize) {
+    /// The writer is unused on Windows (the APO owns the DSP); `channels()` still
+    /// reads it everywhere and falls back to the mirror width.
+    #[cfg_attr(
+        all(not(any(target_os = "linux", target_os = "macos")), not(test)),
+        expect(dead_code, reason = "no daemon-side audio backend here")
+    )]
+    pub(crate) fn set_channels(&self, channels: usize) {
         self.live_channels.store(channels as u32, Ordering::Relaxed);
     }
 
     /// The live channel count, or `None` if no backend has reported one.
-    pub fn channels(&self) -> Option<usize> {
+    pub(crate) fn channels(&self) -> Option<usize> {
         match self.live_channels.load(Ordering::Relaxed) {
             0 => None,
             n => Some(n as usize),
@@ -92,7 +94,7 @@ impl AtomicMeters {
     }
 
     /// Publish a block's measurements (RT thread). Clip latches until read.
-    pub fn store(&self, s: Sample) {
+    pub(crate) fn store(&self, s: Sample) {
         self.in_peak.store(s.in_peak.to_bits(), Ordering::Relaxed);
         self.out_peak.store(s.out_peak.to_bits(), Ordering::Relaxed);
         self.in_rms.store(s.in_rms.to_bits(), Ordering::Relaxed);
@@ -105,7 +107,7 @@ impl AtomicMeters {
     }
 
     /// Read current meters, clearing the latched clip flag (IPC thread).
-    pub fn snapshot(&self) -> Meters {
+    pub(crate) fn snapshot(&self) -> Meters {
         Meters {
             in_peak: f32::from_bits(self.in_peak.load(Ordering::Relaxed)),
             out_peak: f32::from_bits(self.out_peak.load(Ordering::Relaxed)),
@@ -119,7 +121,7 @@ impl AtomicMeters {
 }
 
 /// Peak (max |x|) and RMS of an interleaved stereo `f64` buffer, as `f32`.
-pub fn peak_rms(buf: &[f64]) -> (f32, f32) {
+pub(crate) fn peak_rms(buf: &[f64]) -> (f32, f32) {
     if buf.is_empty() {
         return (0.0, 0.0);
     }
@@ -137,7 +139,7 @@ pub fn peak_rms(buf: &[f64]) -> (f32, f32) {
 }
 
 /// Peak/RMS of an interleaved stereo `f32` slice (the raw input buffers).
-pub fn peak_rms_f32(buf: &[f32]) -> (f32, f32) {
+pub(crate) fn peak_rms_f32(buf: &[f32]) -> (f32, f32) {
     if buf.is_empty() {
         return (0.0, 0.0);
     }

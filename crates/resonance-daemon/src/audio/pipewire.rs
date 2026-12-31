@@ -7,9 +7,14 @@
 //!      filter-out → real device, paired by channel label (positional fallback).
 //!   4. `WirePlumber` metadata sets "Resonance EQ" as system default sink.
 
+#![expect(
+    unsafe_code,
+    reason = "pw_filter has no safe wrapper, so the filter and its RT callback are raw FFI"
+)]
+
 use super::{SAMPLE_RATE, app_streams, apply_command, target_channels};
 use crate::meters::{AtomicMeters, Sample, peak_rms, peak_rms_f32};
-use crate::state::{AppControl, AudioCommand, SinkCtl};
+use crate::state::{AppControl, AudioCommand, SinkCtl, lock};
 use anyhow::Result;
 use pipewire as pw;
 use pipewire::properties::properties;
@@ -250,7 +255,7 @@ unsafe impl Send for FilterData {}
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-pub fn spawn(ctx: super::BackendCtx) -> Result<JoinHandle<()>> {
+pub(super) fn spawn(ctx: super::BackendCtx) -> Result<JoinHandle<()>> {
     let super::BackendCtx {
         cmd_rx,
         spectrum_tx,
@@ -333,7 +338,7 @@ pub fn spawn(ctx: super::BackendCtx) -> Result<JoinHandle<()>> {
                 // the FilterData (ports, scratch) + chain at the new width here,
                 // before the next connection attempt re-creates the filter from
                 // `fd.in_ports.len()`. `set_channels` clamps per-band channel masks.
-                if let Some(n) = gs.lock().unwrap().pending_channels.take() {
+                if let Some(n) = lock(&gs).pending_channels.take() {
                     if n != fd.in_ports.len() && (1..=MAX_CH).contains(&n) {
                         fd.in_ports = vec![std::ptr::null_mut(); n];
                         fd.out_ports = vec![std::ptr::null_mut(); n];
@@ -347,7 +352,7 @@ pub fn spawn(ctx: super::BackendCtx) -> Result<JoinHandle<()>> {
                 // Reset the per-attempt graph view (the persistent channels +
                 // user preferences + the captured original default are kept).
                 {
-                    let mut g = gs.lock().unwrap();
+                    let mut g = lock(&gs);
                     g.sink_node_id = u32::MAX;
                     g.filter_node_id = u32::MAX;
                     g.nodes.clear();
@@ -355,10 +360,18 @@ pub fn spawn(ctx: super::BackendCtx) -> Result<JoinHandle<()>> {
                     // Drop stale Node proxies (tied to the old core); re-enumerated
                     // on reconnect. Publish empty so clients don't show ghosts.
                     g.app_nodes.clear();
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the receiver only goes away when the daemon exits"
+                    )]
                     let _ = g.apps_tx.send(Vec::new());
                     g.sink_nodes.clear();
                     g.devices.clear();
-                    g.route_reads.lock().unwrap().clear();
+                    lock(&g.route_reads).clear();
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the receiver only goes away when the daemon exits"
+                    )]
                     let _ = g.sinks_vol_tx.send(Vec::new());
                     g.out_links.clear();
                     g.monitor_links.clear();
@@ -385,7 +398,7 @@ pub fn spawn(ctx: super::BackendCtx) -> Result<JoinHandle<()>> {
 
                 // A deliberate restart (the output's channel count changed) is
                 // not a failure: rebuild immediately, no backoff.
-                if gs.lock().unwrap().pending_channels.is_some() {
+                if lock(&gs).pending_channels.is_some() {
                     backoff = Duration::from_millis(200);
                     continue;
                 }
@@ -409,7 +422,7 @@ fn build_and_run(fd_ptr: *mut FilterData, gs: &Arc<Mutex<GraphState>>) -> Result
     let core = context.connect(None)?;
 
     let raw_core = core.as_raw_ptr();
-    gs.lock().unwrap().raw_core = raw_core as usize;
+    lock(gs).raw_core = raw_core as usize;
 
     let quit_ptr = mainloop.as_raw_ptr() as usize;
     let _core_listener = register_core_error_listener(&core, quit_ptr);
@@ -426,7 +439,7 @@ fn build_and_run(fd_ptr: *mut FilterData, gs: &Arc<Mutex<GraphState>>) -> Result
     // connected (below) and the main loop runs. The borrow is dropped before then.
     let fd = unsafe { &mut *fd_ptr };
     let channels = fd.in_ports.len();
-    gs.lock().unwrap().active_channels = channels;
+    lock(gs).active_channels = channels;
     let names = pw_channel_names(channels);
     let position = names.join(",");
 
@@ -463,6 +476,9 @@ fn build_and_run(fd_ptr: *mut FilterData, gs: &Arc<Mutex<GraphState>>) -> Result
 
     // Detach the RT callback from `fd` before this attempt's objects are dropped
     // and `fd` is reused by the next attempt.
+    //
+    // SAFETY: `filter` came from `pw_filter_new` on this thread and is destroyed
+    // only here; the main loop has returned and `core` is still alive.
     unsafe {
         pw_sys::pw_filter_destroy(filter);
     }
@@ -480,6 +496,8 @@ fn register_core_error_listener(core: &pw::core::Core, quit_ptr: usize) -> pw::c
             // is broken.
             if id == 0 {
                 tracing::warn!("PipeWire core error (res={res}): {message}");
+                // SAFETY: `quit_ptr` is the main loop this listener runs on;
+                // `build_and_run` drops the listener before the loop.
                 unsafe {
                     pw_sys::pw_main_loop_quit(quit_ptr as *mut pw_sys::pw_main_loop);
                 }
@@ -496,6 +514,8 @@ fn create_filter(
     raw_core: *mut pw_sys::pw_core,
     fd_ptr: *mut FilterData,
 ) -> Result<*mut pw_sys::pw_filter> {
+    // SAFETY: `pw_filter_events` is a C struct of a version and nullable callbacks,
+    // for which all-zero is a valid "no callbacks" value.
     let fev: &'static _ = Box::leak(Box::new(unsafe {
         let mut e: pw_sys::pw_filter_events = std::mem::zeroed();
         e.version = pw_sys::PW_VERSION_FILTER_EVENTS;
@@ -503,6 +523,10 @@ fn create_filter(
         e
     }));
 
+    // SAFETY: `raw_core` is the live core of this connection. `pw_filter_new` takes
+    // ownership of `props`; the hook (a C list node, valid when zeroed) and `fev`
+    // are leaked, and `fd_ptr` outlives the filter, so all three stay valid for as
+    // long as the listener can fire.
     let filter = unsafe {
         let props = pw_props_raw(&[
             ("media.type", "Audio"),
@@ -526,11 +550,14 @@ fn create_filter(
 /// the port handles in `fd.in_ports`/`fd.out_ports`. Ports carry the channel's
 /// SPA position label (FL/FR/…) so the link layer can pair them positionally.
 fn add_filter_ports(filter: *mut pw_sys::pw_filter, fd: &mut FilterData, names: &[String]) {
-    for (ch, chname) in names.iter().enumerate() {
+    let ports = fd.in_ports.iter_mut().zip(fd.out_ports.iter_mut());
+    for (chname, (in_port, out_port)) in names.iter().zip(ports) {
         let chname = chname.as_str();
         let inname = format!("input_{chname}");
         let outname = format!("output_{chname}");
-        fd.in_ports[ch] = unsafe {
+        // SAFETY: `filter` is live and not yet connected; `pw_filter_add_port` takes
+        // ownership of the properties and accepts no params (null, 0).
+        *in_port = unsafe {
             pw_sys::pw_filter_add_port(
                 filter,
                 SPA_DIRECTION_INPUT,
@@ -545,7 +572,8 @@ fn add_filter_ports(filter: *mut pw_sys::pw_filter, fd: &mut FilterData, names: 
                 0,
             )
         };
-        fd.out_ports[ch] = unsafe {
+        // SAFETY: as for the input port above.
+        *out_port = unsafe {
             pw_sys::pw_filter_add_port(
                 filter,
                 SPA_DIRECTION_OUTPUT,
@@ -565,17 +593,17 @@ fn add_filter_ports(filter: *mut pw_sys::pw_filter, fd: &mut FilterData, names: 
 
 /// Connect the filter into the graph as an RT-process node.
 fn connect_filter(filter: *mut pw_sys::pw_filter) -> Result<()> {
-    anyhow::ensure!(
-        unsafe {
-            pw_sys::pw_filter_connect(
-                filter,
-                pw_sys::pw_filter_flags_PW_FILTER_FLAG_RT_PROCESS,
-                std::ptr::null_mut(),
-                0,
-            )
-        } >= 0,
-        "pw_filter_connect"
-    );
+    // SAFETY: `filter` is live (created by the caller) and null params with a count
+    // of 0 are allowed.
+    let res = unsafe {
+        pw_sys::pw_filter_connect(
+            filter,
+            pw_sys::pw_filter_flags_PW_FILTER_FLAG_RT_PROCESS,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    anyhow::ensure!(res >= 0, "pw_filter_connect");
     Ok(())
 }
 
@@ -618,11 +646,11 @@ fn register_graph_listener(
     registry_static
         .add_listener_local()
         .global(move |obj| {
-            let mut g = gs_global.lock().unwrap();
+            let mut g = lock(&gs_global);
             on_global(&mut g, registry_static, obj);
         })
         .global_remove(move |id| {
-            let mut g = gs_remove.lock().unwrap();
+            let mut g = lock(&gs_remove);
             on_global_remove(&mut g, id);
         })
         .register()
@@ -641,9 +669,11 @@ fn spawn_graph_timer<'l>(
     let gs_timer = Arc::clone(gs);
     let filter_ptr = filter as usize;
     let timer = mainloop.loop_().add_timer(move |_| {
+        // SAFETY: the timer is dropped or the loop has stopped running before the
+        // filter is destroyed, so the pointer is live whenever this fires.
         let node_id =
             unsafe { pw_sys::pw_filter_get_node_id(filter_ptr as *mut pw_sys::pw_filter) };
-        let mut g = gs_timer.lock().unwrap();
+        let mut g = lock(&gs_timer);
         on_graph_timer_tick(&mut g, node_id, quit_ptr);
     });
     timer
@@ -726,6 +756,7 @@ fn on_graph_timer_tick(g: &mut GraphState, node_id: u32, quit_ptr: usize) {
             g.active_channels
         );
         g.pending_channels = Some(dev);
+        // SAFETY: `quit_ptr` is the main loop this tick runs on, so it is alive.
         unsafe {
             pw_sys::pw_main_loop_quit(quit_ptr as *mut pw_sys::pw_main_loop);
         }
@@ -819,7 +850,7 @@ fn on_global(
                         .param(move |_seq, _ty, _idx, _next, pod| {
                             if let Some(pod) = pod {
                                 let (vol, muted) = parse_node_props(pod);
-                                let mut e = inbox.lock().unwrap();
+                                let mut e = lock(&inbox);
                                 if vol.is_some() {
                                     e.0 = vol;
                                 }
@@ -898,7 +929,7 @@ fn on_global(
                             if let Some(pod) = pod {
                                 let (vol, muted) = parse_node_props(pod);
                                 if vol.is_some() || muted.is_some() {
-                                    let mut map = inbox.lock().unwrap();
+                                    let mut map = lock(&inbox);
                                     let entry = map.entry(id).or_insert((None, None));
                                     if vol.is_some() {
                                         entry.0 = vol;
@@ -972,11 +1003,11 @@ fn on_global(
                             if key == Some("default.audio.sink") {
                                 if let Some(name) = value.and_then(parse_metadata_name) {
                                     if name != "resonance" {
-                                        let mut o = orig.lock().unwrap();
+                                        let mut o = lock(&orig);
                                         if o.is_none() {
                                             *o = Some(name.clone());
                                         }
-                                        *live.lock().unwrap() = Some(name);
+                                        *lock(&live) = Some(name);
                                         dirty.store(true, Ordering::Relaxed);
                                     }
                                 }
@@ -1013,7 +1044,7 @@ fn on_global(
                 .param(move |_seq, _ty, _idx, _next, pod| {
                     if let Some(pod) = pod {
                         if let Some(r) = parse_route(pod) {
-                            inbox.lock().unwrap().insert((dev_id, r.device), r);
+                            lock(&inbox).insert((dev_id, r.device), r);
                         }
                     }
                 })
@@ -1048,7 +1079,7 @@ fn on_global_remove(g: &mut GraphState, id: u32) {
     // A bound `Device` global went away — release its proxy + listener and its
     // route read-back (keyed by the device global id).
     if g.devices.remove(&id).is_some() {
-        g.route_reads.lock().unwrap().retain(|(d, _), _| *d != id);
+        lock(&g.route_reads).retain(|(d, _), _| *d != id);
     }
     if was_real_sink {
         reroute(g);
@@ -1080,6 +1111,10 @@ fn publish_apps(g: &GraphState) {
             .cmp(&b.display_name)
             .then_with(|| a.key.cmp(&b.key))
     });
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the receiver only goes away when the daemon exits"
+    )]
     let _ = g.apps_tx.send(apps);
 }
 
@@ -1213,7 +1248,7 @@ fn parse_node_props(pod: &Pod) -> AppVolRead {
 /// including changes made externally (pavucontrol / wpctl). Called each timer tick.
 fn apply_app_volumes(g: &mut GraphState) {
     let updates: Vec<(u32, AppVolRead)> = {
-        let mut map = g.app_volumes.lock().unwrap();
+        let mut map = lock(&g.app_volumes);
         if map.is_empty() {
             return;
         }
@@ -1374,6 +1409,10 @@ fn publish_sinks(g: &GraphState) {
             .cmp(&b.description)
             .then_with(|| a.name.cmp(&b.name))
     });
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the receiver only goes away when the daemon exits"
+    )]
     let _ = g.sinks_vol_tx.send(sinks);
 }
 
@@ -1456,7 +1495,7 @@ fn apply_sink_volumes(g: &mut GraphState) {
     // the `SinkNode` below, so draining doesn't lose it — and crucially it stops
     // a stale cached read from reverting our own optimistic set on the next tick.
     let updates: Vec<((u32, i32), RouteRead)> = {
-        let mut map = g.route_reads.lock().unwrap();
+        let mut map = lock(&g.route_reads);
         if map.is_empty() {
             return;
         }
@@ -1515,7 +1554,7 @@ fn sync_master_volume(g: &mut GraphState) {
     else {
         return; // device route not read back yet
     };
-    let (rv, rm) = std::mem::take(&mut *g.virt_read.lock().unwrap());
+    let (rv, rm) = std::mem::take(&mut *lock(&g.virt_read));
     let Some((vv, vm)) = g.virt_state else {
         set_virt_volume(g, real);
         return;
@@ -1582,20 +1621,8 @@ fn find_target_sink(g: &GraphState) -> Option<u32> {
     g.preferred_output
         .as_deref()
         .and_then(find_sink)
-        .or_else(|| {
-            g.live_default
-                .lock()
-                .unwrap()
-                .as_deref()
-                .and_then(find_sink)
-        })
-        .or_else(|| {
-            g.original_default
-                .lock()
-                .unwrap()
-                .as_deref()
-                .and_then(find_sink)
-        })
+        .or_else(|| lock(&g.live_default).as_deref().and_then(find_sink))
+        .or_else(|| lock(&g.original_default).as_deref().and_then(find_sink))
         .or_else(|| {
             g.nodes
                 .iter()
@@ -1622,7 +1649,9 @@ fn device_channels(g: &GraphState) -> usize {
 
 fn reroute(g: &mut GraphState) {
     let core_ptr = g.raw_core as *mut pw_sys::pw_core;
-    // SAFETY: raw_core is valid for daemon lifetime; we reconstruct a temporary Core ref.
+    // SAFETY: `raw_core` is the core of the current connection: `build_and_run` stores
+    // it before registering the listeners and timer that lead here, and drops those
+    // before the core. `Core` is a transparent wrapper around `pw_core`.
     let core: &pw::core::Core = unsafe { &*core_ptr.cast::<pw::core::Core>() };
 
     // sink-monitor → filter-in
@@ -1653,6 +1682,10 @@ fn reroute(g: &mut GraphState) {
         .map(|n| (n.name.clone(), n.description.clone()))
         .collect();
     available.sort();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the receiver only goes away when the daemon exits"
+    )]
     let _ = g.sinks_tx.send(available);
 
     // filter-out → real device
@@ -1663,6 +1696,10 @@ fn reroute(g: &mut GraphState) {
             if let Some(name) = g.nodes.get(&tid).map(|n| n.name.clone()) {
                 if g.last_output.as_deref() != Some(name.as_str()) {
                     g.last_output = Some(name.clone());
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the receiver only goes away when the daemon exits"
+                    )]
                     let _ = g.output_tx.send(name);
                 }
             }
@@ -1689,13 +1726,11 @@ fn reroute(g: &mut GraphState) {
 /// Extract the sink name from a `PipeWire` metadata default value, e.g.
 /// `{ "name": "alsa_output.pci-0000_00_1b.0.analog-stereo" }` → the name.
 fn parse_metadata_name(value: &str) -> Option<String> {
-    let key = value.find("\"name\"")?;
-    let after = &value[key + 6..];
-    let colon = after.find(':')?;
-    let rest = &after[colon + 1..];
-    let start = rest.find('"')? + 1;
-    let end = rest[start..].find('"')? + start;
-    Some(rest[start..end].to_string())
+    let (_, after_key) = value.split_once("\"name\"")?;
+    let (_, after_colon) = after_key.split_once(':')?;
+    let (_, name) = after_colon.split_once('"')?;
+    let (name, _) = name.split_once('"')?;
+    Some(name.to_string())
 }
 
 /// Pair source ports to destination ports as `(src_id, dst_id)`: each source (in
@@ -1706,20 +1741,20 @@ fn parse_metadata_name(value: &str) -> Option<String> {
 fn pair_ports(srcs: &[PortMeta], dsts: &[PortMeta]) -> Vec<(u32, u32)> {
     let mut srcs_sorted = srcs.to_vec();
     srcs_sorted.sort_by_key(|p| p.id);
-    let mut dst_used = vec![false; dsts.len()];
+    // A destination is taken out of its slot once it is paired.
+    let mut free: Vec<Option<&PortMeta>> = dsts.iter().map(Some).collect();
 
     let mut pairs = Vec::new();
     for s in &srcs_sorted {
         // Prefer a free same-label destination; else the first free one (positional).
-        let pick = dsts
+        let pick = free
             .iter()
-            .enumerate()
-            .find(|(i, d)| !dst_used[*i] && !d.channel.is_empty() && d.channel == s.channel)
-            .map(|(i, _)| i)
-            .or_else(|| dst_used.iter().position(|&used| !used));
-        let Some(di) = pick else { break };
-        dst_used[di] = true;
-        pairs.push((s.id, dsts[di].id));
+            .position(|d| d.is_some_and(|d| !d.channel.is_empty() && d.channel == s.channel))
+            .or_else(|| free.iter().position(Option::is_some));
+        let Some(dst) = pick.and_then(|i| free.get_mut(i)).and_then(Option::take) else {
+            break;
+        };
+        pairs.push((s.id, dst.id));
     }
     pairs
 }
@@ -1763,29 +1798,35 @@ fn try_set_default(g: &mut GraphState) {
 // RT process callback
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Peak/RMS across `channels` mono `f32` buffers (RT-thread passthrough metering).
+/// Peak/RMS across mono `f32` buffers, one per channel (RT-thread passthrough metering).
 /// Peak is the max over channels; RMS is the root-mean of per-channel mean-squares
 /// — the N-channel generalisation of the old stereo helper.
 ///
 /// # Safety
-/// Each of `ptrs[..channels]` must point to at least `n` valid `f32` samples.
-unsafe fn ptrs_peak_rms(ptrs: &[*mut f32], channels: usize, n: usize) -> (f32, f32) {
+/// Each of `ptrs` must point to at least `n` valid `f32` samples.
+unsafe fn ptrs_peak_rms(ptrs: &[*mut f32], n: usize) -> (f32, f32) {
     let mut peak = 0.0f32;
     let mut sumsq = 0.0f64;
-    for &p in &ptrs[..channels] {
+    for &p in ptrs {
+        // SAFETY: the caller guarantees `n` valid samples behind every pointer.
         let (pk, rms) = peak_rms_f32(unsafe { std::slice::from_raw_parts(p, n) });
         peak = peak.max(pk);
         sumsq += f64::from(rms) * f64::from(rms);
     }
-    let rms = if channels > 0 {
-        (sumsq / channels as f64).sqrt() as f32
-    } else {
+    let rms = if ptrs.is_empty() {
         0.0
+    } else {
+        (sumsq / ptrs.len() as f64).sqrt() as f32
     };
     (peak, rms)
 }
 
 unsafe extern "C" fn filter_process_cb(data: *mut c_void, position: *mut spa_io_position) {
+    // SAFETY: PipeWire calls this with the `data` given to `create_filter`: the boxed
+    // `FilterData`, which outlives the filter and which nothing else touches while the
+    // filter is connected. `position` is null-checked and valid for the cycle. The port
+    // handles come from `add_filter_ports`, and every non-null DSP buffer returned for
+    // them holds the `n` samples requested and is private to its port for the cycle.
     unsafe {
         let fd = &mut *data.cast::<FilterData>();
         if position.is_null() {
@@ -1841,12 +1882,17 @@ unsafe extern "C" fn filter_process_cb(data: *mut c_void, position: *mut spa_io_
         let channels = fd.in_ports.len();
         let mut ins: [*mut f32; MAX_CH] = [std::ptr::null_mut(); MAX_CH];
         let mut outs: [*mut f32; MAX_CH] = [std::ptr::null_mut(); MAX_CH];
-        for (ch, (&inp, &outp)) in fd.in_ports.iter().zip(fd.out_ports.iter()).enumerate() {
-            ins[ch] = pw_sys::pw_filter_get_dsp_buffer(inp, n as u32).cast::<f32>();
-            outs[ch] = pw_sys::pw_filter_get_dsp_buffer(outp, n as u32).cast::<f32>();
+        let ports = fd.in_ports.iter().zip(&fd.out_ports);
+        for ((&inp, &outp), (in_buf, out_buf)) in ports.zip(ins.iter_mut().zip(&mut outs)) {
+            *in_buf = pw_sys::pw_filter_get_dsp_buffer(inp, n as u32).cast::<f32>();
+            *out_buf = pw_sys::pw_filter_get_dsp_buffer(outp, n as u32).cast::<f32>();
         }
+        // Always in range: every path that sizes the ports keeps them in 1..=MAX_CH.
+        let (Some(ins), Some(outs)) = (ins.get(..channels), outs.get(..channels)) else {
+            return;
+        };
         // No output buffers this cycle → nothing to write.
-        if outs[..channels].iter().any(|p| p.is_null()) {
+        if outs.iter().any(|p| p.is_null()) {
             return;
         }
 
@@ -1854,14 +1900,14 @@ unsafe extern "C" fn filter_process_cb(data: *mut c_void, position: *mut spa_io_
             apply_command(&mut fd.chain, cmd);
         }
 
-        let have_in = ins[..channels].iter().all(|p| !p.is_null());
+        let have_in = ins.iter().all(|p| !p.is_null());
         if !have_in || !fd.chain.enabled {
             if have_in {
-                for (&inp, &outp) in ins[..channels].iter().zip(&outs[..channels]) {
+                for (&inp, &outp) in ins.iter().zip(outs) {
                     std::ptr::copy_nonoverlapping(inp, outp, n);
                 }
                 // Passthrough: in == out, no DSP cost.
-                let (p, r) = ptrs_peak_rms(&outs, channels, n);
+                let (p, r) = ptrs_peak_rms(outs, n);
                 fd.meters.store(Sample {
                     in_peak: p,
                     out_peak: p,
@@ -1872,7 +1918,7 @@ unsafe extern "C" fn filter_process_cb(data: *mut c_void, position: *mut spa_io_
                     dsp_frame_us: 0,
                 });
             } else {
-                for &outp in &outs[..channels] {
+                for &outp in outs {
                     std::ptr::write_bytes(outp, 0, n * std::mem::size_of::<f32>());
                 }
                 fd.meters.store(Sample::default());
@@ -1883,9 +1929,13 @@ unsafe extern "C" fn filter_process_cb(data: *mut c_void, position: *mut spa_io_
             let sn = n.min(fd.spectrum_tx.slots());
             for i in 0..sn {
                 let mut acc = 0.0f32;
-                for &outp in &outs[..channels] {
+                for &outp in outs {
                     acc += *outp.add(i);
                 }
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "slots() bounded this loop, so the ring has room"
+                )]
                 let _ = fd.spectrum_tx.push(acc / channels as f32);
             }
             return;
@@ -1900,14 +1950,19 @@ unsafe extern "C" fn filter_process_cb(data: *mut c_void, position: *mut spa_io_
         if fd.routed.len() < need {
             fd.routed.resize(need, 0.0);
         }
-        for i in 0..n {
-            for (ch, &inp) in ins[..channels].iter().enumerate() {
-                fd.scratch[i * channels + ch] = f64::from(*inp.add(i));
+        // Always in range: both buffers were just grown to at least `need`.
+        let (Some(scratch), Some(routed)) = (fd.scratch.get_mut(..need), fd.routed.get_mut(..need))
+        else {
+            return;
+        };
+        for (i, frame) in scratch.chunks_exact_mut(channels).enumerate() {
+            for (sample, &inp) in frame.iter_mut().zip(ins) {
+                *sample = f64::from(*inp.add(i));
             }
         }
-        let (in_peak, in_rms) = peak_rms(&fd.scratch[..need]);
+        let (in_peak, in_rms) = peak_rms(scratch);
         let t0 = Instant::now();
-        fd.chain.process(&mut fd.scratch[..need]);
+        fd.chain.process(scratch);
         // Output routing: a square remap (swap / per-channel gain) maps the
         // processed channels onto the same number of ports. A non-square matrix
         // can't change the fixed port count here, so it's skipped — full
@@ -1919,19 +1974,17 @@ unsafe extern "C" fn filter_process_cb(data: *mut c_void, position: *mut spa_io_
         // buffer; the daemon also validates this at install time.
         let route_applies =
             matches!(&fd.chain.routing, Some(m) if m.in_ch() == channels && m.out_ch() == channels);
-        if route_applies {
-            fd.chain.route(&fd.scratch[..need], &mut fd.routed[..need]);
-        }
         let out_buf: &[f64] = if route_applies {
-            &fd.routed[..need]
+            fd.chain.route(scratch, routed);
+            routed
         } else {
-            &fd.scratch[..need]
+            scratch
         };
         let dt = t0.elapsed();
         let (out_peak, out_rms) = peak_rms(out_buf);
-        for i in 0..n {
-            for (ch, &outp) in outs[..channels].iter().enumerate() {
-                *outp.add(i) = out_buf[i * channels + ch] as f32;
+        for (i, frame) in out_buf.chunks_exact(channels).enumerate() {
+            for (&sample, &outp) in frame.iter().zip(outs) {
+                *outp.add(i) = sample as f32;
             }
         }
 
@@ -1954,11 +2007,12 @@ unsafe extern "C" fn filter_process_cb(data: *mut c_void, position: *mut spa_io_
 
         // Spectrum: mono mix of the final output, per frame.
         let sn = n.min(fd.spectrum_tx.slots());
-        for i in 0..sn {
-            let mut acc = 0.0f64;
-            for ch in 0..channels {
-                acc += out_buf[i * channels + ch];
-            }
+        for frame in out_buf.chunks_exact(channels).take(sn) {
+            let acc = frame.iter().fold(0.0f64, |acc, &sample| acc + sample);
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "slots() bounded this loop, so the ring has room"
+            )]
             let _ = fd.spectrum_tx.push((acc / channels as f64) as f32);
         }
     }
@@ -1982,6 +2036,9 @@ fn pw_channel_names(channels: usize) -> Vec<String> {
 
 fn pw_props_raw(pairs: &[(&str, &str)]) -> *mut pw_sys::pw_properties {
     use std::ffi::CString;
+    // SAFETY: `pw_properties_new` with a null key returns an empty set (null only when
+    // out of memory), and `pw_properties_set` copies both strings, which live across
+    // the call.
     unsafe {
         let p = pw_sys::pw_properties_new(std::ptr::null());
         for (k, v) in pairs {

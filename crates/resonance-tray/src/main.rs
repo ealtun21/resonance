@@ -22,7 +22,7 @@ mod menu;
 
 /// The tray is an add-on to a UI; without any interface installed there is
 /// nothing to "Open" and the tray must not run as an orphan.
-fn should_run(uis: &[Ui]) -> bool {
+const fn should_run(uis: &[Ui]) -> bool {
     !uis.is_empty()
 }
 
@@ -91,6 +91,10 @@ fn main() -> anyhow::Result<()> {
                     if let Err(e) = daemon::execute(&action) {
                         eprintln!("resonance-tray: action failed: {e}");
                     }
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the backend only drops the receiver when the tray exits"
+                    )]
                     let _ = upd_tx.send(snapshot(&uis));
                 }
             })?;

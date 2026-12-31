@@ -26,7 +26,7 @@ const STABLE_AFTER: Duration = Duration::from_secs(15);
 const TICK: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct Session {
+pub(crate) struct Session {
     #[serde(default)]
     version: u32,
     profile: Profile,
@@ -58,8 +58,11 @@ fn read_attempts(dir: &Path) -> u32 {
         .unwrap_or(0)
 }
 fn write_attempts(dir: &Path, n: u32) {
-    let _ = std::fs::create_dir_all(dir);
-    let _ = std::fs::write(attempts_path(dir), n.to_string());
+    let written = std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(attempts_path(dir), n.to_string()));
+    if let Err(e) = written {
+        warn!("could not record the session restore attempt: {e}");
+    }
 }
 
 /// Parse a session file; any problem (corrupt, future version) is an `Err`.
@@ -90,7 +93,9 @@ fn load(dir: &Path) -> Option<Session> {
         }
         Err(e) => {
             warn!("not restoring last session ({e}); starting with defaults");
-            let _ = std::fs::rename(&path, path.with_extension("bad"));
+            if let Err(e) = std::fs::rename(&path, path.with_extension("bad")) {
+                warn!("could not quarantine the last session: {e}");
+            }
             write_attempts(dir, 0);
             None
         }
@@ -99,21 +104,24 @@ fn load(dir: &Path) -> Option<Session> {
 
 /// Apply the saved session (if any) to the freshly built daemon. Call once,
 /// before the IPC socket is bound and before `spawn`.
-pub fn restore(state: &SharedState) {
+pub(crate) fn restore(state: &SharedState) {
     let Some(s) = load(&config::config_dir()) else {
         return;
     };
     info!("restoring last session");
     crate::ipc_server::apply_profile_chain(&s.profile, state);
     if let Some(name) = s.pinned_output {
-        let mut inner = state.0.lock().unwrap();
+        let mut inner = state.lock();
         // Windows pins by changing the OS default endpoint, which the OS
         // persists itself — never re-assert it behind the user's back; only
         // restore the field so clients keep showing the pin.
-        #[cfg(not(target_os = "windows"))]
+        //
         // A missing device is harmless: the backend falls back to the default
         // sink and re-pins if the device reappears.
-        let _ = inner.route_tx.send(name.clone());
+        #[cfg(not(target_os = "windows"))]
+        if inner.route_tx.send(name.clone()).is_err() {
+            warn!("audio thread unavailable; pinned output '{name}' not restored live");
+        }
         inner.preferred_output = Some(name);
     }
 }
@@ -142,7 +150,11 @@ static HANDLE: std::sync::OnceLock<SharedState> = std::sync::OnceLock::new();
 
 /// Start the autosave task. The file write runs on the blocking pool so the
 /// IPC runtime never waits on disk.
-pub fn spawn(state: &SharedState) {
+pub(crate) fn spawn(state: &SharedState) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "spawn runs once per process; a second call would keep the same shared state"
+    )]
     let _ = HANDLE.set(state.clone());
     let state = state.clone();
     tokio::spawn(async move {
@@ -162,19 +174,22 @@ pub fn spawn(state: &SharedState) {
             };
             if let Some(text) = gate.next(text) {
                 let dir = dir.clone();
-                let _ = tokio::task::spawn_blocking(move || {
+                let saved = tokio::task::spawn_blocking(move || {
                     if let Err(e) = write(&dir, &text) {
                         warn!("could not autosave session: {e}");
                     }
                 })
                 .await;
+                if let Err(e) = saved {
+                    warn!("session autosave task failed: {e}");
+                }
             }
         }
     });
 }
 
 /// Final synchronous save on clean shutdown (also marks the run as stable).
-pub fn flush() {
+pub(crate) fn flush() {
     let Some(state) = HANDLE.get() else { return };
     if state.0.is_poisoned() {
         return;
@@ -196,7 +211,9 @@ mod tests {
     fn tmp(tag: &str) -> PathBuf {
         let d =
             std::env::temp_dir().join(format!("resonance-session-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        if d.exists() {
+            std::fs::remove_dir_all(&d).unwrap();
+        }
         std::fs::create_dir_all(&d).unwrap();
         d
     }

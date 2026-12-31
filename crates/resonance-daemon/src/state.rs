@@ -6,12 +6,19 @@ use resonance_ipc::{
     DaemonState, EffectsState, FxEffectId, RoutingMatrix, SinkVolume, default_channel_layout,
 };
 use rtrb::Producer;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-pub const SPECTRUM_BINS: usize = 64;
+pub(crate) const SPECTRUM_BINS: usize = 64;
+
+/// Lock `mutex`, recovering the guard if a panicking holder poisoned it: every
+/// mutex here guards plain state that stays usable, and one failed task must not
+/// take the whole daemon down with it.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Map an IPC audition to the DSP chain's audition type.
-pub(crate) fn dsp_audition(a: BandAudition) -> resonance_dsp::chain::BandAudition {
+pub(crate) const fn dsp_audition(a: BandAudition) -> resonance_dsp::chain::BandAudition {
     resonance_dsp::chain::BandAudition {
         band: a.band,
         mode: match a.mode {
@@ -22,7 +29,7 @@ pub(crate) fn dsp_audition(a: BandAudition) -> resonance_dsp::chain::BandAuditio
 }
 
 /// Map a DSP-chain audition back to the IPC type for the snapshot.
-fn ipc_audition(a: resonance_dsp::chain::BandAudition) -> BandAudition {
+const fn ipc_audition(a: resonance_dsp::chain::BandAudition) -> BandAudition {
     BandAudition {
         band: a.band,
         mode: match a.mode {
@@ -34,11 +41,11 @@ fn ipc_audition(a: resonance_dsp::chain::BandAudition) -> BandAudition {
 
 /// Rolling post-DSP capture depth in mono samples (~5.5 s at 48 kHz, 1 MiB).
 /// Serves `Command::CaptureOutput` for the `resonance verify` harness.
-pub const CAPTURE_BUF: usize = 1 << 18;
+pub(crate) const CAPTURE_BUF: usize = 1 << 18;
 
 /// Commands sent from the IPC/tokio thread to the RT audio thread.
 #[derive(Debug)]
-pub enum AudioCommand {
+pub(crate) enum AudioCommand {
     SetPower(bool),
     SetPreamp(f64),
     SetEffectIntensity {
@@ -54,7 +61,10 @@ pub enum AudioCommand {
         bits: Option<u32>,
     },
     ReplaceChain(Box<ProcessorChain>),
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "handled by every backend, but no command sends it at the moment"
+    )]
     Reset,
     SetBand {
         index: usize,
@@ -126,7 +136,7 @@ pub enum AudioCommand {
 /// (Linux/PipeWire, macOS taps) or a Windows WASAPI control task. Unlike
 /// [`AudioCommand`] this never touches the RT DSP path — it's control-plane.
 #[derive(Debug, Clone)]
-pub enum AppControl {
+pub(crate) enum AppControl {
     SetVolume { key: String, volume: f64 },
     SetMute { key: String, muted: bool },
 }
@@ -134,12 +144,12 @@ pub enum AppControl {
 /// Per-output-sink volume/mute requests, forwarded from the IPC thread to the
 /// backend (`PipeWire` main-loop thread). Control-plane, like [`AppControl`].
 #[derive(Debug, Clone)]
-pub enum SinkCtl {
+pub(crate) enum SinkCtl {
     SetVolume { name: String, volume: f64 },
     SetMute { name: String, muted: bool },
 }
 
-pub struct Inner {
+pub(crate) struct Inner {
     pub chain: ProcessorChain,
     pub current_preset: Option<String>,
     /// Node name of the output device Resonance is currently feeding.
@@ -185,15 +195,19 @@ pub struct Inner {
     pub apo_writer: Option<resonance_apo::state::ApoStateWriter>,
     /// Last time a client polled `GetState`; used on Windows to enable APO
     /// telemetry (meters/spectrum) only while something is watching.
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub last_poll: Option<std::time::Instant>,
 }
 
 #[derive(Clone)]
-pub struct SharedState(pub Arc<Mutex<Inner>>);
+pub(crate) struct SharedState(pub Arc<Mutex<Inner>>);
 
 impl SharedState {
-    pub fn new(
+    /// Lock the shared state (see [`lock`] for the poisoning policy).
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Inner> {
+        lock(&self.0)
+    }
+
+    pub(crate) fn new(
         audio_tx: Producer<AudioCommand>,
         route_tx: std::sync::mpsc::Sender<String>,
         meters: Arc<AtomicMeters>,
@@ -229,8 +243,8 @@ impl SharedState {
     }
 
     /// Record that a client just polled state (drives Windows telemetry gating).
-    pub fn mark_polled(&self) {
-        self.0.lock().unwrap().last_poll = Some(std::time::Instant::now());
+    pub(crate) fn mark_polled(&self) {
+        self.lock().last_poll = Some(std::time::Instant::now());
     }
 
     /// Windows telemetry pump: enable APO telemetry while a client is watching,
@@ -238,8 +252,8 @@ impl SharedState {
     /// ALSO the daemon's liveness heartbeat for the APO — it must keep running
     /// even with no clients connected, or the APO will bypass a healthy daemon.
     #[cfg(target_os = "windows")]
-    pub fn pump_telemetry(&self) {
-        let mut guard = self.0.lock().unwrap();
+    pub(crate) fn pump_telemetry(&self) {
+        let mut guard = self.lock();
         let inner = &mut *guard;
         let watching = inner
             .last_poll
@@ -258,8 +272,9 @@ impl SharedState {
             // observe the APO's cross-session writes, but a fresh file read does.
             let path = resonance_apo::state::default_state_path();
             if let Some(t) = resonance_apo::state::read_telemetry_fresh(&path) {
-                let n = inner.spectrum.len().min(t.spectrum.len());
-                inner.spectrum[..n].copy_from_slice(&t.spectrum[..n]);
+                for (bin, &value) in inner.spectrum.iter_mut().zip(&t.spectrum) {
+                    *bin = value;
+                }
                 inner.meters.store(crate::meters::Sample {
                     in_peak: t.in_peak,
                     out_peak: t.out_peak,
@@ -286,8 +301,8 @@ impl SharedState {
         }
     }
 
-    pub fn send(&self, cmd: AudioCommand, shadow_update: impl FnOnce(&mut ProcessorChain)) {
-        let mut guard = self.0.lock().unwrap();
+    pub(crate) fn send(&self, cmd: AudioCommand, shadow_update: impl FnOnce(&mut ProcessorChain)) {
+        let mut guard = self.lock();
         let inner = &mut *guard;
         // The shadow chain is the source of truth and is always updated.
         shadow_update(&mut inner.chain);
@@ -312,11 +327,8 @@ impl SharedState {
     /// Force the APO into passthrough before the daemon exits. No-op when the
     /// APO bridge is absent (non-Windows, or bridge init failed): EQ must not
     /// outlive the control plane.
-    pub fn publish_apo_bypass(&self) {
-        let mut guard = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    pub(crate) fn publish_apo_bypass(&self) {
+        let mut guard = self.lock();
         if let Some(w) = guard.apo_writer.as_mut() {
             w.publish_bypass();
         }
@@ -324,8 +336,8 @@ impl SharedState {
 
     /// Install the Windows APO state writer and publish the current chain once.
     #[cfg(target_os = "windows")]
-    pub fn set_apo_writer(&self, writer: resonance_apo::state::ApoStateWriter) {
-        let mut guard = self.0.lock().unwrap();
+    pub(crate) fn set_apo_writer(&self, writer: resonance_apo::state::ApoStateWriter) {
+        let mut guard = self.lock();
         let inner = &mut *guard;
         inner.apo_writer = Some(writer);
         if let Some(w) = inner.apo_writer.as_mut() {
@@ -334,8 +346,8 @@ impl SharedState {
         }
     }
 
-    pub fn snapshot(&self) -> DaemonState {
-        let inner = self.0.lock().unwrap();
+    pub(crate) fn snapshot(&self) -> DaemonState {
+        let inner = self.lock();
         let chain = &inner.chain;
 
         let bands = chain
@@ -416,35 +428,43 @@ impl SharedState {
     }
 
     /// Update spectrum bins (called from the spectrum computation task).
-    pub fn update_spectrum(&self, bins: [f32; SPECTRUM_BINS]) {
-        self.0.lock().unwrap().spectrum = bins;
+    pub(crate) fn update_spectrum(&self, bins: [f32; SPECTRUM_BINS]) {
+        self.lock().spectrum = bins;
     }
 
     /// Replace the output-sink volume list (called by the backend whenever a
     /// sink's volume/mute changes or the set of sinks changes).
-    pub fn set_sinks(&self, sinks: Vec<SinkVolume>) {
-        self.0.lock().unwrap().sinks = sinks;
+    pub(crate) fn set_sinks(&self, sinks: Vec<SinkVolume>) {
+        self.lock().sinks = sinks;
     }
 
     /// Forward a per-sink volume/mute request to the backend. Best effort.
-    pub fn forward_sink_ctl(&self, ctl: SinkCtl) {
-        let _ = self.0.lock().unwrap().sink_ctl_tx.send(ctl);
+    pub(crate) fn forward_sink_ctl(&self, ctl: SinkCtl) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best effort: without a backend there is no sink to control"
+        )]
+        let _ = self.lock().sink_ctl_tx.send(ctl);
     }
 
-    pub fn set_apps(&self, apps: Vec<AppStream>) {
-        self.0.lock().unwrap().apps = apps;
+    pub(crate) fn set_apps(&self, apps: Vec<AppStream>) {
+        self.lock().apps = apps;
     }
 
     /// Forward a per-app volume/mute request to the owning component. Best
     /// effort: a dropped receiver (e.g. no backend) is ignored.
-    pub fn forward_app_ctl(&self, ctl: AppControl) {
-        let _ = self.0.lock().unwrap().app_ctl_tx.send(ctl);
+    pub(crate) fn forward_app_ctl(&self, ctl: AppControl) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best effort: without a backend there is no app stream to control"
+        )]
+        let _ = self.lock().app_ctl_tx.send(ctl);
     }
 
     /// Swap the whole chain: hand `rt` to the RT thread and mirror `shadow` so
     /// `GetState` reflects it. Callers build two identical chains (the RT one is
     /// moved across the ring buffer; the shadow stays here).
-    pub fn replace_chain(&self, rt: ProcessorChain, shadow: ProcessorChain) {
+    pub(crate) fn replace_chain(&self, rt: ProcessorChain, shadow: ProcessorChain) {
         self.send(AudioCommand::ReplaceChain(Box::new(rt)), move |s| {
             *s = shadow;
         });
@@ -454,9 +474,9 @@ impl SharedState {
     /// shadow chain from the same builder, then swap them in. `build` is invoked
     /// twice — the RT thread and the `GetState` shadow each need their own
     /// instance — so it must produce an identical chain on each call.
-    pub fn rebuild_chain(&self, build: impl Fn(usize, f64) -> ProcessorChain) {
+    pub(crate) fn rebuild_chain(&self, build: impl Fn(usize, f64) -> ProcessorChain) {
         let (channels, sample_rate) = {
-            let inner = self.0.lock().unwrap();
+            let inner = self.lock();
             // Prefer the live rate the RT thread reports — the shadow chain's
             // `sample_rate` stays frozen at its construction rate (the RT chain
             // follows the graph via `rebind_sample_rate`, but never writes back),

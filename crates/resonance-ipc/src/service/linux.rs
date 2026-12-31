@@ -14,17 +14,17 @@ use std::io;
 use std::path::PathBuf;
 
 /// Display name; the active sub-backend uses its own unit/desktop name.
-pub const UNIT_NAME: &str = "resonanced";
+pub(super) const UNIT_NAME: &str = "resonanced";
 
 // The fallback backend is always available, so this is only ever surfaced in
 // the (unreachable) case where even the file-based autostart can't be used.
-pub const UNAVAILABLE_MESSAGE: &str = systemd::UNAVAILABLE_MESSAGE;
+pub(super) const UNAVAILABLE_MESSAGE: &str = systemd::UNAVAILABLE_MESSAGE;
 
 fn use_systemd() -> bool {
     systemd::manager_available()
 }
 
-pub fn unit_path() -> PathBuf {
+pub(super) fn unit_path() -> PathBuf {
     if use_systemd() {
         systemd::unit_path()
     } else {
@@ -34,11 +34,11 @@ pub fn unit_path() -> PathBuf {
 
 /// The daemon is always manageable on Linux: systemd when present, otherwise
 /// the file-based autostart fallback.
-pub fn manager_available() -> bool {
+pub(super) const fn manager_available() -> bool {
     true
 }
 
-pub fn is_installed() -> bool {
+pub(super) fn is_installed() -> bool {
     if use_systemd() {
         systemd::is_installed()
     } else {
@@ -46,7 +46,7 @@ pub fn is_installed() -> bool {
     }
 }
 
-pub fn is_active() -> bool {
+pub(super) fn is_active() -> bool {
     if use_systemd() {
         systemd::is_active()
     } else {
@@ -54,7 +54,7 @@ pub fn is_active() -> bool {
     }
 }
 
-pub fn is_enabled() -> bool {
+pub(super) fn is_enabled() -> bool {
     if use_systemd() {
         systemd::is_enabled()
     } else {
@@ -62,7 +62,7 @@ pub fn is_enabled() -> bool {
     }
 }
 
-pub fn install() -> io::Result<()> {
+pub(super) fn install() -> io::Result<()> {
     if use_systemd() {
         systemd::install()
     } else {
@@ -70,7 +70,7 @@ pub fn install() -> io::Result<()> {
     }
 }
 
-pub fn uninstall() -> io::Result<()> {
+pub(super) fn uninstall() -> io::Result<()> {
     if use_systemd() {
         systemd::uninstall()
     } else {
@@ -78,7 +78,7 @@ pub fn uninstall() -> io::Result<()> {
     }
 }
 
-pub fn start() -> io::Result<()> {
+pub(super) fn start() -> io::Result<()> {
     if use_systemd() {
         systemd::start()
     } else {
@@ -86,7 +86,7 @@ pub fn start() -> io::Result<()> {
     }
 }
 
-pub fn stop() -> io::Result<()> {
+pub(super) fn stop() -> io::Result<()> {
     if use_systemd() {
         systemd::stop()
     } else {
@@ -94,7 +94,7 @@ pub fn stop() -> io::Result<()> {
     }
 }
 
-pub fn restart() -> io::Result<()> {
+pub(super) fn restart() -> io::Result<()> {
     if use_systemd() {
         systemd::restart()
     } else {
@@ -102,7 +102,7 @@ pub fn restart() -> io::Result<()> {
     }
 }
 
-pub fn enable() -> io::Result<()> {
+pub(super) fn enable() -> io::Result<()> {
     if use_systemd() {
         systemd::enable()
     } else {
@@ -110,7 +110,7 @@ pub fn enable() -> io::Result<()> {
     }
 }
 
-pub fn disable() -> io::Result<()> {
+pub(super) fn disable() -> io::Result<()> {
     if use_systemd() {
         systemd::disable()
     } else {

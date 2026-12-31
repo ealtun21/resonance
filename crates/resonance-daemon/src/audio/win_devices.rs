@@ -11,12 +11,18 @@
 //! This mirrors how `FxSound`'s `audiopassthru` identifies endpoints (by ID /
 //! friendly name, never the ambiguous description).
 
-// The COM interfaces below (IPolicyConfig / IPolicyConfigVista) must mirror their
-// vtable method names exactly, which are PascalCase — keep them as-is.
-#![allow(non_snake_case)]
-// `windows::core::interface` expands to vtable code that trips transmute_ptr_to_ptr;
-// the transmute is in the macro output, not our code, so allow it file-wide.
-#![allow(clippy::transmute_ptr_to_ptr)]
+#![expect(
+    unsafe_code,
+    reason = "every call here is a WASAPI COM method, and COM methods are unsafe to call"
+)]
+#![expect(
+    non_snake_case,
+    reason = "IPolicyConfig and IPolicyConfigVista mirror the PascalCase names of their vtables"
+)]
+#![expect(
+    clippy::transmute_ptr_to_ptr,
+    reason = "the transmute is in the output of windows::core::interface, not in this code"
+)]
 
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::{
@@ -30,17 +36,28 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::core::{GUID, HRESULT, PCWSTR};
 
+/// Initialise COM on the calling thread for the calls that follow.
+pub(super) fn init_com() {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "S_FALSE and RPC_E_CHANGED_MODE only mean cpal or an earlier call already did it"
+    )]
+    // SAFETY: a null reserved pointer is required; the matching uninitialise is
+    // skipped on purpose, because these threads use COM until they exit.
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+}
+
 /// Read a friendly-name PROPVARIANT as an owned String, guarding the union: only
 /// `VT_LPWSTR` with a non-null pointer is a valid wide string. A driver/endpoint
 /// returning a different variant or null would otherwise be a wild pointer deref
 /// — a structured access violation that `catch_unwind` can't catch. Returns ""
 /// in that case.
 ///
-/// SAFETY: caller passes a PROPVARIANT obtained from `IPropertyStore::GetValue`.
+/// # Safety
+/// `prop` must come from `IPropertyStore::GetValue`, so its tag matches its union.
 unsafe fn propvariant_str(prop: &PROPVARIANT) -> String {
-    // SAFETY (edition 2024 requires explicit unsafe blocks inside `unsafe fn`):
-    // reading the PROPVARIANT union fields and PWSTR::to_string are guarded by
-    // the VT_LPWSTR check + null check above, per this fn's contract.
+    // SAFETY: the union is read as a string only when the tag says VT_LPWSTR, and
+    // the pointer is null-checked; the caller guarantees the tag is truthful.
     unsafe {
         let v = &prop.Anonymous.Anonymous;
         if v.vt == VT_LPWSTR {
@@ -57,16 +74,15 @@ unsafe fn propvariant_str(prop: &PROPVARIANT) -> String {
 /// order — the same order cpal's `output_devices()` yields, so index `i` here
 /// names cpal output device `i`. Empty (or short) entries / an empty vec mean
 /// the lookup failed; callers fall back to cpal's ambiguous names.
-pub fn render_friendly_names() -> Vec<String> {
+pub(crate) fn render_friendly_names() -> Vec<String> {
     enumerate().unwrap_or_default()
 }
 
 fn enumerate() -> windows::core::Result<Vec<String>> {
+    init_com();
+    // SAFETY: COM is initialised on this thread by `init_com`, and the interfaces are
+    // reference-counted by their wrappers. The PROPVARIANT passed on comes from `GetValue`.
     unsafe {
-        // cpal also initialises COM on its threads; re-initialising here is
-        // harmless (returns S_FALSE / RPC_E_CHANGED_MODE, both ignorable).
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let coll = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
@@ -150,13 +166,16 @@ unsafe trait IPolicyConfig: windows::core::IUnknown {
 
 /// Active render endpoints as `(device_id, friendly_name)`. The id is the WASAPI
 /// endpoint id used by [`set_default_render_endpoint`].
-pub fn enumerate_render_endpoints() -> Vec<(String, String)> {
+pub(crate) fn enumerate_render_endpoints() -> Vec<(String, String)> {
     enumerate_with_ids().unwrap_or_default()
 }
 
 fn enumerate_with_ids() -> windows::core::Result<Vec<(String, String)>> {
+    init_com();
+    // SAFETY: COM is initialised on this thread by `init_com`, and the interfaces are
+    // reference-counted by their wrappers. Each id string is copied, then freed exactly
+    // once, and the PROPVARIANT passed on comes from `GetValue`.
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let coll = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
@@ -184,9 +203,11 @@ fn enumerate_with_ids() -> windows::core::Result<Vec<(String, String)>> {
 }
 
 /// The current default render endpoint id (eConsole role), if any.
-pub fn default_render_id() -> Option<String> {
+pub(crate) fn default_render_id() -> Option<String> {
+    init_com();
+    // SAFETY: COM is initialised on this thread by `init_com`, and the interfaces are
+    // reference-counted by their wrappers. The id string is copied, then freed exactly once.
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
         let dev = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
@@ -198,9 +219,12 @@ pub fn default_render_id() -> Option<String> {
 }
 
 /// Make `id` the system default playback device for all roles. Best-effort.
-pub fn set_default_render_endpoint(id: &str) -> bool {
+pub(crate) fn set_default_render_endpoint(id: &str) -> bool {
+    init_com();
+    // SAFETY: COM is initialised on this thread by `init_com`, and the interfaces are
+    // reference-counted by their wrappers. `wide` is null-terminated and outlives the calls that
+    // read it, and the IPolicyConfig slot order matches the real vtable.
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let policy: IPolicyConfig = match CoCreateInstance(&CPOLICYCONFIG_CLIENT, None, CLSCTX_ALL)
         {
             Ok(p) => p,
@@ -224,7 +248,7 @@ const ATTACH_ENDPOINT_PS: &str = include_str!("../../../../contrib/windows/attac
 
 /// The registry GUID for a render endpoint, parsed from its WASAPI id
 /// (`{0.0.0.00000000}.{<guid>}` → `{<guid>}`).
-pub fn endpoint_guid(wasapi_id: &str) -> Option<&str> {
+pub(crate) fn endpoint_guid(wasapi_id: &str) -> Option<&str> {
     wasapi_id.rsplit('.').next().filter(|s| s.starts_with('{'))
 }
 
@@ -234,12 +258,16 @@ pub fn endpoint_guid(wasapi_id: &str) -> Option<&str> {
 /// fast path), and never restarts audiosrv. Returns the script's status line.
 /// Lets a hot-plugged DAC / Bluetooth device get the EQ without re-running the
 /// installer (the daemon calls this for every newly-seen endpoint).
-pub fn attach_apo_endpoint(guid: &str) -> String {
+pub(crate) fn attach_apo_endpoint(guid: &str) -> String {
     use std::io::Write;
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let script = std::env::temp_dir().join("resonance_attach_endpoint.ps1");
     if let Ok(mut f) = std::fs::File::create(&script) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "PowerShell reports a truncated script, and its output is what we return"
+        )]
         let _ = f.write_all(ATTACH_ENDPOINT_PS.as_bytes());
     }
     match std::process::Command::new("powershell.exe")
@@ -257,15 +285,23 @@ pub fn attach_apo_endpoint(guid: &str) -> String {
 /// Set every active virtual-cable endpoint (render + capture) to `target_rate`
 /// so the cable performs no internal sample-rate conversion. Best-effort: any
 /// failure (no cable, format locked while streaming) is ignored.
-pub fn match_cable_endpoints_to(target_rate: u32) {
+pub(crate) fn match_cable_endpoints_to(target_rate: u32) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best effort: no cable, or a format locked while streaming"
+    )]
     let _ = set_rates_where(target_rate, is_cable_name);
 }
 
 /// Set the shared-mode rate of every active endpoint whose friendly name
 /// contains `name_contains` (case-insensitive) — used to pin the real output
 /// device to the chain rate so it never downsamples below it.
-pub fn set_endpoint_rate(name_contains: &str, target_rate: u32) {
+pub(crate) fn set_endpoint_rate(name_contains: &str, target_rate: u32) {
     let want = name_contains.to_lowercase();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best effort: the device may be gone or its format locked"
+    )]
     let _ = set_rates_where(target_rate, |n| n.contains(&want));
 }
 
@@ -273,10 +309,10 @@ pub fn set_endpoint_rate(name_contains: &str, target_rate: u32) {
 /// endpoint we can safely loopback-capture: VB-CABLE's own names, Voicemeeter,
 /// or our renamed "Resonance EQ" device. ("vb-cable" is subsumed by "cable".)
 /// Compared against an already-lowercased name.
-pub const CABLE_HINTS: &[&str] = &["cable", "vb-audio", "voicemeeter", "resonance eq"];
+pub(crate) const CABLE_HINTS: &[&str] = &["cable", "vb-audio", "voicemeeter", "resonance eq"];
 
 /// Whether a (lowercased) friendly name is one of our virtual-cable endpoints.
-pub fn is_cable_name(n: &str) -> bool {
+pub(crate) fn is_cable_name(n: &str) -> bool {
     CABLE_HINTS.iter().any(|h| n.contains(h))
 }
 
@@ -285,14 +321,17 @@ pub fn is_cable_name(n: &str) -> bool {
 /// avoid WASAPI's internal shared-mode resampler — cpal's `default_*_config`
 /// can report a different supported rate (e.g. 48000 when the mix is 44100),
 /// which silently resamples and rolls off the highs.
-pub fn endpoint_rate_by_name(name: &str) -> Option<u32> {
+pub(crate) fn endpoint_rate_by_name(name: &str) -> Option<u32> {
     rate_by_name(name).ok().flatten()
 }
 
 fn rate_by_name(name: &str) -> windows::core::Result<Option<u32>> {
     let want = name.to_lowercase();
+    init_com();
+    // SAFETY: COM is initialised on this thread by `init_com`, and the interfaces are
+    // reference-counted by their wrappers. The format pointer is null-checked before use and
+    // freed once, as is the id string; the PROPVARIANT comes from `GetValue`.
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let policy: IPolicyConfigVista =
@@ -326,8 +365,11 @@ fn rate_by_name(name: &str) -> windows::core::Result<Option<u32>> {
 }
 
 fn set_rates_where(target_rate: u32, want: impl Fn(&str) -> bool) -> windows::core::Result<()> {
+    init_com();
+    // SAFETY: COM is initialised on this thread by `init_com`, and the interfaces are
+    // reference-counted by their wrappers. The format pointer is null-checked before use and
+    // freed once, as is the id string; the PROPVARIANT comes from `GetValue`.
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let policy: IPolicyConfigVista =
@@ -355,6 +397,10 @@ fn set_rates_where(target_rate: u32, want: impl Fn(&str) -> bool) -> windows::co
                     let block = (ch * bits / 8) as u16;
                     (*pfmt).Format.nBlockAlign = block;
                     (*pfmt).Format.nAvgBytesPerSec = target_rate * u32::from(block);
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "best effort: a format locked while streaming stays as it is"
+                    )]
                     let _ = policy.SetDeviceFormat(idw, pfmt, std::ptr::null());
                 }
                 CoTaskMemFree(Some(pfmt as *const _));

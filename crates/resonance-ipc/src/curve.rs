@@ -40,9 +40,10 @@ impl RefCurve {
     /// line + `Frequency / dB / Unweighted` header + `saved`/`peak` footer) parse
     /// cleanly. Returns `None` if fewer than two valid points are found.
     #[must_use]
-    // float_cmp: dedup_by compares parsed frequencies for exact equality to drop
-    // identical-frequency rows after sorting — exact-key dedup, not a tolerance compare.
-    #[allow(clippy::float_cmp)]
+    #[expect(
+        clippy::float_cmp,
+        reason = "exact-key dedup of identical frequency rows, not a tolerance compare"
+    )]
     pub fn parse(text: &str) -> Option<RefCurve> {
         let mut pts: Vec<(f64, f64)> = Vec::new();
         for line in text.lines() {
@@ -54,12 +55,13 @@ impl RefCurve {
             {
                 continue;
             }
-            let nums: Vec<f64> = line
+            let mut nums = line
                 .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
-                .filter_map(|t| t.trim().parse::<f64>().ok())
-                .collect();
-            if nums.len() >= 2 && nums[0].is_finite() && nums[1].is_finite() && nums[0] > 0.0 {
-                pts.push((nums[0], nums[1]));
+                .filter_map(|t| t.trim().parse::<f64>().ok());
+            if let (Some(hz), Some(db)) = (nums.next(), nums.next()) {
+                if hz.is_finite() && db.is_finite() && hz > 0.0 {
+                    pts.push((hz, db));
+                }
             }
         }
         pts.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -80,19 +82,19 @@ impl RefCurve {
     #[must_use]
     pub fn interp(&self, hz: f64) -> f64 {
         let p = &self.points;
-        let n = p.len();
-        if n == 0 {
+        let (Some(&(first_hz, first_db)), Some(&(last_hz, last_db))) = (p.first(), p.last()) else {
             return 0.0;
+        };
+        if hz <= first_hz {
+            return first_db;
         }
-        if hz <= p[0].0 {
-            return p[0].1;
-        }
-        if hz >= p[n - 1].0 {
-            return p[n - 1].1;
+        if hz >= last_hz {
+            return last_db;
         }
         let i = p.partition_point(|&(f, _)| f < hz).max(1);
-        let (f0, d0) = p[i - 1];
-        let (f1, d1) = p[i];
+        let (Some(&(f0, d0)), Some(&(f1, d1))) = (p.get(i - 1), p.get(i)) else {
+            return last_db;
+        };
         let t = (hz.ln() - f0.ln()) / (f1.ln() - f0.ln());
         d0 + t * (d1 - d0)
     }
@@ -147,13 +149,15 @@ impl RefCurve {
         let grid = self.resample_log(GRID_N, LOG_MIN, LOG_MAX);
         let step = (LOG_MAX - LOG_MIN) / (GRID_N - 1) as f64;
         let hw = ((oct * 0.5) * std::f64::consts::LOG10_2 / step).round() as isize;
-        let pts = (0..GRID_N)
-            .map(|i| {
+        let pts = grid
+            .iter()
+            .enumerate()
+            .map(|(i, &(lf, _))| {
                 let lo = (i as isize - hw).max(0) as usize;
                 let hi = (i as isize + hw).min(GRID_N as isize - 1) as usize;
-                let mean =
-                    grid[lo..=hi].iter().map(|&(_, d)| d).sum::<f64>() / (hi - lo + 1) as f64;
-                (10f64.powf(grid[i].0), mean)
+                let window = grid.get(lo..=hi).unwrap_or_default();
+                let mean = window.iter().map(|&(_, d)| d).sum::<f64>() / (hi - lo + 1) as f64;
+                (10f64.powf(lf), mean)
             })
             .collect();
         RefCurve { points: pts }
@@ -340,9 +344,8 @@ mod tests {
     }
 
     #[test]
-    // float_cmp: the clamp path returns the stored endpoint level verbatim, so the
+    // The clamp path returns the stored endpoint level verbatim, so the
     // out-of-range asserts check exact expected literals (0.0 / 10.0).
-    #[allow(clippy::float_cmp)]
     fn interp_is_log_linear_and_clamped() {
         let c = RefCurve::from_points(vec![(100.0, 0.0), (1000.0, 10.0)]);
         // Geometric midpoint (~316 Hz) sits halfway in dB.

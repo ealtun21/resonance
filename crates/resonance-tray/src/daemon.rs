@@ -14,14 +14,14 @@ fn client() -> Option<SyncClient> {
 
 /// Latest state, or `None` if the daemon is unreachable.
 #[must_use]
-pub fn poll_state() -> Option<DaemonState> {
+pub(crate) fn poll_state() -> Option<DaemonState> {
     client()?.get_state().ok()
 }
 
 /// Extract up to `limit` names from a `PresetList` response (the reply type
 /// shared by the profile and preset listings), in order.
 #[must_use]
-pub fn names_from_response(resp: &Response, limit: usize) -> Vec<String> {
+pub(crate) fn names_from_response(resp: &Response, limit: usize) -> Vec<String> {
     if let Response::PresetList(list) = resp {
         list.iter().take(limit).cloned().collect()
     } else {
@@ -34,7 +34,7 @@ pub fn names_from_response(resp: &Response, limit: usize) -> Vec<String> {
 /// configs) via `LoadProfile` — not the on-disk `.fac`/`.txt` preset files that
 /// `ListPresets` returns.
 #[must_use]
-pub fn fetch_profiles(limit: usize) -> Vec<String> {
+pub(crate) fn fetch_profiles(limit: usize) -> Vec<String> {
     let Some(mut c) = client() else {
         return Vec::new();
     };
@@ -49,7 +49,7 @@ pub fn fetch_profiles(limit: usize) -> Vec<String> {
 ///
 /// # Errors
 /// Returns an error if the underlying IPC send or control operation fails.
-pub fn execute(action: &MenuAction) -> anyhow::Result<()> {
+pub(crate) fn execute(action: &MenuAction) -> anyhow::Result<()> {
     use resonance_ipc::{service, tray};
     // Daemon-facing commands. Only `TogglePower` needs a fresh state (to
     // invert it); fetching it unconditionally would open a second socket
@@ -98,8 +98,12 @@ pub fn execute(action: &MenuAction) -> anyhow::Result<()> {
             // tray; plain "Quit tray" exits only the tray. Best-effort: a
             // failed stop must not block the tray from exiting.
             if tray::TrayConfig::load().quit_stops_daemon {
-                let _ = tray::control::quit_ui();
-                let _ = service::stop();
+                if let Err(e) = tray::control::quit_ui() {
+                    eprintln!("resonance-tray: closing the UI failed: {e}");
+                }
+                if let Err(e) = service::stop() {
+                    eprintln!("resonance-tray: stopping the daemon failed: {e}");
+                }
             }
             std::process::exit(0);
         }

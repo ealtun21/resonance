@@ -110,6 +110,10 @@ pub fn tray_bin() -> PathBuf {
 }
 
 #[cfg(test)]
+#[expect(
+    unsafe_code,
+    reason = "std::env::set_var/remove_var are unsafe in edition 2024"
+)]
 mod tests {
     use super::*;
 
@@ -133,15 +137,16 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let gui = dir.join(Ui::Gui.bin_name());
         std::fs::write(&gui, b"#!/bin/sh\n").unwrap();
-        // SAFETY: this test mutates PATH for the duration of the call and
-        // restores it before returning; the env lock above prevents any other
-        // test in this crate from observing PATH mid-mutation.
         let saved = std::env::var_os("PATH");
+        // SAFETY: the crate-wide env lock is held for the whole test body, so no
+        // other test in this process reads or writes the environment meanwhile.
         unsafe {
             std::env::set_var("PATH", &dir);
         }
         let found = ui_bin(Ui::Gui);
         let missing = ui_bin(Ui::Tui);
+        // SAFETY: the crate-wide env lock is held for the whole test body, so no
+        // other test in this process reads or writes the environment meanwhile.
         unsafe {
             match saved {
                 Some(v) => std::env::set_var("PATH", v),
