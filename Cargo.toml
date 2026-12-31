@@ -23,14 +23,42 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/ealtun21/resonance"
 rust-version = "1.85"
 
-# Workspace lint policy. `clippy::pedantic` is enabled at warn (and escalated to
-# deny by `make check`'s `-D warnings`). The allows below are deliberate: each
-# either has no idiomatic alternative in this DSP/audio code or flags nothing
-# actionable here. Lints that DO catch real problems (float_cmp, ptr alignment,
-# pass-by-value, …) are left ACTIVE and exempted only at justified call sites
-# with a `#[allow(…)]` + reason, so they keep working on new code.
+# Workspace lint policy. `clippy::pedantic` plus the panic, error-handling and
+# `unsafe` lints below are on for every member crate (`[lints] workspace = true`);
+# `make check` escalates warnings to errors with `-D warnings`. An exemption is
+# written at the smallest item that needs it as `#[expect(…, reason = "…")]`,
+# never `#[allow]`, so it disappears when the code no longer needs it. Test code
+# may unwrap, expect, panic and index (see `clippy.toml`).
+[workspace.lints.rust]
+unsafe_code = "warn"
+unreachable_pub = "warn"
+
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
+
+# No avoidable panics.
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+unreachable = "warn"
+todo = "warn"
+unimplemented = "warn"
+indexing_slicing = "warn"
+# Exemptions are `#[expect(…, reason = "…")]`.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+undocumented_unsafe_blocks = "warn"
+dbg_macro = "warn"
+# Errors are not dropped.
+map_err_ignore = "warn"
+let_underscore_must_use = "warn"
+# Reference-count bumps are visible.
+clone_on_ref_ptr = "warn"
+missing_const_for_fn = "warn"
+# Pedantic lints that are noise in an application.
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
 
 # Lossy numeric casts are pervasive and intentional: audio samples <-> buffer
 # indices, f64 <-> f32 at stage boundaries, and waveform generation in tests.
