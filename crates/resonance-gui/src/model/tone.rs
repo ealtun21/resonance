@@ -1,7 +1,7 @@
 //! Simple mode: eight named tone sliders, each backed by one EQ band, and the A/B listening test
 //! that sets them.
 
-use crate::curve::{Response, ViewRange};
+use crate::curve::Response;
 use resonance_ipc::{
     BandScope, BandState, BandType, ChannelMask, Command, DaemonState, EffectsState,
 };
@@ -16,7 +16,6 @@ const Q_TOLERANCE: f64 = 0.005;
 const SAME_DB: f64 = 1e-9;
 /// A peak this far above full scale is a rounding error and no reason to turn the preamp down.
 const PEAK_TOLERANCE_DB: f64 = 0.01;
-const PEAK_POINTS: usize = 256;
 
 // ── Slots and values ───────────────────────────────────────────────────────
 
@@ -206,7 +205,7 @@ fn write_slot(mut bands: Vec<BandState>, slot: ToneSlot, value: f64) -> Vec<Band
 // ── Headroom ───────────────────────────────────────────────────────────────
 
 /// `preamp_db`, or as much less (in 0.1 dB steps) as keeps the loudest point of `bands` at full
-/// scale. Never more than `preamp_db`.
+/// scale, anywhere from 0 Hz to half the sample rate. Never more than `preamp_db`.
 // shortcut: the static curve only, without band dynamics and the effects after the equalizer;
 // count those in when they are heard to clip.
 pub(crate) fn clear_of_clipping(
@@ -225,15 +224,14 @@ pub(crate) fn clear_of_clipping(
     };
     let peak = (0..channels)
         .flat_map(|channel| scopes.iter().map(move |&scope| (channel, scope)))
-        .flat_map(|(channel, scope)| {
+        .map(|(channel, scope)| {
             let heard: Vec<_> = bands
                 .iter()
                 .filter(|band| band.scope == BandScope::Stereo || band.scope == scope)
                 .cloned()
                 .collect();
-            Response::of_channel(&heard, channel, sample_rate).trace(ViewRange::FULL, PEAK_POINTS)
+            Response::of_channel(&heard, channel, sample_rate).peak_db()
         })
-        .map(|(_, db)| db)
         .fold(f64::NEG_INFINITY, f64::max);
     if preamp_db + peak <= PEAK_TOLERANCE_DB {
         preamp_db
@@ -755,6 +753,7 @@ impl SplitMix64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::curve::ViewRange;
     use resonance_ipc::{BandDynamics, Meters};
 
     fn state(bands: Vec<BandState>) -> DaemonState {
@@ -1202,6 +1201,24 @@ mod tests {
         };
         let scoped = [own_band(1000.0, 4.0), mid_cut];
         near(clear_of_clipping(0.0, &scoped, 48_000.0, 2), -4.0);
+    }
+
+    #[test]
+    fn the_room_reaches_beyond_the_graph() {
+        // A treble shelf goes on rising above 20 kHz, and a bass shelf below 20 Hz.
+        let air = [ToneSlot::Air.band(6.0)];
+        let rumble = [BandState {
+            freq: 30.0,
+            ..ToneSlot::Rumble.band(6.0)
+        }];
+        for rate in [48_000.0, 96_000.0] {
+            let top = Response::of(&air, rate).db_at(rate / 2.0);
+            assert!(top - Response::of(&air, rate).db_at(20_000.0) > 0.2);
+            assert!(clear_of_clipping(0.0, &air, rate, 2) + top <= PEAK_TOLERANCE_DB);
+            let bottom = Response::of(&rumble, rate).db_at(0.0);
+            assert!(bottom - Response::of(&rumble, rate).db_at(20.0) > 0.2);
+            assert!(clear_of_clipping(0.0, &rumble, rate, 2) + bottom <= PEAK_TOLERANCE_DB);
+        }
     }
 
     #[test]

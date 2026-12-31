@@ -438,6 +438,26 @@ fn preamp(session: &Session) -> f64 {
 }
 
 #[test]
+fn a_fit_gets_room_for_what_rises_above_the_graph() {
+    let session = flat(0.0);
+    // A treble shelf, with the preamp that fits what the graph shows of it.
+    let bands = vec![ToneSlot::Air.band(6.0)];
+    let own_db = -peak(&bands);
+    let fit = session.with_headroom(Command::ApplyState {
+        preamp_db: own_db,
+        enabled: true,
+        bands: bands.clone(),
+        effects: demo::state().effects,
+    });
+    let Command::ApplyState { preamp_db, .. } = fit else {
+        panic!("another command: {fit:?}");
+    };
+    let top = crate::curve::Response::of(&bands, 48_000.0).db_at(24_000.0);
+    assert!(own_db + top > 0.2, "the shelf goes on rising");
+    assert!(preamp_db + top <= 0.011 && preamp_db + top > -0.1);
+}
+
+#[test]
 fn a_tone_drag_takes_the_preamp_along_in_one_step() {
     let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} is not {b}");
     let mut session = flat(0.0);

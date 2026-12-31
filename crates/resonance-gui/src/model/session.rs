@@ -394,12 +394,40 @@ impl Session {
                 self.model.say(format!("added target: {name}"));
             }
             Some(RefUpdate::Fitted { command, bands }) => {
+                let command = self.with_headroom(command);
                 if self.replace_chain("Auto-EQ".into(), command) == Action::Started {
                     self.model.say(format!("Auto-EQ: fitted {bands} bands"));
                 }
             }
             Some(RefUpdate::NothingToCorrect) => self.model.say("Auto-EQ: nothing to correct"),
             Some(RefUpdate::Failed(e)) => self.model.say_error(failure_text(&e)),
+        }
+    }
+
+    /// A whole-chain command with its preamp low enough for all it plays. The fit leaves room
+    /// for what the graph shows, and a shelf goes on rising beyond that.
+    fn with_headroom(&self, command: Command) -> Command {
+        match (command, self.model.state()) {
+            (
+                Command::ApplyState {
+                    preamp_db,
+                    enabled,
+                    bands,
+                    effects,
+                },
+                Some(state),
+            ) => Command::ApplyState {
+                preamp_db: tone::clear_of_clipping(
+                    preamp_db,
+                    &bands,
+                    state.sample_rate,
+                    state.channels,
+                ),
+                enabled,
+                bands,
+                effects,
+            },
+            (other, _) => other,
         }
     }
 
