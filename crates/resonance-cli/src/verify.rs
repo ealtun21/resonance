@@ -33,7 +33,7 @@ use resonance_dsp::analysis::{best_integer_lag, fft_peak_hz, power_spectrum};
 use resonance_ipc::{Command, DaemonState, FxEffectId, Response, fr};
 use std::fmt::Write as _;
 
-pub struct Options {
+pub(crate) struct Options {
     pub freqs: Vec<f64>,
     pub tolerance_db: f64,
     pub amp: f64,
@@ -83,16 +83,17 @@ struct Row {
 const FLOOR_DB: f64 = -90.0;
 
 /// What the measured response is compared against.
-enum Mode {
-    /// The EQ's predicted curve (only valid when nothing but EQ shapes FR).
-    Predicted,
+enum Mode<'a> {
+    /// The EQ's predicted curve for this daemon state (only valid when nothing
+    /// but EQ shapes FR).
+    Predicted(&'a DaemonState),
     /// A saved baseline measurement (A/B).
     Baseline(Baseline),
     /// Effects/convolution active and no baseline: measure + pitch-check only.
     MeasureOnly,
 }
 
-pub fn run(o: &Options) -> Result<()> {
+pub(crate) fn run(o: &Options) -> Result<()> {
     if o.freqs.is_empty() {
         bail!("no probe frequencies given");
     }
@@ -162,17 +163,18 @@ pub fn run(o: &Options) -> Result<()> {
             .with_context(|| format!("write baseline '{path}'"))?;
     }
 
-    report(state.as_ref(), &mode, &rows, o, rate)
+    report(&mode, &rows, o, rate)
 }
 
 /// Decide what to compare against, validating the baseline if given.
-fn pick_mode(state: Option<&DaemonState>, o: &Options) -> Result<Mode> {
+fn pick_mode<'a>(state: Option<&'a DaemonState>, o: &Options) -> Result<Mode<'a>> {
     if let Some(path) = &o.baseline {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("read baseline '{path}'"))?;
         let b: Baseline =
             serde_json::from_str(&text).with_context(|| format!("parse baseline '{path}'"))?;
         if b.freqs.len() != o.freqs.len()
+            || b.measured_db.len() < b.freqs.len()
             || b.freqs
                 .iter()
                 .zip(&o.freqs)
@@ -204,7 +206,7 @@ fn pick_mode(state: Option<&DaemonState>, o: &Options) -> Result<Mode> {
         );
         return Ok(Mode::MeasureOnly);
     }
-    Ok(Mode::Predicted)
+    Ok(Mode::Predicted(state))
 }
 
 /// Play one tone through the system path and measure the processed output.
@@ -226,18 +228,11 @@ fn probe_tone(freq: f64, rate: f64, o: &Options) -> Result<Row> {
 }
 
 /// Compare, print and pass/fail.
-fn report(
-    state: Option<&DaemonState>,
-    mode: &Mode,
-    rows: &[Row],
-    o: &Options,
-    rate: f64,
-) -> Result<()> {
+fn report(mode: &Mode<'_>, rows: &[Row], o: &Options, rate: f64) -> Result<()> {
     let expected: Option<Vec<f64>> = match mode {
-        Mode::Predicted => Some(
+        Mode::Predicted(state) => Some(
             rows.iter()
                 .map(|r| {
-                    let state = state.expect("Predicted mode needs the daemon state");
                     if state.enabled {
                         fr::response_db(&state.bands, r.freq, rate)
                     } else {
@@ -254,17 +249,18 @@ fn report(
     // meaningful. Remove the MEDIAN offset before comparing — the median keeps
     // a few wildly-off tones (e.g. a low-pass stopband) from dragging the
     // reference level away from the well-behaved majority.
-    let deviations: Option<Vec<f64>> = expected.as_ref().map(|exp| {
+    // One `(expected, deviation)` per row, `None` when there is nothing to compare.
+    let compared: Vec<Option<(f64, f64)>> = expected.map_or(vec![None; rows.len()], |exp| {
         let mut offsets: Vec<f64> = rows
             .iter()
-            .zip(exp)
+            .zip(&exp)
             .map(|(r, e)| r.measured_db - e)
             .collect();
         offsets.sort_by(f64::total_cmp);
-        let offset = offsets[offsets.len() / 2];
+        let offset = offsets.get(offsets.len() / 2).copied().unwrap_or(0.0);
         rows.iter()
             .zip(exp)
-            .map(|(r, e)| r.measured_db - e - offset)
+            .map(|(r, e)| Some((e, r.measured_db - e - offset)))
             .collect()
     });
 
@@ -277,46 +273,42 @@ fn report(
 
     let mut out = String::new();
     let header = ["freq", "pitch", "measured", "expected", "dev", "result"];
-    let _ = writeln!(
+    writeln!(
         out,
         "{:>9}  {:>10}  {:>9}  {:>9}  {:>8}  {}",
         header[0], header[1], header[2], header[3], header[4], header[5]
-    );
-    for (i, r) in rows.iter().enumerate() {
+    )?;
+    for (r, compared) in rows.iter().zip(&compared) {
         let p_ok = pitch_ok(r);
-        let (exp_s, dev_s, pass) = match (&expected, &deviations) {
-            (Some(exp), Some(dev)) => {
-                let ok = dev[i].abs() <= o.tolerance_db;
-                (
-                    format!("{:+8.1}", exp[i]),
-                    format!("{:+7.2}", dev[i]),
-                    ok && p_ok,
-                )
+        let (exp_s, dev_s, pass) = match compared {
+            Some((exp, dev)) => {
+                let ok = dev.abs() <= o.tolerance_db;
+                (format!("{exp:+8.1}"), format!("{dev:+7.2}"), ok && p_ok)
             }
-            _ => ("       —".to_string(), "      —".to_string(), p_ok),
+            None => ("       —".to_string(), "      —".to_string(), p_ok),
         };
         all_pass &= pass;
-        let _ = writeln!(
+        writeln!(
             out,
             "{:>7.0}Hz  {:>8.1}Hz  {:>+8.1}dB  {exp_s}dB  {dev_s}dB  {}",
             r.freq,
             r.peak_hz,
             r.measured_db,
             if pass { "ok" } else { "FAIL" }
-        );
+        )?;
     }
 
     if o.json {
         let rows_json: Vec<serde_json::Value> = rows
             .iter()
-            .enumerate()
-            .map(|(i, r)| {
+            .zip(&compared)
+            .map(|(r, compared)| {
                 serde_json::json!({
                     "freq": r.freq,
                     "peak_hz": r.peak_hz,
                     "measured_db": r.measured_db,
-                    "expected_db": expected.as_ref().map(|e| e[i]),
-                    "deviation_db": deviations.as_ref().map(|d| d[i]),
+                    "expected_db": compared.map(|(exp, _)| exp),
+                    "deviation_db": compared.map(|(_, dev)| dev),
                     "pitch_ok": pitch_ok(r),
                 })
             })
@@ -326,7 +318,7 @@ fn report(
             serde_json::json!({
                 "rate": rate,
                 "mode": match mode {
-                    Mode::Predicted => "predicted",
+                    Mode::Predicted(_) => "predicted",
                     Mode::Baseline(_) => "baseline",
                     Mode::MeasureOnly => "measure-only",
                 },
@@ -396,10 +388,9 @@ fn run_compare(o: &Options, rate: f64) -> Result<()> {
         }
     }
 
-    let path = o
-        .compare
-        .as_ref()
-        .expect("run_compare reached comparison without a --compare path");
+    let Some(path) = &o.compare else {
+        bail!("no --compare path given");
+    };
     let text = std::fs::read_to_string(path).with_context(|| format!("read capture '{path}'"))?;
     let base: CaptureFile =
         serde_json::from_str(&text).with_context(|| format!("parse capture '{path}'"))?;
@@ -412,13 +403,12 @@ fn run_compare(o: &Options, rate: f64) -> Result<()> {
 
     let a: Vec<f64> = base.samples.iter().map(|&s| f64::from(s)).collect();
     let b: Vec<f64> = cur.iter().map(|&s| f64::from(s)).collect();
-    report_compare(&a, &b, cap_rate, o);
-    Ok(())
+    report_compare(&a, &b, cap_rate, o)
 }
 
 /// Print the A/B comparison: per-band tonal delta, best-aligned null depth, and
 /// the TONAL / PHASE-ONLY / identical verdict.
-fn report_compare(a: &[f64], b: &[f64], rate: f64, o: &Options) {
+fn report_compare(a: &[f64], b: &[f64], rate: f64, o: &Options) -> Result<()> {
     let bands = band_deltas(a, b, rate);
     let null = null_depth_db(a, b, rate);
     // Reuse the FR tolerance as the per-band tonal threshold (floored so a tight
@@ -445,11 +435,11 @@ fn report_compare(a: &[f64], b: &[f64], rate: f64, o: &Options) {
         );
     } else {
         let mut out = String::new();
-        let _ = writeln!(out, "{:>9}  {:>8}", "band", "delta");
+        writeln!(out, "{:>9}  {:>8}", "band", "delta")?;
         for d in &bands {
-            let _ = writeln!(out, "{:>7.0}Hz  {:>+6.2}dB", d.center_hz, d.delta_db);
+            writeln!(out, "{:>7.0}Hz  {:>+6.2}dB", d.center_hz, d.delta_db)?;
         }
-        let _ = writeln!(out, "\nbest-aligned null depth: {null:+.1} dB");
+        writeln!(out, "\nbest-aligned null depth: {null:+.1} dB")?;
         let label = match v {
             Verdict::Identical => "identical (deep null, matched spectrum)",
             Verdict::PhaseOnly => {
@@ -458,9 +448,10 @@ fn report_compare(a: &[f64], b: &[f64], rate: f64, o: &Options) {
             }
             Verdict::Tonal => "TONAL difference (the magnitude spectrum moved)",
         };
-        let _ = writeln!(out, "verdict: {label}");
+        writeln!(out, "verdict: {label}")?;
         print!("{out}");
     }
+    Ok(())
 }
 
 /// Deterministic broadband stimulus (fixed-seed pink-ish noise, faded). Being
@@ -494,15 +485,13 @@ fn stimulus_samples(rate: f64, secs: f64, amp: f64) -> Vec<f32> {
 fn measure_tone(freq: f64, rate: f64, o: &Options) -> Result<(f64, Vec<f32>)> {
     let dur_ms = o.settle_ms + o.capture_ms + 500;
     let wav = write_tone_wav(freq, rate, o.amp, dur_ms)?;
-    let mut child = spawn_player(&wav)?;
+    let child = spawn_player(&wav)?;
 
     std::thread::sleep(std::time::Duration::from_millis(o.settle_ms + o.capture_ms));
     let frames = (rate * o.capture_ms as f64 / 1000.0) as u32;
     let result = capture(frames);
 
-    let _ = child.kill();
-    let _ = child.wait();
-    let _ = std::fs::remove_file(&wav);
+    stop_player(child, &wav);
 
     let (cap_rate, samples) = result?;
     if (samples.len() as f64) < f64::from(frames) * 0.5 {
@@ -527,15 +516,13 @@ fn capture_stimulus(rate: f64, secs: f64, o: &Options) -> Result<(f64, Vec<f32>)
     // the stimulus even with player start-up jitter.
     let stim = stimulus_samples(rate, secs + 1.0, o.amp);
     let wav = write_samples_wav(&stim, rate)?;
-    let mut child = spawn_player(&wav)?;
+    let child = spawn_player(&wav)?;
     std::thread::sleep(std::time::Duration::from_millis(
         o.settle_ms + (secs * 1000.0) as u64,
     ));
     let frames = (rate * secs) as u32;
     let result = capture(frames);
-    let _ = child.kill();
-    let _ = child.wait();
-    let _ = std::fs::remove_file(&wav);
+    stop_player(child, &wav);
     result
 }
 
@@ -629,6 +616,18 @@ fn spawn_player(path: &std::path::Path) -> Result<std::process::Child> {
         .context("start audio player (pw-play / afplay)")
 }
 
+/// End a probe's playback and drop its temp file.
+#[cfg(not(windows))]
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "the player may have exited already, and the next run overwrites a leftover wav"
+)]
+fn stop_player(mut child: std::process::Child, wav: &std::path::Path) {
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(wav);
+}
+
 /// WASAPI tone playback + loopback capture (Windows only). Loopback yields the
 /// engine's rendered mix for the endpoint — i.e. after the Resonance APO has
 /// processed it inside audiodg — so this measures what the speakers get.
@@ -648,13 +647,13 @@ mod win {
     }
 
     /// Capture `ms` of the default render endpoint's loopback, mono-averaged.
-    pub fn capture_loopback(ms: u64) -> Result<(f64, Vec<f32>)> {
+    pub(super) fn capture_loopback(ms: u64) -> Result<(f64, Vec<f32>)> {
         run(&Source::Silence, 0, ms)
     }
 
     /// Play a sine at `freq`/`amp` on the default endpoint, wait `settle_ms`,
     /// then capture `capture_ms` of the endpoint's loopback.
-    pub fn tone_and_loopback(
+    pub(super) fn tone_and_loopback(
         freq: f64,
         amp: f64,
         settle_ms: u64,
@@ -664,7 +663,7 @@ mod win {
     }
 
     /// Play the broadband stimulus, wait `settle_ms`, then capture `capture_ms`.
-    pub fn stimulus_and_loopback(
+    pub(super) fn stimulus_and_loopback(
         amp: f64,
         settle_ms: u64,
         capture_ms: u64,
@@ -695,6 +694,10 @@ mod win {
             .build_input_stream(
                 &stream_config,
                 move |data: &[f32], _: &cpal::InputCallbackInfo| {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "a closed receiver means the capture is already complete"
+                    )]
                     let _ = tx.send(data.to_vec());
                 },
                 |e| eprintln!("loopback capture error: {e}"),
@@ -729,8 +732,8 @@ mod win {
                 move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
                     for frame in data.chunks_mut(channels) {
                         let s = if let Some(buf) = &stim {
-                            let v = buf[idx % buf.len()];
-                            idx += 1;
+                            let v = buf.get(idx).copied().unwrap_or(0.0);
+                            idx = (idx + 1) % buf.len().max(1);
                             v
                         } else {
                             let v = (amp * phase.sin()) as f32;
@@ -877,6 +880,22 @@ fn apply_fractional_delay(x: &[f64], d: f64) -> Vec<f64> {
     buf.iter().map(|z| z.re / n as f64).collect()
 }
 
+/// The parts of `a` and `b` that overlap once `b` is advanced by `lag` samples
+/// (`a[i]` against `b[i + lag]`), equally long.
+fn overlap<'a>(a: &'a [f64], b: &'a [f64], lag: isize) -> (&'a [f64], &'a [f64]) {
+    let shift = lag.unsigned_abs();
+    let (a, b) = if lag >= 0 {
+        (a, b.get(shift..).unwrap_or_default())
+    } else {
+        (a.get(shift..).unwrap_or_default(), b)
+    };
+    let n = a.len().min(b.len());
+    (
+        a.get(..n).unwrap_or_default(),
+        b.get(..n).unwrap_or_default(),
+    )
+}
+
 /// Best-aligned null depth in dB (more negative = closer match): align `b` to `a`
 /// by integer + fractional delay, remove the optimal broadband gain, and compare
 /// the residual RMS to the signal RMS. A frequency-dependent phase difference
@@ -886,19 +905,14 @@ fn null_depth_db(a: &[f64], b: &[f64], rate: f64) -> f64 {
     if n < 64 {
         return 0.0;
     }
-    let (a, b) = (&a[..n], &b[..n]);
+    let (a, b) = overlap(a, b, 0);
     // Cover realistic processing latencies (linear-phase EQ ≈ 171 ms @48 k).
     let max_lag = ((rate * 0.4) as usize).clamp(1, n / 2 - 2);
     let lag = best_integer_lag(a, b, max_lag);
     // Correlation at a lag over the overlapping region only (Σ a[i]·b[i+l]).
     let corr_at = |l: isize| -> f64 {
-        if l >= 0 {
-            let l = l as usize;
-            a[..n - l].iter().zip(&b[l..]).map(|(x, y)| x * y).sum()
-        } else {
-            let l = (-l) as usize;
-            a[l..].iter().zip(&b[..n - l]).map(|(x, y)| x * y).sum()
-        }
+        let (a, b) = overlap(a, b, l);
+        a.iter().zip(b).map(|(x, y)| x * y).sum()
     };
     // Parabolic vertex of the three correlation points → sub-sample offset.
     let (ym, y0, yp) = (corr_at(lag - 1), corr_at(lag), corr_at(lag + 1));
@@ -910,21 +924,16 @@ fn null_depth_db(a: &[f64], b: &[f64], rate: f64) -> f64 {
     };
 
     // Overlapping regions after integer alignment (b advanced by `lag`).
-    let (a_seg, b_seg): (&[f64], Vec<f64>) = if lag >= 0 {
-        let l = lag as usize;
-        (&a[..n - l], b[l..].to_vec())
-    } else {
-        let l = (-lag) as usize;
-        (&a[l..], b[..n - l].to_vec())
-    };
+    let (a_seg, b_seg) = overlap(a, b, lag);
     // Advance b by the fractional remainder to line the peak up exactly.
-    let b_frac = apply_fractional_delay(&b_seg, -frac);
+    let b_frac = apply_fractional_delay(b_seg, -frac);
 
     // Drop the ends: fractional delay wraps circularly and the integer-shift
     // boundary is undefined there.
     let edge = (b_frac.len() / 16).clamp(1, b_frac.len() / 2);
-    let a_t = &a_seg[edge..a_seg.len() - edge];
-    let b_t = &b_frac[edge..b_frac.len() - edge];
+    let inner = edge..b_frac.len() - edge;
+    let a_t = a_seg.get(inner.clone()).unwrap_or_default();
+    let b_t = b_frac.get(inner).unwrap_or_default();
 
     // Remove the best broadband gain before nulling.
     let cross: f64 = a_t.iter().zip(b_t).map(|(x, y)| x * y).sum();
@@ -952,15 +961,16 @@ fn band_deltas(a: &[f64], b: &[f64], rate: f64) -> Vec<BandDelta> {
     if n < 64 {
         return Vec::new();
     }
-    let pa = power_spectrum(&a[..n]);
-    let pb = power_spectrum(&b[..n]);
+    let (a, b) = overlap(a, b, 0);
+    let pa = power_spectrum(a);
+    let pb = power_spectrum(b);
     let total_a: f64 = pa.iter().sum();
     let bin_hz = rate / n as f64;
     let half = pa.len();
     let band_power = |p: &[f64], lo: f64, hi: f64| -> f64 {
         let lo_k = (lo / bin_hz).ceil() as usize;
         let hi_k = ((hi / bin_hz).floor() as usize).min(half - 1);
-        (lo_k..=hi_k).filter(|&k| k < half).map(|k| p[k]).sum()
+        p.iter().take(hi_k + 1).skip(lo_k).sum()
     };
     let root2 = std::f64::consts::SQRT_2;
     let mut out = Vec::new();
@@ -1064,6 +1074,32 @@ mod tests {
     fn rms_db_of_silence_is_floor() {
         assert!(rms_db(&[]) <= -120.0);
         assert!(rms_db(&vec![0.0f32; 1000]) < -100.0);
+    }
+
+    #[test]
+    fn a_baseline_with_missing_levels_is_refused() {
+        let path = std::env::temp_dir().join("resonance-verify-short-baseline.json");
+        std::fs::write(
+            &path,
+            r#"{"rate":48000.0,"freqs":[100.0,1000.0],"measured_db":[-6.0]}"#,
+        )
+        .unwrap();
+        let o = Options {
+            freqs: vec![100.0, 1000.0],
+            tolerance_db: 1.0,
+            amp: 0.1,
+            settle_ms: 0,
+            capture_ms: 100,
+            save_baseline: None,
+            baseline: Some(path.to_string_lossy().into_owned()),
+            save_capture: None,
+            compare: None,
+            compare_secs: 1.0,
+            json: false,
+            no_daemon: true,
+        };
+        assert!(pick_mode(None, &o).is_err());
+        std::fs::remove_file(&path).unwrap();
     }
 
     // ── A/B compare (issue #57) ──────────────────────────────────────────────

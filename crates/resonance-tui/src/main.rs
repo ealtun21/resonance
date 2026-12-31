@@ -29,6 +29,10 @@ fn main() -> Result<()> {
     // the user's terminal keeps emitting mouse escape codes after a crash.
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the process is already panicking; the previous hook must still run"
+        )]
         let _ = crossterm::execute!(std::io::stderr(), DisableMouseCapture);
         prev_hook(info);
     }));

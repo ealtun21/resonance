@@ -5,20 +5,20 @@
 use resonance_ipc::BandState;
 
 // Re-export the shared band-marker helper under the name the TUI already uses.
-pub use resonance_ipc::fr::band_marker_x;
+pub(crate) use resonance_ipc::fr::band_marker_x;
 
 /// TUI clamps the displayed curve to ±18 dB (its graph never auto-expands).
 const TUI_CLAMP_DB: f64 = 18.0;
 
 /// Sample the curve at `n` log-spaced frequencies across the full 20 Hz–20 kHz
 /// range. Returns `(log10(freq), gain_db)` pairs (clamped to ±18 dB).
-pub fn curve_points(bands: &[BandState], sample_rate: f64, n: usize) -> Vec<(f64, f64)> {
+pub(crate) fn curve_points(bands: &[BandState], sample_rate: f64, n: usize) -> Vec<(f64, f64)> {
     use resonance_ipc::fr::{LOG_MAX, LOG_MIN};
     resonance_ipc::fr::curve_points_range(bands, sample_rate, n, LOG_MIN, LOG_MAX, TUI_CLAMP_DB)
 }
 
 /// x-axis tick positions and labels (log10 of freq).
-pub fn x_axis_ticks() -> Vec<(f64, &'static str)> {
+pub(crate) fn x_axis_ticks() -> Vec<(f64, &'static str)> {
     vec![
         (20f64.log10(), "20"),
         (50f64.log10(), "50"),
