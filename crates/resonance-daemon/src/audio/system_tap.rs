@@ -33,6 +33,11 @@
 //! triggers the TCC prompt; if the user denies it the call fails with a
 //! non-zero `OSStatus` and we surface a clear error message.
 
+#![expect(
+    unsafe_code,
+    reason = "the process tap, its aggregate device and the TCC probe are raw framework calls with no safe wrapper"
+)]
+
 use anyhow::{Result, anyhow};
 use objc2::AnyThread;
 use objc2::rc::Retained;
@@ -51,8 +56,7 @@ use objc2_core_audio::{
     kAudioTapPropertyUID,
 };
 use objc2_core_foundation::{
-    CFArray, CFDictionary, CFMutableDictionary, CFRetained, CFString, CFType, kCFBooleanFalse,
-    kCFBooleanTrue,
+    CFArray, CFBoolean, CFDictionary, CFMutableDictionary, CFRetained, CFString, CFType,
 };
 use objc2_foundation::{NSArray, NSNumber, NSString};
 use std::ffi::{CStr, c_void};
@@ -62,7 +66,7 @@ use tracing::{info, warn};
 
 /// Name the aggregate device shows up as in cpal/Audio MIDI Setup. cpal
 /// enumerates devices by name; we look it up by exactly this string.
-pub const TAP_DEVICE_NAME: &str = "Resonance EQ Tap";
+pub(super) const TAP_DEVICE_NAME: &str = "Resonance EQ Tap";
 /// UID prefix for the aggregate device. Each aggregate gets a per-process,
 /// per-creation-unique UID built from this (see `AGGREGATE_SEQ`): recreating the
 /// tap on a device/rate change must not collide with the old aggregate's UID
@@ -76,7 +80,7 @@ static AGGREGATE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Owns the Core Audio objects backing the system tap. Drops them on scope
 /// exit so the system goes back to normal routing even on panic.
-pub struct SystemAudioTap {
+pub(super) struct SystemAudioTap {
     /// One or more Process Tap object ids. The system tap holds a single
     /// device-bound tap; the per-app mixer holds one mixdown tap per application.
     tap_ids: Vec<AudioObjectID>,
@@ -91,7 +95,7 @@ impl SystemAudioTap {
     /// so the tap inherits that device's channel layout and sample rate. Returns
     /// Err if we lack permission, if the API is unavailable (pre-14.2 macOS), or
     /// if Core Audio rejects our description.
-    pub fn create(device_uid: &str) -> Result<Self> {
+    pub(super) fn create(device_uid: &str) -> Result<Self> {
         // macOS gates Process Tap behind kTCCServiceAudioCapture. Apple
         // doesn't expose a public API to prompt for it — without an
         // explicit prompt the system silently returns zero-filled buffers.
@@ -109,7 +113,7 @@ impl SystemAudioTap {
         // The exclude list takes process AudioObjectIDs, not POSIX PIDs,
         // so we translate our own pid via TranslatePIDToProcessObject.
         let mut excludes: Vec<Retained<NSNumber>> = Vec::new();
-        let self_pid = unsafe { libc::getpid() } as i32;
+        let self_pid = std::process::id() as i32;
         if let Some(self_obj) = translate_pid_to_process_object(self_pid) {
             excludes.push(NSNumber::new_u32(self_obj));
             info!(
@@ -129,9 +133,10 @@ impl SystemAudioTap {
         // force. "Excluding processes" keeps the global-minus-self semantics, so
         // the exclude list (our own process) still prevents the feedback loop.
         // Stream index 0 — "the format of the tap matches the format of this
-        // stream" (Apple). SAFETY: a normal Objective-C alloc/init sequence;
-        // exclude_arr / uid_ns outlive the call.
+        // stream" (Apple).
         let uid_ns = NSString::from_str(device_uid);
+        // SAFETY: a normal Objective-C alloc/init sequence; exclude_arr / uid_ns
+        // outlive the call.
         let desc: Retained<CATapDescription> = unsafe {
             CATapDescription::initExcludingProcesses_andDeviceUID_withStream(
                 CATapDescription::alloc(),
@@ -140,6 +145,8 @@ impl SystemAudioTap {
                 0,
             )
         };
+        // SAFETY: desc was just initialised and only this thread holds it; the setters
+        // take plain values, and the name string outlives the call that copies it.
         unsafe {
             desc.setName(&NSString::from_str(TAP_DEVICE_NAME));
             // private = true: the tap is invisible to other Core Audio clients
@@ -186,7 +193,7 @@ impl SystemAudioTap {
         let dict = build_aggregate_dict(&[&*tap_uid_string], None);
 
         let mut agg_id: AudioObjectID = 0;
-        let agg_ptr = NonNull::new(std::ptr::from_mut(&mut agg_id)).unwrap();
+        let agg_ptr = NonNull::from(&mut agg_id);
         // SAFETY: dict is a valid CFDictionary built above with the right
         // keys/value types per Apple's aggregate-device specification.
         // agg_ptr is a valid pointer to a stack u32. CFMutableDictionary
@@ -196,6 +203,8 @@ impl SystemAudioTap {
             AudioHardwareCreateAggregateDevice(dict_ptr.as_ref(), agg_ptr)
         };
         if status != 0 || agg_id == 0 {
+            // SAFETY: tap_id was created above and no SystemAudioTap owns it yet, so
+            // this is its only destroy.
             unsafe {
                 let _ = AudioHardwareDestroyProcessTap(tap_id);
             }
@@ -234,10 +243,11 @@ impl SystemAudioTap {
     /// Returns the tap + the ordered list of keys (matching the channel-pair
     /// order). Apps whose tap fails to create are skipped (and omitted from the
     /// key list). Errors only if no tap could be created at all.
-    // `tap_ids`/`tap_uids` read as too-similar to clippy::similar_names, but the
-    // id/uid distinction is exactly the point (object ids vs their string UIDs).
-    #[allow(clippy::similar_names)]
-    pub fn create_app_mixer(apps: &[(String, u32)]) -> Result<(Self, Vec<String>)> {
+    #[expect(
+        clippy::similar_names,
+        reason = "tap_ids are object ids and tap_uids their string UIDs, which is the distinction"
+    )]
+    pub(super) fn create_app_mixer(apps: &[(String, u32)]) -> Result<(Self, Vec<String>)> {
         request_audio_capture_permission();
         let mut tap_ids: Vec<AudioObjectID> = Vec::new();
         let mut tap_uids: Vec<CFRetained<CFString>> = Vec::new();
@@ -254,6 +264,8 @@ impl SystemAudioTap {
                     &include_arr,
                 )
             };
+            // SAFETY: desc was just initialised and only this thread holds it; the
+            // setters take plain values, and the name string outlives its call.
             unsafe {
                 desc.setName(&NSString::from_str(&format!("Resonance App Tap {key}")));
                 desc.setPrivate(true);
@@ -296,7 +308,7 @@ impl SystemAudioTap {
         let uid_refs: Vec<&CFString> = tap_uids.iter().map(|u| &**u).collect();
         let dict = build_aggregate_dict(&uid_refs, None);
         let mut agg_id: AudioObjectID = 0;
-        let agg_ptr = NonNull::new(std::ptr::from_mut(&mut agg_id)).unwrap();
+        let agg_ptr = NonNull::from(&mut agg_id);
         // SAFETY: dict is a valid aggregate-spec CFDictionary; agg_ptr is valid.
         let status = unsafe {
             let dict_ptr = CFRetained::as_ptr(&dict).cast::<CFDictionary>();
@@ -332,8 +344,8 @@ impl SystemAudioTap {
     }
 
     /// Aggregate device name — what cpal sees when enumerating inputs.
-    #[allow(dead_code)] // intended for debug logging from callers
-    pub fn device_name() -> &'static str {
+    #[expect(dead_code, reason = "intended for debug logging from callers")]
+    pub(super) const fn device_name() -> &'static str {
         TAP_DEVICE_NAME
     }
 
@@ -341,7 +353,7 @@ impl SystemAudioTap {
     /// input path (`hal_input.rs`) registers an `AudioDeviceIOProcID` on
     /// this id to read tap samples directly — bypassing cpal/AUHAL, which
     /// doesn't reliably expose the tap stream on aggregate devices.
-    pub fn aggregate_id(&self) -> AudioObjectID {
+    pub(super) const fn aggregate_id(&self) -> AudioObjectID {
         self.aggregate_id
     }
 
@@ -350,12 +362,12 @@ impl SystemAudioTap {
     /// directly (the tap downsamples internally, no resample on our side); above
     /// it the tap can't source enough frames per second, so the backend keeps
     /// the tap here and `hal_input` resamples up instead.
-    pub fn native_rate(&self) -> f64 {
+    pub(super) const fn native_rate(&self) -> f64 {
         self.native_rate
     }
 
     /// UID of the output device this tap captures (empty for the per-app mixer).
-    pub fn device_uid(&self) -> &str {
+    pub(super) fn device_uid(&self) -> &str {
         &self.device_uid
     }
 }
@@ -392,6 +404,7 @@ impl Drop for SystemAudioTap {
 // thread-safe (HAL holds its own internal locks). The struct holds no
 // thread-affine state.
 unsafe impl Send for SystemAudioTap {}
+// SAFETY: as above; `&SystemAudioTap` only reads fields that never change after creation.
 unsafe impl Sync for SystemAudioTap {}
 
 /// Query the tap's UID. `AudioObjectGetPropertyData` returns a `CFStringRef`
@@ -402,9 +415,9 @@ fn get_tap_uid(tap_id: AudioObjectID) -> Result<CFRetained<CFString>> {
         mScope: kAudioObjectPropertyScopeGlobal,
         mElement: kAudioObjectPropertyElementMain,
     };
-    let addr_ptr = NonNull::new(std::ptr::from_mut(&mut addr)).unwrap();
+    let addr_ptr = NonNull::from(&mut addr);
     let mut data_size: u32 = std::mem::size_of::<*const CFString>() as u32;
-    let size_ptr = NonNull::new(std::ptr::from_mut(&mut data_size)).unwrap();
+    let size_ptr = NonNull::from(&mut data_size);
     let mut uid_ptr: *const CFString = std::ptr::null();
     // SAFETY: addr/size/uid_ptr are all valid stack pointers; HAL writes
     // a CFString pointer into uid_ptr on success. The property API returns
@@ -417,7 +430,7 @@ fn get_tap_uid(tap_id: AudioObjectID) -> Result<CFRetained<CFString>> {
             0,
             std::ptr::null(),
             size_ptr,
-            NonNull::new(std::ptr::from_mut(&mut uid_ptr).cast::<c_void>()).unwrap(),
+            NonNull::from(&mut uid_ptr).cast::<c_void>(),
         )
     };
     if status != 0 || uid_ptr.is_null() {
@@ -449,11 +462,11 @@ fn read_nominal_rate(device_id: AudioObjectID) -> Option<f64> {
     let status = unsafe {
         AudioObjectGetPropertyData(
             device_id,
-            NonNull::new(std::ptr::from_mut(&mut addr)).unwrap(),
+            NonNull::from(&mut addr),
             0,
             std::ptr::null(),
-            NonNull::new(std::ptr::from_mut(&mut size)).unwrap(),
-            NonNull::new(std::ptr::from_mut(&mut rate).cast::<c_void>()).unwrap(),
+            NonNull::from(&mut size),
+            NonNull::from(&mut rate).cast::<c_void>(),
         )
     };
     (status == 0 && rate > 0.0).then_some(rate)
@@ -471,7 +484,7 @@ fn read_nominal_rate(device_id: AudioObjectID) -> Option<f64> {
 /// wait. If the HAL refuses the change (older macOS, or an aggregate that pins
 /// its rate) we log it and leave the rate untouched, so `hal_input` keeps
 /// bridging the gap exactly as before — the tap never goes silent on failure.
-pub fn set_aggregate_nominal_rate(aggregate_id: AudioObjectID, target_hz: f64) {
+pub(super) fn set_aggregate_nominal_rate(aggregate_id: AudioObjectID, target_hz: f64) {
     // Already at the requested rate — no set, no settle wait.
     if matches!(read_nominal_rate(aggregate_id), Some(cur) if (cur - target_hz).abs() < 1.0) {
         return;
@@ -488,11 +501,11 @@ pub fn set_aggregate_nominal_rate(aggregate_id: AudioObjectID, target_hz: f64) {
     let status = unsafe {
         AudioObjectSetPropertyData(
             aggregate_id,
-            NonNull::new(std::ptr::from_mut(&mut addr)).unwrap(),
+            NonNull::from(&mut addr),
             0,
             std::ptr::null(),
             std::mem::size_of::<f64>() as u32,
-            NonNull::new(std::ptr::from_mut(&mut want).cast::<c_void>()).unwrap(),
+            NonNull::from(&mut want).cast::<c_void>(),
         )
     };
     if status != 0 {
@@ -529,8 +542,7 @@ pub fn set_aggregate_nominal_rate(aggregate_id: AudioObjectID, target_hz: f64) {
 fn cf_key(k: &CStr) -> CFRetained<CFString> {
     // Going through Rust str is the simplest path (the keys are short
     // ASCII identifiers). CFString::from_str handles UTF-8.
-    let s = k.to_str().expect("CoreAudio key is ASCII");
-    CFString::from_str(s)
+    CFString::from_str(&k.to_string_lossy())
 }
 
 /// Untyped `CFDictionarySetValue` wrapper. Bypasses the typed
@@ -554,6 +566,8 @@ unsafe fn dict_set<K: ?Sized, V: ?Sized>(
     // accessor methods. Reinterpret to the untyped variant before calling
     // the raw setter.
     let raw = std::ptr::from_ref(dict).cast::<CFMutableDictionary>();
+    // SAFETY: raw comes from the live `dict` borrow and only its phantom type
+    // parameters differ; the caller guarantees that key and value are valid CF objects.
     unsafe {
         CFMutableDictionary::set_value(Some(&*raw), key, value);
     }
@@ -582,11 +596,11 @@ fn translate_pid_to_process_object(pid: i32) -> Option<u32> {
         AudioObjectGetPropertyData(
             // kAudioObjectSystemObject = 1
             1,
-            NonNull::new(std::ptr::from_mut(&mut addr)).unwrap(),
+            NonNull::from(&mut addr),
             std::mem::size_of::<i32>() as u32,
             std::ptr::from_ref(&pid_qualifier).cast::<c_void>(),
-            NonNull::new(std::ptr::from_mut(&mut size)).unwrap(),
-            NonNull::new(std::ptr::from_mut(&mut object_id).cast::<c_void>()).unwrap(),
+            NonNull::from(&mut size),
+            NonNull::from(&mut object_id).cast::<c_void>(),
         )
     };
     if status != 0 || object_id == 0 {
@@ -598,17 +612,19 @@ fn translate_pid_to_process_object(pid: i32) -> Option<u32> {
 /// The system's current default output device UID (e.g. `"BuiltInSpeakerDevice"`,
 /// `"BlackHole16ch_UID"`). The tap binds to this device so it inherits the
 /// device's channel layout and sample rate.
-pub fn default_output_uid() -> Result<String> {
+pub(super) fn default_output_uid() -> Result<String> {
     // Resolve the default output device's AudioObjectID.
     let mut addr = AudioObjectPropertyAddress {
         mSelector: kAudioHardwarePropertyDefaultOutputDevice,
         mScope: kAudioObjectPropertyScopeGlobal,
         mElement: kAudioObjectPropertyElementMain,
     };
-    let addr_ptr = NonNull::new(std::ptr::from_mut(&mut addr)).unwrap();
+    let addr_ptr = NonNull::from(&mut addr);
     let mut dev_id: AudioObjectID = 0;
     let mut size = std::mem::size_of::<AudioObjectID>() as u32;
-    let size_ptr = NonNull::new(std::ptr::from_mut(&mut size)).unwrap();
+    let size_ptr = NonNull::from(&mut size);
+    // SAFETY: the pointers are to stack values valid for the call; the selector returns
+    // one AudioObjectID, which is the size passed.
     let status = unsafe {
         AudioObjectGetPropertyData(
             // kAudioObjectSystemObject = 1
@@ -617,7 +633,7 @@ pub fn default_output_uid() -> Result<String> {
             0,
             std::ptr::null(),
             size_ptr,
-            NonNull::new(std::ptr::from_mut(&mut dev_id).cast::<c_void>()).unwrap(),
+            NonNull::from(&mut dev_id).cast::<c_void>(),
         )
     };
     if status != 0 || dev_id == 0 {
@@ -633,10 +649,12 @@ pub fn default_output_uid() -> Result<String> {
         mScope: kAudioObjectPropertyScopeGlobal,
         mElement: kAudioObjectPropertyElementMain,
     };
-    let uid_addr_ptr = NonNull::new(std::ptr::from_mut(&mut uid_addr)).unwrap();
+    let uid_addr_ptr = NonNull::from(&mut uid_addr);
     let mut uid_size = std::mem::size_of::<*const CFString>() as u32;
-    let uid_size_ptr = NonNull::new(std::ptr::from_mut(&mut uid_size)).unwrap();
+    let uid_size_ptr = NonNull::from(&mut uid_size);
     let mut uid_ptr: *const CFString = std::ptr::null();
+    // SAFETY: the pointers are to stack values valid for the call; the HAL writes one
+    // CFString reference, which is the size passed.
     let status = unsafe {
         AudioObjectGetPropertyData(
             dev_id,
@@ -644,7 +662,7 @@ pub fn default_output_uid() -> Result<String> {
             0,
             std::ptr::null(),
             uid_size_ptr,
-            NonNull::new(std::ptr::from_mut(&mut uid_ptr).cast::<c_void>()).unwrap(),
+            NonNull::from(&mut uid_ptr).cast::<c_void>(),
         )
     };
     if status != 0 || uid_ptr.is_null() {
@@ -653,7 +671,8 @@ pub fn default_output_uid() -> Result<String> {
              (status={status})"
         ));
     }
-    let nn = NonNull::new(uid_ptr.cast_mut()).unwrap();
+    let nn = NonNull::new(uid_ptr.cast_mut())
+        .ok_or_else(|| anyhow!("device UID property returned null"))?;
     // SAFETY: HAL hands us a +1 retained CFString for this property.
     let cf = unsafe { CFRetained::from_raw(nn) };
     Ok(cf.to_string())
@@ -664,7 +683,7 @@ pub fn default_output_uid() -> Result<String> {
 /// (Audio MIDI Setup, BT codec renegotiation): the tap inherits the device rate
 /// at creation, so a fresh tap keeps capture == output and the resampler
 /// bypassed instead of converting a stale tap rate.
-pub fn default_output_rate() -> Option<f64> {
+pub(super) fn default_output_rate() -> Option<f64> {
     let mut addr = AudioObjectPropertyAddress {
         mSelector: kAudioHardwarePropertyDefaultOutputDevice,
         mScope: kAudioObjectPropertyScopeGlobal,
@@ -677,11 +696,11 @@ pub fn default_output_rate() -> Option<f64> {
     let status = unsafe {
         AudioObjectGetPropertyData(
             1, // kAudioObjectSystemObject
-            NonNull::new(std::ptr::from_mut(&mut addr)).unwrap(),
+            NonNull::from(&mut addr),
             0,
             std::ptr::null(),
-            NonNull::new(std::ptr::from_mut(&mut size)).unwrap(),
-            NonNull::new(std::ptr::from_mut(&mut dev_id).cast::<c_void>()).unwrap(),
+            NonNull::from(&mut size),
+            NonNull::from(&mut dev_id).cast::<c_void>(),
         )
     };
     if status != 0 || dev_id == 0 {
@@ -716,12 +735,14 @@ fn build_aggregate_dict(
     // The sub-tap dicts must outlive the array build below, so keep them owned.
     let sub_uid_key = cf_key(kAudioSubTapUIDKey);
     let sub_drift_key = cf_key(kAudioSubTapDriftCompensationKey);
-    let drift_true = unsafe { kCFBooleanTrue }.expect("kCFBooleanTrue exists");
+    let drift_true = CFBoolean::new(true);
     let sub_dicts: Vec<CFRetained<CFMutableDictionary<CFString, CFType>>> = tap_uids
         .iter()
         .map(|tap_uid| {
             let sub: CFRetained<CFMutableDictionary<CFString, CFType>> =
                 CFMutableDictionary::<CFString, CFType>::with_capacity(2);
+            // SAFETY: sub is a live dictionary, and the keys and values are CF objects
+            // borrowed for longer than the calls, which retain them.
             unsafe {
                 dict_set(
                     &sub,
@@ -741,18 +762,22 @@ fn build_aggregate_dict(
     // Tap list: a CFArray of the sub-tap dicts (CFType element type), in order.
     let sub_refs: Vec<&CFType> = sub_dicts
         .iter()
-        .map(|d| unsafe { &*std::ptr::from_ref(&**d).cast::<CFType>() })
+        .map(|d| {
+            // SAFETY: every CF object can be used as a CFType, and the reference is
+            // borrowed from sub_dicts, which outlives sub_refs.
+            unsafe { &*std::ptr::from_ref(&**d).cast::<CFType>() }
+        })
         .collect();
     let tap_list: CFRetained<CFArray<CFType>> = CFArray::from_objects(&sub_refs);
 
     let agg_name = CFString::from_str(TAP_DEVICE_NAME);
     // Per-process, per-creation-unique UID so recreating the tap never collides
     // with the not-yet-destroyed old aggregate.
-    let pid = unsafe { libc::getpid() };
+    let pid = std::process::id();
     let seq = AGGREGATE_SEQ.fetch_add(1, Ordering::Relaxed);
     let agg_uid = CFString::from_str(&format!("{AGGREGATE_DEVICE_UID}.{pid}.{seq}"));
-    let priv_true = unsafe { kCFBooleanTrue }.expect("kCFBooleanTrue exists");
-    let priv_false = unsafe { kCFBooleanFalse }.expect("kCFBooleanFalse exists");
+    let priv_true = CFBoolean::new(true);
+    let priv_false = CFBoolean::new(false);
 
     let name_k = cf_key(kAudioAggregateDeviceNameKey);
     let uid_k = cf_key(kAudioAggregateDeviceUIDKey);
@@ -762,6 +787,8 @@ fn build_aggregate_dict(
     let main_k = cf_key(kAudioAggregateDeviceMainSubDeviceKey);
     let autostart_k = cf_key(kAudioAggregateDeviceTapAutoStartKey);
 
+    // SAFETY: dict is a live dictionary, and every key and value is a CF object that this
+    // function or its caller holds past the calls, which retain them.
     unsafe {
         dict_set(
             &dict,
@@ -836,7 +863,7 @@ static TCC_PREFLIGHT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI3
 
 /// True once the audio-capture grant was seen as allowed: a silent tap then means silence
 /// in the system mix, not a refused capture.
-pub fn audio_capture_allowed() -> bool {
+pub(super) fn audio_capture_allowed() -> bool {
     TCC_PREFLIGHT.load(std::sync::atomic::Ordering::Relaxed) == 0
 }
 
@@ -850,6 +877,10 @@ type TccPreflightFn = unsafe extern "C" fn(*const TccCFString, *const c_void) ->
 /// The popup fires anyway when `AudioHardwareCreateProcessTap` runs;
 /// preflight is purely diagnostic.
 fn request_audio_capture_permission() {
+    // SAFETY: the path and symbol names are null-terminated literals, and both results are
+    // null-checked. The library is never closed, so the symbol stays loaded. `service`
+    // outlives the call. TCCAccessPreflight is private API with no public header: the
+    // signature (service string, optional options, integer status) follows AudioCap's use.
     unsafe {
         let lib_path = c"/System/Library/PrivateFrameworks/TCC.framework/TCC".as_ptr();
         let handle = libc::dlopen(lib_path, libc::RTLD_LAZY | libc::RTLD_GLOBAL);
