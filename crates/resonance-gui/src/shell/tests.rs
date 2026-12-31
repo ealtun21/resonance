@@ -642,8 +642,10 @@ fn the_bar_keeps_the_names_or_their_icons(cx: &mut TestAppContext) {
     };
     // Room for ten letters or none: a box in between shows a lone ellipsis.
     let whole = |width: f32, least: f32| width >= least || width < 80.0;
+    // The window buttons of the Mac take their room from the bar: 68 and a gap.
+    let chrome = if cfg!(target_os = "macos") { 82.0 } else { 0.0 };
     for width in [1400.0, 1077.0, 900.0, 760.0, 720.0, 600.0] {
-        let [device, profile] = at(width);
+        let [device, profile] = at(width + chrome);
         assert!(whole(device, 169.0), "device {device} at {width}");
         assert!(whole(profile, 123.0), "profile {profile} at {width}");
         if width >= 900.0 {

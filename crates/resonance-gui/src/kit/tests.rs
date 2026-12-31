@@ -456,16 +456,22 @@ fn text_input_edits_selects_and_reports(cx: &mut TestAppContext) {
 
     // Whole words, the clipboard, select all.
     first.update(cx, |input, cx| input.set_text("warm bass", cx));
-    cx.simulate_keystrokes("end ctrl-shift-left ctrl-c");
-    cx.simulate_keystrokes("home ctrl-v");
+    // The Mac has Command for the shortcuts and Option for whole words.
+    let (key, word) = if cfg!(target_os = "macos") {
+        ("cmd", "alt")
+    } else {
+        ("ctrl", "ctrl")
+    };
+    cx.simulate_keystrokes(&format!("end {word}-shift-left {key}-c"));
+    cx.simulate_keystrokes(&format!("home {key}-v"));
     assert_eq!(text(cx, &first), "basswarm bass");
-    cx.simulate_keystrokes("ctrl-backspace");
+    cx.simulate_keystrokes(&format!("{word}-backspace"));
     assert_eq!(text(cx, &first), "warm bass");
-    cx.simulate_keystrokes("ctrl-a ctrl-x");
+    cx.simulate_keystrokes(&format!("{key}-a {key}-x"));
     assert_eq!(text(cx, &first), "");
-    cx.simulate_keystrokes("ctrl-v ctrl-v");
+    cx.simulate_keystrokes(&format!("{key}-v {key}-v"));
     assert_eq!(text(cx, &first), "warm basswarm bass");
-    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_keystrokes(&format!("{key}-a"));
     cx.simulate_input("x");
     assert_eq!(text(cx, &first), "x");
 
