@@ -37,9 +37,9 @@ pub(crate) fn hidden(program: &str) -> Command {
     c
 }
 
-pub const UNIT_NAME: &str = "Resonance";
+pub(crate) const UNIT_NAME: &str = "Resonance";
 
-pub const UNAVAILABLE_MESSAGE: &str =
+pub(crate) const UNAVAILABLE_MESSAGE: &str =
     "the autostart registry is not writable — start the daemon by running resonanced.exe";
 
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
@@ -47,30 +47,30 @@ const RUN_VALUE: &str = "Resonance";
 
 /// Informational only (Windows has no unit file — autostart lives in the
 /// HKCU Run key). Returned for display/parity with the other backends.
-pub fn unit_path() -> PathBuf {
+pub(crate) fn unit_path() -> PathBuf {
     PathBuf::from(format!(r"{RUN_KEY}\{RUN_VALUE}"))
 }
 
 /// The Run key is always available (no manager to probe).
-pub fn manager_available() -> bool {
+pub(crate) const fn manager_available() -> bool {
     true
 }
 
 /// No unit file to write: the daemon binary is the install (shipped by the
 /// installer), and autostart is a separate `enable` (the Run key).
-pub fn is_installed() -> bool {
+pub(crate) fn is_installed() -> bool {
     super::daemon_bin().is_file()
 }
 
 /// The daemon is up if it's accepting IPC connections. Uses the loopback
 /// liveness probe (no subprocess) rather than `tasklist` — accurate (a bound
 /// port is what actually matters) and never pops a console window.
-pub fn is_active() -> bool {
+pub(crate) fn is_active() -> bool {
     crate::transport::is_reachable()
 }
 
 /// Enabled = the Run key value exists.
-pub fn is_enabled() -> bool {
+pub(crate) fn is_enabled() -> bool {
     hidden("reg")
         .args(["query", RUN_KEY, "/v", RUN_VALUE])
         .output()
@@ -83,13 +83,15 @@ fn daemon_exe() -> String {
 
 /// Nothing to install: there is no unit file, and the daemon binary is placed
 /// by the installer. Autostart is configured separately via `enable`.
-// Returns Result for parity with the Linux/macOS service API, where install can fail.
-#[allow(clippy::unnecessary_wraps)]
-pub fn install() -> io::Result<()> {
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "Result for parity with the Linux/macOS service API, where install can fail"
+)]
+pub(crate) const fn install() -> io::Result<()> {
     Ok(())
 }
 
-pub fn uninstall() -> io::Result<()> {
+pub(crate) fn uninstall() -> io::Result<()> {
     disable()
 }
 
@@ -112,7 +114,7 @@ fn spawn_daemon() -> io::Result<()> {
     Ok(())
 }
 
-pub fn start() -> io::Result<()> {
+pub(crate) fn start() -> io::Result<()> {
     // Idempotent: if the daemon already answers IPC, don't spawn a second
     // `resonanced.exe` that would just bail on the pidfile guard (a momentary
     // ghost process, and on a locked-down box an unnecessary launch that can
@@ -123,9 +125,11 @@ pub fn start() -> io::Result<()> {
     spawn_daemon()
 }
 
-// Returns Result for parity with the Linux/macOS service API, where stop can fail.
-#[allow(clippy::unnecessary_wraps)]
-pub fn stop() -> io::Result<()> {
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "Result for parity with the Linux/macOS service API, where stop can fail"
+)]
+pub(crate) fn stop() -> io::Result<()> {
     // Graceful first: over IPC the daemon publishes an APO bypass before
     // exiting, so audio stops being processed the moment it dies. A bare
     // taskkill (the fallback) skips that hook — the APO's heartbeat
@@ -146,13 +150,17 @@ pub fn stop() -> io::Result<()> {
     // initiated. A new daemon spawned right after still reclaims the pidfile:
     // the daemon's single-instance check treats a terminating PID as dead
     // (GetExitCodeProcess != STILL_ACTIVE), so no exit-poll is needed here.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best effort: taskkill fails when the daemon is already gone, which is the goal"
+    )]
     let _ = hidden("taskkill")
         .args(["/im", "resonanced.exe", "/t", "/f"])
         .output();
     Ok(())
 }
 
-pub fn restart() -> io::Result<()> {
+pub(crate) fn restart() -> io::Result<()> {
     stop()?;
     // `taskkill` returns once termination is *initiated*, before the OS reaps the
     // PID. If we spawn immediately, the new daemon's single-instance pidfile
@@ -170,7 +178,7 @@ pub fn restart() -> io::Result<()> {
     start()
 }
 
-pub fn enable() -> io::Result<()> {
+pub(crate) fn enable() -> io::Result<()> {
     // Quote the path: a spaced "C:\Program Files\..." Run value must be quoted
     // to launch correctly at logon. Matches what the installer writes.
     let exe = format!("\"{}\"", daemon_exe());
@@ -192,7 +200,11 @@ pub fn enable() -> io::Result<()> {
     Ok(())
 }
 
-pub fn disable() -> io::Result<()> {
+pub(crate) fn disable() -> io::Result<()> {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best effort: deleting a missing Run value fails, and it is then already disabled"
+    )]
     let _ = hidden("reg")
         .args(["delete", RUN_KEY, "/v", RUN_VALUE, "/f"])
         .output();

@@ -19,13 +19,13 @@ mod imp {
         PathBuf::from(home).join(".config")
     }
 
-    pub fn unit_path() -> PathBuf {
+    pub(super) fn unit_path() -> PathBuf {
         config_home()
             .join("autostart")
             .join("resonance-tray.desktop")
     }
 
-    pub fn is_enabled() -> bool {
+    pub(super) fn is_enabled() -> bool {
         match std::fs::read_to_string(unit_path()) {
             Ok(text) => !text
                 .lines()
@@ -34,7 +34,7 @@ mod imp {
         }
     }
 
-    pub fn enable() -> io::Result<()> {
+    pub(super) fn enable() -> io::Result<()> {
         let exec = crate::tray::tray_bin();
         let text = format!(
             "[Desktop Entry]\n\
@@ -54,7 +54,7 @@ mod imp {
         std::fs::write(path, text)
     }
 
-    pub fn disable() -> io::Result<()> {
+    pub(super) fn disable() -> io::Result<()> {
         let path = unit_path();
         if path.exists() {
             std::fs::remove_file(path)?;
@@ -125,18 +125,18 @@ mod imp {
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const VALUE: &str = "ResonanceTray";
 
-    pub fn unit_path() -> PathBuf {
+    pub(super) fn unit_path() -> PathBuf {
         PathBuf::from(format!(r"HKCU\{RUN_KEY}\{VALUE}"))
     }
 
-    pub fn is_enabled() -> bool {
+    pub(super) fn is_enabled() -> bool {
         hidden("reg")
             .args(["query", &format!(r"HKCU\{RUN_KEY}"), "/v", VALUE])
             .output()
             .is_ok_and(|o| o.status.success())
     }
 
-    pub fn enable() -> io::Result<()> {
+    pub(super) fn enable() -> io::Result<()> {
         let exec = crate::tray::tray_bin();
         let status = hidden("reg")
             .args([
@@ -158,7 +158,7 @@ mod imp {
         }
     }
 
-    pub fn disable() -> io::Result<()> {
+    pub(super) fn disable() -> io::Result<()> {
         // Deleting a missing value returns nonzero; treat that as already-disabled.
         let _ = hidden("reg")
             .args(["delete", &format!(r"HKCU\{RUN_KEY}"), "/v", VALUE, "/f"])
@@ -223,6 +223,10 @@ pub fn disable() -> io::Result<()> {
 }
 
 #[cfg(all(test, target_os = "linux"))]
+#[expect(
+    unsafe_code,
+    reason = "std::env::set_var/remove_var are unsafe in edition 2024"
+)]
 mod tests {
     use super::*;
 
@@ -238,8 +242,9 @@ mod tests {
         // Isolate XDG_CONFIG_HOME so we don't touch the real autostart dir.
         let tmp = std::env::temp_dir().join(format!("res-tray-autostart-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
-        // SAFETY: single-threaded test; restore below.
         let saved = std::env::var_os("XDG_CONFIG_HOME");
+        // SAFETY: the crate-wide env lock is held for the whole test body, so no
+        // other test in this process reads or writes the environment meanwhile.
         unsafe {
             std::env::set_var("XDG_CONFIG_HOME", &tmp);
         }
@@ -254,6 +259,8 @@ mod tests {
         disable().unwrap();
         assert!(!is_enabled(), "disable removes/hides the entry");
 
+        // SAFETY: the crate-wide env lock is held for the whole test body, so no
+        // other test in this process reads or writes the environment meanwhile.
         unsafe {
             match saved {
                 Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),

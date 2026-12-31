@@ -190,6 +190,10 @@ pub fn daemon_log_path() -> PathBuf {
     let dir = config_dir();
     #[cfg(all(not(target_os = "macos"), not(windows)))]
     let dir = PathBuf::from("/tmp");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a missing directory surfaces as the caller's error when it opens the file"
+    )]
     let _ = std::fs::create_dir_all(&dir);
     dir.join("resonanced.log")
 }
@@ -259,6 +263,10 @@ pub fn default_socket_path() -> PathBuf {
 }
 
 #[cfg(test)]
+#[expect(
+    unsafe_code,
+    reason = "std::env::set_var/remove_var are unsafe in edition 2024"
+)]
 mod tests {
     use super::*;
 
@@ -298,8 +306,8 @@ mod tests {
             p.file_name().and_then(|s| s.to_str()),
             Some(crate::DEFAULT_SOCKET_FILENAME)
         );
-        // SAFETY: this is the only test touching SOCKET_PATH_ENV, and it sets
-        // then removes the var within this single thread, so it isn't racy.
+        // SAFETY: the crate-wide env lock is held for the whole test body, so no
+        // other test in this process reads or writes the environment meanwhile.
         unsafe {
             std::env::set_var(crate::SOCKET_PATH_ENV, "/tmp/test-resonance.sock");
         }
@@ -307,6 +315,8 @@ mod tests {
             default_socket_path(),
             PathBuf::from("/tmp/test-resonance.sock")
         );
+        // SAFETY: the crate-wide env lock is held for the whole test body, so no
+        // other test in this process reads or writes the environment meanwhile.
         unsafe {
             std::env::remove_var(crate::SOCKET_PATH_ENV);
         }
@@ -347,11 +357,15 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let saved = std::env::var_os("XDG_CONFIG_HOME");
+        // SAFETY: the crate-wide env lock is held for the whole test body, so no
+        // other test in this process reads or writes the environment meanwhile.
         unsafe {
             std::env::remove_var("XDG_CONFIG_HOME");
         }
         let d = config_dir();
         if let Some(v) = saved {
+            // SAFETY: the crate-wide env lock is held for the whole test body, so no
+            // other test in this process reads or writes the environment meanwhile.
             unsafe {
                 std::env::set_var("XDG_CONFIG_HOME", v);
             }

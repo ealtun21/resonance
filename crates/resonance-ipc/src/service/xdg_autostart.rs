@@ -19,7 +19,7 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-pub const UNIT_NAME: &str = "resonanced.desktop";
+pub(super) const UNIT_NAME: &str = "resonanced.desktop";
 
 fn config_home() -> PathBuf {
     if let Ok(p) = std::env::var("XDG_CONFIG_HOME") {
@@ -31,7 +31,7 @@ fn config_home() -> PathBuf {
     PathBuf::from(home).join(".config")
 }
 
-pub fn unit_path() -> PathBuf {
+pub(super) fn unit_path() -> PathBuf {
     config_home().join("autostart").join(UNIT_NAME)
 }
 
@@ -79,15 +79,15 @@ fn running_pid() -> Option<u32> {
     process_alive(pid).then_some(pid)
 }
 
-pub fn is_installed() -> bool {
+pub(super) fn is_installed() -> bool {
     unit_path().is_file()
 }
 
-pub fn is_active() -> bool {
+pub(super) fn is_active() -> bool {
     running_pid().is_some()
 }
 
-pub fn is_enabled() -> bool {
+pub(super) fn is_enabled() -> bool {
     match std::fs::read_to_string(unit_path()) {
         // Present and not hidden → it will autostart at login.
         Ok(text) => !text
@@ -97,7 +97,7 @@ pub fn is_enabled() -> bool {
     }
 }
 
-pub fn install() -> io::Result<()> {
+pub(super) fn install() -> io::Result<()> {
     // Write the entry disabled: present on disk, skipped at login until enabled.
     if unit_path().is_file() {
         return Ok(());
@@ -105,7 +105,11 @@ pub fn install() -> io::Result<()> {
     write_desktop(false)
 }
 
-pub fn uninstall() -> io::Result<()> {
+pub(super) fn uninstall() -> io::Result<()> {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best effort: the entry must be removed even if the daemon cannot be signalled"
+    )]
     let _ = stop();
     let path = unit_path();
     if path.exists() {
@@ -114,7 +118,7 @@ pub fn uninstall() -> io::Result<()> {
     Ok(())
 }
 
-pub fn start() -> io::Result<()> {
+pub(super) fn start() -> io::Result<()> {
     if is_active() {
         return Ok(());
     }
@@ -131,7 +135,8 @@ pub fn start() -> io::Result<()> {
         .map_err(|e| io::Error::other(format!("spawn {}: {e}", exe.display())))
 }
 
-pub fn stop() -> io::Result<()> {
+#[expect(unsafe_code, reason = "libc::kill is the only way to signal a pid")]
+pub(super) fn stop() -> io::Result<()> {
     let Some(pid) = running_pid() else {
         return Ok(());
     };
@@ -144,19 +149,19 @@ pub fn stop() -> io::Result<()> {
     Ok(())
 }
 
-pub fn restart() -> io::Result<()> {
+pub(super) fn restart() -> io::Result<()> {
     stop()?;
     // Give the old process a moment to release the pidfile and socket.
     std::thread::sleep(std::time::Duration::from_millis(200));
     start()
 }
 
-pub fn enable() -> io::Result<()> {
+pub(super) fn enable() -> io::Result<()> {
     write_desktop(true)?;
     start()
 }
 
-pub fn disable() -> io::Result<()> {
+pub(super) fn disable() -> io::Result<()> {
     // Keep the entry on disk but hidden, so it no longer autostarts.
     write_desktop(false)?;
     stop()

@@ -100,6 +100,13 @@ pub fn daemon_bin() -> PathBuf {
 
 /// Whether the underlying service manager is reachable for this user.
 #[must_use]
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "the macOS backend runs launchctl here, so the shared signature cannot be const"
+    )
+)]
 pub fn manager_available() -> bool {
     backend::manager_available()
 }
@@ -107,7 +114,7 @@ pub fn manager_available() -> bool {
 /// Backend-specific explanation shown when `manager_available()` is false, so a
 /// client never prints "systemctl" on macOS or Windows.
 #[must_use]
-pub fn manager_unavailable_message() -> &'static str {
+pub const fn manager_unavailable_message() -> &'static str {
     backend::UNAVAILABLE_MESSAGE
 }
 
@@ -169,6 +176,13 @@ fn settle(reachable: bool, timeout: std::time::Duration) {
 /// # Errors
 /// Returns an error if the unit file cannot be written or the service manager
 /// reload fails.
+#[cfg_attr(
+    windows,
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "the Linux and macOS backends write files here, so the shared signature cannot be const"
+    )
+)]
 pub fn install() -> io::Result<()> {
     backend::install()
 }
