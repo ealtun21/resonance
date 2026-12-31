@@ -3,8 +3,9 @@
 //! through launchd, pull the report back.
 
 use crate::vm::{self, Guest};
-use crate::{Opts, repo_root};
+use crate::{Opts, remove_dir, repo_root};
 use anyhow::{Result, ensure};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -12,12 +13,12 @@ use std::time::{Duration, Instant};
 const NAME: &str = "e2e-macos";
 const USER: &str = "e2e";
 
-fn base_dir() -> PathBuf {
-    vm::home().join("macos/base")
+fn base_dir() -> Result<PathBuf> {
+    Ok(vm::home()?.join("macos/base"))
 }
 
 fn make_overlay(run: &Path) -> Result<()> {
-    let base = base_dir();
+    let base = base_dir()?;
     let disk = base.join("disk.qcow2");
     ensure!(
         disk.exists(),
@@ -54,7 +55,7 @@ fn make_overlay(run: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Run `prepare.sh` (build + app bundle + LaunchAgents) and fail with its log.
+/// Run `prepare.sh` (build + app bundle + `LaunchAgents`) and fail with its log.
 fn prepare(g: &Guest) -> Result<()> {
     let ok = g.run("bash $HOME/resonance/contrib/e2e/macos/prepare.sh > $HOME/prepare.log 2>&1")?;
     let log = g.output("tail -40 $HOME/prepare.log")?;
@@ -65,12 +66,12 @@ fn prepare(g: &Guest) -> Result<()> {
     Ok(())
 }
 
-pub fn run(o: &Opts) -> Result<ExitCode> {
-    let root = repo_root();
+pub(crate) fn run(o: &Opts) -> Result<ExitCode> {
+    let root = repo_root()?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs();
-    let run_dir = vm::home().join(format!("macos/run-{stamp}"));
+    let run_dir = vm::home()?.join(format!("macos/run-{stamp}"));
     make_overlay(&run_dir)?;
     let out = root.join(format!("target/e2e/run-{stamp}/macos"));
     println!("macos: booting {}", run_dir.display());
@@ -93,7 +94,7 @@ pub fn run(o: &Opts) -> Result<ExitCode> {
             o.tier
         );
         if let Some(f) = &o.scenario {
-            cmd.push_str(&format!(" --filter '{f}'"));
+            write!(cmd, " --filter '{f}'")?;
         }
         if o.update_baseline {
             cmd.push_str(" --update-baseline");
@@ -142,11 +143,11 @@ pub fn run(o: &Opts) -> Result<ExitCode> {
         println!(
             "guest kept running in {} (ssh key {})",
             run_dir.display(),
-            vm::ssh_key().display()
+            vm::ssh_key()?.display()
         );
     } else {
         g.shutdown("sudo shutdown -h now");
-        let _ = std::fs::remove_dir_all(&run_dir);
+        remove_dir(&run_dir);
     }
     result.map(|ok| {
         if ok {

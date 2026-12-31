@@ -16,6 +16,12 @@ pub mod state;
 // shell; on other platforms the daemon links `state` alone, so don't compile
 // the FFI/log modules as dead code there.
 #[cfg(target_os = "windows")]
+mod engine;
+#[cfg(target_os = "windows")]
+#[expect(
+    unsafe_code,
+    reason = "the exports the C++ shell links are unmangled symbols that take raw pointers"
+)]
 mod ffi;
 #[cfg(target_os = "windows")]
 mod log;

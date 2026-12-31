@@ -17,7 +17,7 @@ pub enum Status {
 }
 
 impl Status {
-    fn label(self) -> &'static str {
+    const fn label(self) -> &'static str {
         match self {
             Self::Pass => "pass",
             Self::Fail => "FAIL",
@@ -29,7 +29,7 @@ impl Status {
 }
 
 #[must_use]
-pub fn settle(failures_empty: bool, expected_fail: bool) -> Status {
+pub const fn settle(failures_empty: bool, expected_fail: bool) -> Status {
     match (failures_empty, expected_fail) {
         (true, false) => Status::Pass,
         (false, false) => Status::Fail,
@@ -98,6 +98,10 @@ impl Report {
     }
 
     #[must_use]
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "writing to a String cannot fail"
+    )]
     pub fn to_markdown(&self) -> String {
         let mut md = format!("# Resonance e2e — {} ({})\n\n", self.os, self.tier);
         let count = |s: Status| self.results.iter().filter(|r| r.status == s).count();

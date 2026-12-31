@@ -77,7 +77,7 @@ impl Expect {
     }
 }
 
-fn default_gap_ms() -> f64 {
+const fn default_gap_ms() -> f64 {
     500.0
 }
 
@@ -98,7 +98,7 @@ impl Default for Expect {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum EventKind {
-    /// Pin the PipeWire graph to a new rate (devices created without a fixed
+    /// Pin the `PipeWire` graph to a new rate (devices created without a fixed
     /// rate follow it).
     ForceRate {
         rate: u32,
@@ -177,7 +177,7 @@ struct ProfileToml {
     /// WAV path relative to the scenario file, or `synthetic:room`.
     #[serde(default)]
     ir: Option<String>,
-    /// EqualizerAPO `.txt` loaded instead of `bands` (reaches all 14 filter types).
+    /// `EqualizerAPO` `.txt` loaded instead of `bands` (reaches all 14 filter types).
     #[serde(default)]
     preset: Option<PathBuf>,
 }
@@ -227,7 +227,7 @@ struct ScenarioToml {
     events: Vec<Event>,
 }
 
-fn default_body_secs() -> f64 {
+const fn default_body_secs() -> f64 {
     3.0
 }
 
@@ -436,7 +436,7 @@ mod tests {
             std::process::id(),
             files[0].0.replace('/', "_")
         ));
-        let _ = std::fs::remove_dir_all(&d);
+        std::fs::remove_dir_all(&d).ok();
         for (name, body) in files {
             let p = d.join(name);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();

@@ -1,10 +1,10 @@
 //! The Linux leg: build on the host, run the agent in a rootless podman container.
 
-use crate::{Opts, repo_root, status};
+use crate::{Opts, repo_root, status, warn_if_failed};
 use anyhow::{Result, ensure};
 use std::process::{Command, ExitCode};
 
-pub fn run(o: &Opts) -> Result<ExitCode> {
+pub(crate) fn run(o: &Opts) -> Result<ExitCode> {
     let Opts {
         tier,
         scenario,
@@ -13,7 +13,7 @@ pub fn run(o: &Opts) -> Result<ExitCode> {
     } = o;
     let (tier, scenario, keep, update_baseline) =
         (tier.clone(), scenario.clone(), *keep, *update_baseline);
-    let root = repo_root();
+    let root = repo_root()?;
     ensure!(
         status(Command::new("cargo").current_dir(&root).args([
             "build",
@@ -98,7 +98,7 @@ pub fn run(o: &Opts) -> Result<ExitCode> {
     println!("\nreport: {}", out.join("report.md").display());
     if keep {
         if passed {
-            let _ = status(Command::new("podman").args(["rm", "-f", &name]));
+            warn_if_failed(status(Command::new("podman").args(["rm", "-f", &name])));
         } else {
             println!("container kept: podman exec -it {name} bash   (remove: podman rm -f {name})");
         }

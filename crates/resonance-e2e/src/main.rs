@@ -48,7 +48,10 @@ fn main() -> Result<ExitCode> {
     )
 }
 
-#[allow(clippy::needless_pass_by_value, clippy::too_many_arguments)] // mirrors the CLI fields 1:1
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "mirrors the parsed command line one to one"
+)]
 fn run(
     scenarios: PathBuf,
     baselines: PathBuf,
