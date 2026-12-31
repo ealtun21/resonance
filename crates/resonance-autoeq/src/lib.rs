@@ -279,8 +279,9 @@ struct Peak {
 )]
 #[expect(
     clippy::indexing_slicing,
-    reason = "x and f are K long and every walk stays in 0..=K-1; the \
-              interpolation neighbour is read only once the walk has left the peak; the per-peak vectors are all n long"
+    reason = "x and f are K long and every walk stays in 0..=K-1; the interpolation \
+              neighbour is read only once the walk has left the peak; the per-peak \
+              vectors are all n long"
 )]
 fn largest_peak(x: &[f32], f: &[f32], lim: Lim) -> Peak {
     let i_max = K - 1;
