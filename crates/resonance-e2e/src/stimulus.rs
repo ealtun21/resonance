@@ -35,7 +35,7 @@ impl Stimulus {
 struct Noise(u64);
 
 impl Noise {
-    fn new(channel: usize) -> Self {
+    const fn new(channel: usize) -> Self {
         Self(0x9E37_79B9_7F4A_7C15 ^ ((channel as u64 + 1).wrapping_mul(0xD1B5_4A32_D192_ED03)))
     }
 
@@ -62,12 +62,13 @@ pub fn generate(rate: u32, channels: usize, body_secs: f64) -> Stimulus {
     let dur = body as f64 / r;
     for c in 0..channels {
         let mut noise = Noise::new(c);
-        for i in 0..body {
+        let slots = samples.iter_mut().skip(lead * channels + c);
+        for (i, slot) in slots.step_by(channels).take(body).enumerate() {
             let t = i as f64 / r;
             let sweep = (2.0 * PI * f0 * dur / k * ((k * t / dur).exp() - 1.0)).sin();
             let pilot = (2.0 * PI * PILOT_HZ * t).sin();
             let s = NOISE_AMP * noise.next() + SWEEP_AMP * sweep + PILOT_AMP * pilot;
-            samples[(lead + i) * channels + c] = s as f32;
+            *slot = s as f32;
         }
     }
     Stimulus {
@@ -87,10 +88,8 @@ pub fn tone(rate: u32, channels: usize, body_secs: f64, hz: f64) -> Stimulus {
     let body = (body_secs * r) as usize;
     let tail = (TAIL_SECS * r) as usize;
     let mut samples = vec![0.0f32; (lead + body + tail) * channels];
-    for (i, frame) in samples[lead * channels..(lead + body) * channels]
-        .chunks_exact_mut(channels)
-        .enumerate()
-    {
+    let frames = samples.chunks_exact_mut(channels).skip(lead).take(body);
+    for (i, frame) in frames.enumerate() {
         frame.fill((0.25 * (2.0 * PI * hz * (i as f64 / r)).sin()) as f32);
     }
     Stimulus {
@@ -127,12 +126,11 @@ pub fn chirp_train(rate: u32, channels: usize) -> ChirpTrain {
     let dur = chirp_frames as f64 / r;
     let emit: Vec<usize> = (0..CHIRPS).map(|j| lead + j * spacing).collect();
     for &start in &emit {
-        for i in 0..chirp_frames {
+        let chirp = samples.chunks_exact_mut(channels).skip(start);
+        for (i, frame) in chirp.take(chirp_frames).enumerate() {
             let t = i as f64 / r;
             let s = (0.25 * (2.0 * PI * (f0 * t + (f1 - f0) * t * t / (2.0 * dur))).sin()) as f32;
-            for c in 0..channels {
-                samples[(start + i) * channels + c] = s;
-            }
+            frame.fill(s);
         }
     }
     ChirpTrain {
@@ -146,7 +144,6 @@ pub fn chirp_train(rate: u32, channels: usize) -> ChirpTrain {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::float_cmp)] // determinism + digital silence are exact by design
     use super::*;
     use resonance_dsp::analysis::fft_peak_hz;
 
@@ -159,6 +156,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::float_cmp,
+        reason = "the generator is deterministic, so any difference is a real one"
+    )]
     fn stimulus_channels_differ() {
         let s = generate(48_000, 2, 0.5);
         let differing = s

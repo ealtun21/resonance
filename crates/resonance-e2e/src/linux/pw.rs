@@ -1,9 +1,9 @@
-//! Play into one PipeWire node while recording other nodes' monitors, all in
+//! Play into one `PipeWire` node while recording other nodes' monitors, all in
 //! one process on one graph clock. Positions come from `pw_stream_get_time`
 //! ticks, so latency is exact; a tick jump between callbacks is an
 //! OS-reported discontinuity (the flake rule's evidence).
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use pipewire as pw;
 use pw::{properties::properties, spa};
 use std::cell::RefCell;
@@ -38,6 +38,13 @@ pub struct PlayRec {
     pub graph_rate: u32,
     pub play_discontinuities: u32,
     pub recordings: Vec<Recording>,
+}
+
+impl PlayRec {
+    /// The recording of the first target (the scenario's own device).
+    pub fn primary(&self) -> Result<&Recording> {
+        self.recordings.first().context("nothing was recorded")
+    }
 }
 
 /// Tick continuity tracker for one stream.
@@ -80,7 +87,7 @@ struct Shared {
     graph_rate: u32,
 }
 
-fn format_param(rate: u32, channels: usize) -> Vec<u8> {
+fn format_param(rate: u32, channels: usize) -> Result<Vec<u8>> {
     let mut info = spa::param::audio::AudioInfoRaw::new();
     info.set_format(spa::param::audio::AudioFormat::F32LE);
     info.set_rate(rate);
@@ -95,16 +102,14 @@ fn format_param(rate: u32, channels: usize) -> Vec<u8> {
         id: spa::param::ParamType::EnumFormat.as_raw(),
         properties: info.into(),
     };
-    spa::pod::serialize::PodSerializer::serialize(
+    let (cursor, _) = spa::pod::serialize::PodSerializer::serialize(
         std::io::Cursor::new(Vec::new()),
         &spa::pod::Value::Object(obj),
     )
-    .expect("serialize audio format")
-    .0
-    .into_inner()
+    .context("serialize audio format")?;
+    Ok(cursor.into_inner())
 }
 
-#[allow(clippy::too_many_lines)] // one linear setup → run → collect pass
 pub fn play_and_record(
     play: &Play<'_>,
     record: &[RecordTarget<'_>],
@@ -170,15 +175,22 @@ pub fn play_and_record(
                 let Some(bytes) = data.data() else { return };
                 let frames = size / (4 * ch);
                 let mut s = sh.borrow_mut();
+                let Shared {
+                    recs, graph_rate, ..
+                } = &mut *s;
+                let Some((clock, recorded)) = recs.get_mut(j) else {
+                    return;
+                };
                 if let Ok(t) = stream.time() {
-                    if let Some(gr) = s.recs[j].0.tick(&t, frames as u64, rate) {
-                        s.graph_rate = gr;
+                    if let Some(gr) = clock.tick(&t, frames as u64, rate) {
+                        *graph_rate = gr;
                     }
                 }
-                s.recs[j].1.extend(
-                    bytes[..frames * ch * 4]
+                recorded.extend(
+                    bytes
                         .chunks_exact(4)
-                        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+                        .take(frames * ch)
+                        .map(|b| b.try_into().map_or(0.0, f32::from_le_bytes)),
                 );
                 let done = s
                     .recs
@@ -192,8 +204,8 @@ pub fn play_and_record(
                 }
             })
             .register()?;
-        let fmt = format_param(t.rate, t.channels);
-        let mut params = [spa::pod::Pod::from_bytes(&fmt).expect("format pod")];
+        let fmt = format_param(t.rate, t.channels)?;
+        let mut params = [spa::pod::Pod::from_bytes(&fmt).context("format pod")?];
         stream.connect(
             spa::utils::Direction::Input,
             None,
@@ -239,12 +251,10 @@ pub fn play_and_record(
                 cap
             };
             let mut s = sh.borrow_mut();
-            for f in 0..n {
-                for c in 0..ch {
-                    let v = src.get((s.cursor + f) * ch + c).copied().unwrap_or(0.0);
-                    bytes[f * stride + c * 4..f * stride + c * 4 + 4]
-                        .copy_from_slice(&v.to_le_bytes());
-                }
+            let from = s.cursor * ch;
+            for (i, out) in bytes.chunks_exact_mut(4).take(n * ch).enumerate() {
+                let v = src.get(from + i).copied().unwrap_or(0.0);
+                out.copy_from_slice(&v.to_le_bytes());
             }
             if let Ok(t) = stream.time() {
                 s.play.tick(&t, n as u64, rate);
@@ -258,13 +268,14 @@ pub fn play_and_record(
             *chunk.size_mut() = (stride * n) as _;
             let mut q = ev.borrow_mut();
             while q.front().is_some_and(|e| e.at_frame <= cursor) {
-                let e = q.pop_front().expect("front checked");
-                std::thread::spawn(e.action);
+                if let Some(e) = q.pop_front() {
+                    std::thread::spawn(e.action);
+                }
             }
         })
         .register()?;
-    let fmt = format_param(play.rate, play.channels);
-    let mut params = [spa::pod::Pod::from_bytes(&fmt).expect("format pod")];
+    let fmt = format_param(play.rate, play.channels)?;
+    let mut params = [spa::pod::Pod::from_bytes(&fmt).context("format pod")?];
     stream.connect(
         spa::utils::Direction::Output,
         None,
@@ -318,7 +329,7 @@ pub fn play_and_record(
                 channels: t.channels,
                 rate: t.rate,
                 first_tick: clock.first,
-                samples: v[..(w * t.channels).min(v.len())].to_vec(),
+                samples: v.iter().take(w * t.channels).copied().collect(),
                 discontinuities: clock.discontinuities,
             })
             .collect(),

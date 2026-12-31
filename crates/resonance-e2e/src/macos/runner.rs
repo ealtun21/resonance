@@ -4,7 +4,7 @@ use super::{env, in_device, ineligible, out_device};
 use crate::checks::{phat_lag, zero_fill_runs};
 use crate::common::{
     MAX_LAG_SECS, MIN_ALIGNMENT_QUALITY, RunOpts, apply_profile, ch0, chain_delay_frames,
-    get_state, ipc, record_latency, transfer_checks, wait_for, write_wav,
+    get_state, ipc, record_latency, transfer_checks, wait_for, warn_if_failed, write_wav,
 };
 use crate::compare::{CompareMode, compare};
 use crate::latency::{load_baselines, save_baselines};
@@ -127,7 +127,7 @@ fn measure_floor(s: &Scenario, out_dev: &str) -> Result<isize> {
     best.context("no latency probe ran")
 }
 
-/// Lag (frames) of the BlackHole loopback with Resonance verifiably absent: the stimulus played
+/// Lag (frames) of the `BlackHole` loopback with Resonance verifiably absent: the stimulus played
 /// into the tapped device and recorded straight back from it. Must be bit-exact, which doubles
 /// as the harness self-check for this format.
 fn measure_off(s: &Scenario, input: &str) -> Result<isize> {
@@ -284,7 +284,8 @@ fn measure(
         Ok(())
     })();
     env::stop_daemon();
-    let _ = std::fs::copy(env::DAEMON_LOG, dir.join("daemon.log"));
+    let copied = std::fs::copy(env::DAEMON_LOG, dir.join("daemon.log"));
+    warn_if_failed("keeping the daemon log", copied);
     res
 }
 

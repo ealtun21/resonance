@@ -2,7 +2,7 @@
 
 use crate::checks::{
     PITCH_TOLERANCE, THDN_FRAMES, block_rms_db, coherent_hz, first_signal_frame, gain_db,
-    octave_edges, phat_lag, pitch_error, pitch_error_at, segment_lags, tone_quality,
+    octave_edges, phat_lag, pitch_error, pitch_error_at, rms_db, segment_lags, tone_quality,
     transfer_bands, zero_fill_runs,
 };
 use crate::compare::compare;
@@ -53,7 +53,18 @@ pub fn wait_for(what: &str, timeout: Duration, mut f: impl FnMut() -> Result<boo
 /// Latency search range; also how long recording continues after the stimulus.
 pub const MAX_LAG_SECS: f64 = 1.0;
 
-#[allow(clippy::needless_pass_by_value)] // call sites build the command inline
+/// Report a failed clean-up or mid-run action on stderr and carry on: what it breaks, if
+/// anything, shows up in the measurement.
+pub fn warn_if_failed<T, E: std::fmt::Display>(what: &str, result: Result<T, E>) {
+    if let Err(e) = result {
+        eprintln!("e2e: {what}: {e:#}");
+    }
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "call sites build the command inline"
+)]
 pub fn ipc(cmd: Command) -> Result<()> {
     match SyncClient::connect()?.send_recv(cmd.clone())? {
         Response::Ok => Ok(()),
@@ -346,15 +357,17 @@ pub fn soak_channel(r: &mut ScenarioResult, label: &str, x: &[f32], rate: f64) {
         return;
     }
     let pitch: Vec<f64> = windows.iter().map(|w| pitch_error(w, rate)).collect();
-    let level: Vec<f64> = windows
-        .iter()
-        .map(|w| block_rms_db(w, w.len())[0])
-        .collect();
+    let level: Vec<f64> = windows.iter().map(|w| rms_db(w)).collect();
     let worst_pitch = pitch.iter().copied().fold(0.0, f64::max);
     let span = level.iter().copied().fold(f64::MIN, f64::max)
         - level.iter().copied().fold(f64::MAX, f64::min);
     let mut blocks = block_rms_db(x, (BLOCK_SECS * rate) as usize);
     blocks.sort_by(f64::total_cmp);
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`x` holds at least one 10 s window here, so it holds 20 ms blocks, and half of \
+                  a non-zero length is a valid index"
+    )]
     let median = blocks[blocks.len() / 2];
     let dips = blocks
         .iter()
@@ -415,7 +428,11 @@ fn steady_part(stim: &Stimulus, rec: &Recording, player_rate: u32) -> (usize, us
 pub fn tone_checks(r: &mut ScenarioResult, s: &Scenario, stim: &Stimulus, rec: &Recording) {
     let (a, b) = steady_part(stim, rec, s.player_rate);
     let rate = f64::from(rec.rate);
-    let steady = &rec.samples[a * rec.channels..b * rec.channels];
+    // A recording too short to hold a steady part leaves nothing, which each check reports.
+    let steady = rec
+        .samples
+        .get(a * rec.channels..b * rec.channels)
+        .unwrap_or_default();
     for c in 0..rec.channels {
         let label = format!("ch{c}");
         let x = channel_of(steady, rec.channels, c);
@@ -428,17 +445,16 @@ pub fn tone_checks(r: &mut ScenarioResult, s: &Scenario, stim: &Stimulus, rec: &
 }
 
 fn thdn_channel(r: &mut ScenarioResult, s: &Scenario, label: &str, x: &[f32], rate: f64) {
-    if x.len() < THDN_FRAMES {
+    let Some(window) = x.get(..THDN_FRAMES) else {
         r.failures.push(format!(
             "{label}: only {} steady frames, need {THDN_FRAMES}",
             x.len()
         ));
         return;
-    }
+    };
     let hz = thdn_hz(s, rate);
-    let x = &x[..THDN_FRAMES];
-    let q = tone_quality(x, rate, hz);
-    let pe = pitch_error_at(x, rate, hz);
+    let q = tone_quality(window, rate, hz);
+    let pe = pitch_error_at(window, rate, hz);
     r.notes.push(format!(
         "thd+n {label}: {:.1} dB, thd {:.1} dB, snr {:.1} dB at {hz:.3} Hz (pitch error {:.5} %)",
         q.thd_n_db,
@@ -491,10 +507,11 @@ pub fn resample_checks(
     let start = first_signal_frame(&rec.samples, rec.channels).context("recording is silent")?;
     let len = (stim.body.len() as f64 * rec_rate / f64::from(s.player_rate)) as usize;
     let end = (start + len).min(rec.samples.len() / rec.channels);
-    let rec0 = ch0(
-        &rec.samples[start * rec.channels..end * rec.channels],
-        rec.channels,
-    );
+    let arrived = rec
+        .samples
+        .get(start * rec.channels..end * rec.channels)
+        .context("the stimulus lies outside the recording")?;
+    let rec0 = ch0(arrived, rec.channels);
     let rec0_f32: Vec<f32> = rec0.iter().map(|&v| v as f32).collect();
     let pe = pitch_error(&rec0_f32, rec_rate);
     if pe > PITCH_TOLERANCE {
@@ -505,19 +522,23 @@ pub fn resample_checks(
     let stim_dsp = generate(dsp_rate as u32, ch, s.body_secs);
     let (mut chain, _) = load_exported_chain(export, state.channels, dsp_rate)?;
     let rendered = render(&mut chain, &stim_dsp.samples, BLOCK_FRAMES);
-    let body = |x: &[f32], st: &Stimulus| ch0(&x[st.body.start * ch..st.body.end * ch], ch);
+    let body = |x: &[f32], st: &Stimulus| -> Result<Vec<f64>> {
+        x.get(st.body.start * ch..st.body.end * ch)
+            .map(|b| ch0(b, ch))
+            .context("the signal is shorter than its body")
+    };
     let edges = octave_edges(0.45 * f64::from(s.player_rate.min(s.rate)).min(dsp_rate));
     let measured = gain_db(
-        &body(&stim.samples, stim),
+        &body(&stim.samples, stim)?,
         f64::from(s.player_rate),
         &rec0,
         rec_rate,
         &edges,
     );
     let expected = gain_db(
-        &body(&stim_dsp.samples, &stim_dsp),
+        &body(&stim_dsp.samples, &stim_dsp)?,
         dsp_rate,
-        &body(&rendered, &stim_dsp),
+        &body(&rendered, &stim_dsp)?,
         dsp_rate,
         &edges,
     );
@@ -578,7 +599,10 @@ pub fn chain_delay_frames(stim: &[f32], expected: &[f32], channels: usize, rate:
 /// Fill in the latency fields of `r` and judge them against the baseline. `on_lag` is the
 /// recording's lag behind the render, `chain_delay` the render's own delay, `off_lag` the
 /// Resonance-absent path's lag (all frames at `s.rate`).
-#[allow(clippy::too_many_arguments)] // flat numeric inputs read best at the two call sites
+#[expect(
+    clippy::too_many_arguments,
+    reason = "flat numeric inputs read best at the two call sites"
+)]
 pub fn record_latency(
     r: &mut ScenarioResult,
     s: &Scenario,

@@ -1,6 +1,6 @@
 //! Windows environment control: endpoint format, daemon process, APO log.
 
-use crate::common::wait_for;
+use crate::common::{wait_for, warn_if_failed};
 use anyhow::{Context, Result, ensure};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -39,7 +39,7 @@ pub fn verify_apo_on(log: &str, channels: usize, rate: u32) -> Result<()> {
         .with_context(|| {
             format!("no `{lock}` in the APO log (APO not instantiated for this format)")
         })?;
-    let processed = lines[last_lock..].iter().any(|l| {
+    let processed = lines.iter().skip(last_lock).any(|l| {
         l.contains("process #")
             && l.contains(&format!("ch={channels}"))
             && l.contains("enabled=true")
@@ -144,8 +144,8 @@ impl Daemon {
     }
 
     pub fn stop(mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        warn_if_failed("stopping the daemon", self.child.kill());
+        warn_if_failed("waiting for the daemon", self.child.wait());
     }
 }
 

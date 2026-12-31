@@ -47,11 +47,12 @@ pub fn render(chain: &mut ProcessorChain, input: &[f32], block_frames: usize) ->
     for block in input.chunks(block_frames * ch) {
         let mut buf: Vec<f64> = block.iter().map(|&s| f64::from(s)).collect();
         chain.process(&mut buf);
-        if route {
-            chain.route(&buf, &mut routed[..buf.len()]);
-            out.extend(routed[..buf.len()].iter().map(|&v| v as f32));
-        } else {
-            out.extend(buf.iter().map(|&v| v as f32));
+        match routed.get_mut(..buf.len()) {
+            Some(routed) if route => {
+                chain.route(&buf, routed);
+                out.extend(routed.iter().map(|&v| v as f32));
+            }
+            _ => out.extend(buf.iter().map(|&v| v as f32)),
         }
     }
     out

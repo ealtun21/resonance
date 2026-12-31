@@ -1,4 +1,4 @@
-//! Devices, graph rate, PipeWire state and the daemon process, all inside
+//! Devices, graph rate, `PipeWire` state and the daemon process, all inside
 //! the e2e container. Never run this against a desktop session.
 
 use anyhow::{Context, Result, bail, ensure};
@@ -131,22 +131,27 @@ fn nodes(dump: &Value) -> impl Iterator<Item = &Value> {
     dump.as_array()
         .into_iter()
         .flatten()
-        .filter(|o| o["type"] == "PipeWire:Interface:Node")
+        .filter(|o| text(o, "/type") == Some("PipeWire:Interface:Node"))
+}
+
+/// The string at a JSON pointer, if there is one.
+fn text<'a>(v: &'a Value, pointer: &str) -> Option<&'a str> {
+    v.pointer(pointer)?.as_str()
 }
 
 #[must_use]
 pub fn node_id(dump: &Value, name: &str) -> Option<u64> {
     nodes(dump)
-        .find(|n| n["info"]["props"]["node.name"] == name)
-        .and_then(|n| n["id"].as_u64())
+        .find(|n| text(n, "/info/props/node.name") == Some(name))
+        .and_then(|n| n.get("id")?.as_u64())
 }
 
 #[must_use]
 pub fn node_rate(dump: &Value, name: &str) -> Option<u32> {
-    let n = nodes(dump).find(|n| n["info"]["props"]["node.name"] == name)?;
-    n["info"]["props"]["audio.rate"]
-        .as_u64()
-        .or_else(|| n["info"]["params"]["Format"][0]["rate"].as_u64())
+    let n = nodes(dump).find(|n| text(n, "/info/props/node.name") == Some(name))?;
+    let number = |pointer: &str| n.pointer(pointer)?.as_u64();
+    number("/info/props/audio.rate")
+        .or_else(|| number("/info/params/Format/0/rate"))
         .and_then(|r| u32::try_from(r).ok())
 }
 
@@ -155,11 +160,13 @@ pub fn default_sink(dump: &Value) -> Option<String> {
     dump.as_array()?
         .iter()
         .filter(|o| {
-            o["type"] == "PipeWire:Interface:Metadata" && o["props"]["metadata.name"] == "default"
+            text(o, "/type") == Some("PipeWire:Interface:Metadata")
+                && text(o, "/props/metadata.name") == Some("default")
         })
-        .flat_map(|o| o["metadata"].as_array().into_iter().flatten())
-        .find(|m| m["key"] == "default.audio.sink")
-        .and_then(|m| m["value"]["name"].as_str().map(str::to_owned))
+        .filter_map(|o| o.get("metadata").and_then(Value::as_array))
+        .flatten()
+        .find(|m| text(m, "/key") == Some("default.audio.sink"))
+        .and_then(|m| text(m, "/value/name").map(str::to_owned))
 }
 
 #[must_use]

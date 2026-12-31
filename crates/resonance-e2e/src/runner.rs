@@ -1,12 +1,12 @@
 //! Execute scenarios against the live daemon inside the e2e container.
 
 use crate::checks::{
-    BAND_TOLERANCE_DB, PITCH_TOLERANCE, block_rms_db, first_signal_frame, is_flowing,
-    last_signal_frame, longest_zero_run, pitch_error,
+    BAND_TOLERANCE_DB, PITCH_TOLERANCE, first_signal_frame, is_flowing, last_signal_frame,
+    longest_zero_run, pitch_error, rms_db,
 };
 use crate::common::{
     MAX_LAG_SECS, RunOpts, apply_profile, ch0, exact_checks, get_state, ipc, resample_checks,
-    stimulus_for, tone_checks, write_wav,
+    stimulus_for, tone_checks, warn_if_failed, write_wav,
 };
 use crate::compare::{CompareMode, compare};
 use crate::latency::{
@@ -23,7 +23,7 @@ use anyhow::{Context, Result, bail, ensure};
 use resonance_ipc::Command;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 const OS: &str = "linux";
@@ -32,7 +32,7 @@ const TRAINS: usize = 3;
 /// The harness itself must be bit-exact before Resonance is judged: a null
 /// sink's own loopback (no Resonance in the path) has to compare equal.
 pub fn harness_check() -> Result<()> {
-    let _ = env::destroy_device(DEVICE);
+    warn_if_failed("removing the old device", env::destroy_device(DEVICE));
     env::force_graph_rate(Some(48_000))?;
     env::create_device(DEVICE, Some(48_000), 2)?;
     let stim = generate(48_000, 2, 1.0);
@@ -54,7 +54,7 @@ pub fn harness_check() -> Result<()> {
     )?;
     let o = compare(
         &stim.samples,
-        &pr.recordings[0].samples,
+        &pr.primary()?.samples,
         2,
         stim.body.clone(),
         48_000,
@@ -67,12 +67,16 @@ pub fn harness_check() -> Result<()> {
     Ok(())
 }
 
-/// Median total latency (ms) of a played chirp train on recording `rec_idx`.
-fn latency_ms(pr: &PlayRec, rec_idx: usize, rate: u32) -> Result<f64> {
+/// Median total latency (ms) of a played chirp train on the first recording.
+fn latency_ms(pr: &PlayRec, rate: u32) -> Result<f64> {
     let train = chirp_train(rate, 1);
-    let rec = &pr.recordings[rec_idx];
-    let template: Vec<f64> = train.samples[train.emit[0]..train.emit[0] + train.chirp_frames]
+    let rec = pr.primary()?;
+    let first = *train.emit.first().context("no chirps")?;
+    let template: Vec<f64> = train
+        .samples
         .iter()
+        .skip(first)
+        .take(train.chirp_frames)
         .map(|&v| f64::from(v))
         .collect();
     let max_lag = (0.45 * f64::from(rate)) as usize;
@@ -119,13 +123,16 @@ fn play_train_once(target: &str, s: &Scenario) -> Result<f64> {
         Vec::new(),
         Duration::from_secs(20),
     )?;
-    latency_ms(&pr, 0, s.rate)
+    latency_ms(&pr, s.rate)
 }
 
 /// Fresh devices + graph rate for one scenario (no leftovers from the last).
 fn reset_devices(s: &Scenario) -> Result<()> {
-    let _ = env::destroy_device(DEVICE);
-    let _ = env::destroy_device(DEVICE2);
+    warn_if_failed("removing the old device", env::destroy_device(DEVICE));
+    warn_if_failed(
+        "removing the old second device",
+        env::destroy_device(DEVICE2),
+    );
     env::force_graph_rate(Some(s.graph_rate))?;
     let follows_graph = s
         .events
@@ -165,6 +172,14 @@ fn await_format(s: &Scenario) -> Result<()> {
     .or_else(|_| check())
 }
 
+/// Point the daemon at `node` from an event's own thread.
+fn select_output(node: &str) {
+    let switched = ipc(Command::SetOutputTarget {
+        node_name: node.into(),
+    });
+    warn_if_failed("switching the output", switched);
+}
+
 /// Recording targets and timed actions for a scenario's events.
 fn event_actions(
     s: &Scenario,
@@ -183,7 +198,7 @@ fn event_actions(
         let at_frame = stim.body.start + (e.at_secs * f64::from(s.player_rate)) as usize;
         let action: Box<dyn FnOnce() + Send> = match e.kind {
             EventKind::ForceRate { rate } => Box::new(move || {
-                let _ = env::force_graph_rate(Some(rate));
+                warn_if_failed("forcing the graph rate", env::force_graph_rate(Some(rate)));
             }),
             EventKind::SwitchDevice { rate, channels } => {
                 if !records.iter().any(|t| t.node == DEVICE2) {
@@ -194,15 +209,11 @@ fn event_actions(
                     });
                 }
                 Box::new(|| {
-                    let _ = ipc(Command::SetOutputTarget {
-                        node_name: DEVICE2.into(),
-                    });
+                    select_output(DEVICE2);
                 })
             }
             EventKind::SwitchBack => Box::new(|| {
-                let _ = ipc(Command::SetOutputTarget {
-                    node_name: DEVICE.into(),
-                });
+                select_output(DEVICE);
             }),
             EventKind::RestartDaemon => {
                 let (d, bin, log) = (
@@ -211,14 +222,12 @@ fn event_actions(
                     log.to_path_buf(),
                 );
                 Box::new(move || {
-                    let mut g = d.lock().expect("daemon lock");
+                    let mut g = d.lock().unwrap_or_else(PoisonError::into_inner);
                     if let Some(old) = g.take() {
-                        let _ = old.stop();
+                        warn_if_failed("stopping the daemon", old.stop());
                     }
                     *g = Daemon::start(&bin, &log).ok();
-                    let _ = ipc(Command::SetOutputTarget {
-                        node_name: DEVICE.into(),
-                    });
+                    select_output(DEVICE);
                 })
             }
         };
@@ -229,9 +238,15 @@ fn event_actions(
 
 /// Mid-stream events: correct pitch after the last event, gap within the
 /// limit, and audio still flowing at the end.
-#[allow(clippy::single_match_else)] // two-device vs same-device split reads best as a match
+#[expect(
+    clippy::single_match_else,
+    reason = "the two-device versus same-device split reads best as a match"
+)]
 fn event_checks(r: &mut ScenarioResult, s: &Scenario, stim: &Stimulus, pr: &PlayRec) {
-    let last = pr.recordings.last().expect("at least one recording");
+    let Some(last) = pr.recordings.last() else {
+        r.failures.push("nothing was recorded".into());
+        return;
+    };
     let ch = last.channels;
     let rec_rate = f64::from(last.rate);
     let to_rec = |play_frame: f64| (play_frame * rec_rate / f64::from(s.player_rate)) as usize;
@@ -239,7 +254,10 @@ fn event_checks(r: &mut ScenarioResult, s: &Scenario, stim: &Stimulus, pr: &Play
     let last_event = s.events.iter().map(|e| e.at_secs).fold(0.0, f64::max);
     let after =
         to_rec(stim.body.start as f64 + (last_event + 0.5) * f64::from(s.player_rate)).min(end);
-    let seg: Vec<f32> = last.samples[after * ch..end * ch]
+    let seg: Vec<f32> = last
+        .samples
+        .get(after * ch..end * ch)
+        .unwrap_or_default()
         .iter()
         .step_by(ch)
         .copied()
@@ -327,8 +345,8 @@ fn stress_checks(r: &mut ScenarioResult, s: &Scenario, stim: &Stimulus, pr: &Pla
     ends.push(s.body_secs);
     let body0 = stim.body.start as f64 / f64::from(s.player_rate);
     // Outage after each event: silence on the recording that carries the audio afterwards.
-    for (k, e) in events.iter().enumerate() {
-        let Some(rec) = pr.recordings.get(starts[k + 1].1) else {
+    for (k, (e, &(_, carrier))) in events.iter().zip(starts.iter().skip(1)).enumerate() {
+        let Some(rec) = pr.recordings.get(carrier) else {
             continue;
         };
         let rate = f64::from(rec.rate);
@@ -369,13 +387,16 @@ fn stress_checks(r: &mut ScenarioResult, s: &Scenario, stim: &Stimulus, pr: &Pla
                 .push(format!("segment {k}: recording ends early"));
             continue;
         }
-        let x: Vec<f32> = rec.samples[lo * rec.channels..hi * rec.channels]
+        let x: Vec<f32> = rec
+            .samples
+            .get(lo * rec.channels..hi * rec.channels)
+            .unwrap_or_default()
             .iter()
             .step_by(rec.channels)
             .copied()
             .collect();
         let pe = pitch_error(&x, rate);
-        let level = block_rms_db(&x, x.len())[0];
+        let level = rms_db(&x);
         let first = *first_level.get_or_insert(level);
         let gap = longest_zero_run(&x, 1, 0..x.len()) as f64 / rate;
         r.notes.push(format!(
@@ -531,20 +552,20 @@ fn measure(
         // The daemon must still answer: a wedged control thread would fail here.
         get_state().context("daemon unresponsive after the rate stress")?;
     } else if s.kind != Kind::Render {
-        tone_checks(r, s, &stim, &pr.recordings[0]);
+        tone_checks(r, s, &stim, pr.primary()?);
     } else if !s.events.is_empty() {
         event_checks(r, s, &stim, &pr);
     } else if s.player_rate == s.rate && s.graph_rate == s.rate {
         let (mut chain, notes) = load_exported_chain(&export, state.channels, state.sample_rate)?;
         r.notes.extend(notes);
         let expected = render(&mut chain, &stim.samples, BLOCK_FRAMES);
-        exact_checks(r, s, &stim, &pr.recordings[0], &expected, dir)?;
+        exact_checks(r, s, &stim, pr.primary()?, &expected, dir)?;
     } else {
         resample_checks(
             r,
             s,
             &stim,
-            &pr.recordings[0],
+            pr.primary()?,
             &export,
             &state,
             BAND_TOLERANCE_DB,
@@ -571,15 +592,17 @@ fn run_once(
     if let Err(e) = measure(&mut r, s, opts, off_ms, baselines, &daemon, &dir) {
         r.failures.push(format!("{e:#}"));
     }
-    if let Some(d) = daemon.lock().expect("daemon lock").take() {
-        let _ = d.stop();
+    let running = daemon.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(d) = running {
+        warn_if_failed("stopping the daemon", d.stop());
     }
     if !r.failures.is_empty() {
         if let Ok(d) = env::pw_dump() {
-            let _ = std::fs::write(
+            let written = std::fs::write(
                 dir.join("pw-dump.json"),
                 serde_json::to_vec_pretty(&d).unwrap_or_default(),
             );
+            warn_if_failed("writing pw-dump.json", written);
         }
         r.artifacts = Some(dir.to_string_lossy().into_owned());
     }

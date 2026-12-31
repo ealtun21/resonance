@@ -75,12 +75,14 @@ pub fn tone_quality(x: &[f32], rate: f64, hz: f64) -> ToneQuality {
 /// RMS of consecutive `block`-frame blocks of a mono signal, in dBFS.
 #[must_use]
 pub fn block_rms_db(x: &[f32], block: usize) -> Vec<f64> {
-    x.chunks_exact(block)
-        .map(|b| {
-            let ms = b.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>() / block as f64;
-            10.0 * ms.max(1e-30).log10()
-        })
-        .collect()
+    x.chunks_exact(block).map(rms_db).collect()
+}
+
+/// RMS of a whole mono signal, in dBFS.
+#[must_use]
+pub fn rms_db(x: &[f32]) -> f64 {
+    let ms = x.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>() / x.len() as f64;
+    10.0 * ms.max(1e-30).log10()
 }
 
 /// Octave band edges from 125 Hz up to `max_hz` (below 125 Hz a 3 s window
@@ -109,10 +111,14 @@ pub fn gain_db(
     lo.iter().zip(&li).map(|(o, i)| o - i).collect()
 }
 
+/// Frame `f` of an interleaved buffer, if the buffer holds it whole.
+#[must_use]
+pub fn frame(x: &[f32], channels: usize, f: usize) -> Option<&[f32]> {
+    x.get(f * channels..(f + 1) * channels)
+}
+
 fn frame_is_zero(x: &[f32], channels: usize, f: usize) -> bool {
-    x[f * channels..(f + 1) * channels]
-        .iter()
-        .all(|&v| v == 0.0)
+    frame(x, channels, f).is_some_and(|v| v.iter().all(|&v| v == 0.0))
 }
 
 /// First frame with any non-zero channel (where the stimulus arrived).
@@ -225,13 +231,12 @@ pub fn transfer_bands(
             .find(|(seg, _)| seg.contains(&i))
             .or(lags.last())
             .map_or(0, |(_, l)| *l);
-        let Some(j) = i
+        let rb = i
             .checked_add_signed(lag)
-            .filter(|&j| j + n <= recorded.len())
-        else {
+            .and_then(|j| recorded.get(j..j + n));
+        let (Some(eb), Some(rb)) = (expected.get(i..i + n), rb) else {
             break;
         };
-        let rb = &recorded[j..j + n];
         let dropout = rb.windows(16).any(|w| w.iter().all(|&v| v == 0.0));
         if dropout {
             skipped += 1;
@@ -245,11 +250,13 @@ pub fn transfer_bands(
                 fft.process(&mut b);
                 b
             };
-            let (a, b) = (spec(&expected[i..i + n]), spec(rb));
-            for k in 0..bins {
-                paa[k] += a[k].norm_sqr();
-                pbb[k] += b[k].norm_sqr();
-                pab[k] += b[k] * a[k].conj();
+            let (a, b) = (spec(eb), spec(rb));
+            // The sums hold the lower half of the spectrum, which is where the zip ends.
+            let sums = paa.iter_mut().zip(&mut pbb).zip(&mut pab);
+            for (((paa, pbb), pab), (a, b)) in sums.zip(a.iter().zip(&b)) {
+                *paa += a.norm_sqr();
+                *pbb += b.norm_sqr();
+                *pab += b * a.conj();
             }
             used += 1;
         }
@@ -260,11 +267,10 @@ pub fn transfer_bands(
         .iter()
         .map(|&lo| {
             let ks = ((lo / bin_hz) as usize).max(1)..(((2.0 * lo) / bin_hz) as usize).min(bins);
-            let (saa, sbb): (f64, f64) = (
-                ks.clone().map(|k| paa[k]).sum(),
-                ks.clone().map(|k| pbb[k]).sum(),
-            );
-            let sab: Complex<f64> = ks.map(|k| pab[k]).sum();
+            // An octave past the last bin is an empty range and sums to zero.
+            let sum = |p: &[f64]| -> f64 { p.get(ks.clone()).unwrap_or_default().iter().sum() };
+            let (saa, sbb) = (sum(&paa), sum(&pbb));
+            let sab: Complex<f64> = pab.get(ks.clone()).unwrap_or_default().iter().sum();
             TransferBand {
                 from_hz: lo,
                 gain_db: 20.0 * (sab.norm() / saa.max(1e-30)).max(1e-30).log10(),
@@ -300,6 +306,10 @@ pub fn phat_lag(a: &[f64], b: &[f64], max_lag: usize) -> (isize, f64) {
         })
         .collect();
     inv.process(&mut g);
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`rem_euclid(n)` is always in 0..n, and `g` holds n values"
+    )]
     let at = |lag: isize| g[lag.rem_euclid(n as isize) as usize].re;
     let range = max_lag.min(n / 2 - 1) as isize;
     let (mut best, mut best_v) = (0isize, f64::NEG_INFINITY);
@@ -312,7 +322,7 @@ pub fn phat_lag(a: &[f64], b: &[f64], max_lag: usize) -> (isize, f64) {
     }
     let mut mags: Vec<f64> = (-range..=range).map(|l| at(l).abs()).collect();
     mags.sort_by(f64::total_cmp);
-    let median = mags[mags.len() / 2].max(1e-30);
+    let median = mags.get(mags.len() / 2).map_or(1e-30, |m| m.max(1e-30));
     (best, best_v / median)
 }
 
@@ -343,9 +353,11 @@ pub fn segment_lags(
         let hi = ((b as isize + global + w).max(0) as usize).min(recorded.len());
         let mut lag = global;
         if hi > lo + seg {
-            let (l, q) = phat_lag(&expected[a..b], &recorded[lo..hi], 2 * w as usize);
-            if q >= 4.0 {
-                lag = l + lo as isize - a as isize;
+            if let (Some(e), Some(r)) = (expected.get(a..b), recorded.get(lo..hi)) {
+                let (l, q) = phat_lag(e, r, 2 * w as usize);
+                if q >= 4.0 {
+                    lag = l + lo as isize - a as isize;
+                }
             }
         }
         if (lag - global).abs() > slip_frames {
@@ -377,7 +389,10 @@ pub struct Exactness {
 /// Compare `recorded` with `expected` (both interleaved, `channels` wide) over each segment at
 /// that segment's own lag, bit for bit.
 #[must_use]
-#[allow(clippy::float_cmp)] // bit-exactness is the point of this function
+#[expect(
+    clippy::float_cmp,
+    reason = "bit-exactness is the point of this function"
+)]
 pub fn segment_exactness(
     expected: &[f32],
     recorded: &[f32],
@@ -388,15 +403,14 @@ pub fn segment_exactness(
     for (r, lag) in segments {
         let mut seg_exact = true;
         for f in r.clone() {
-            let Some(rf) = f
+            let got = f
                 .checked_add_signed(*lag)
-                .filter(|&rf| (rf + 1) * channels <= recorded.len())
-            else {
+                .and_then(|rf| frame(recorded, channels, rf));
+            let (Some(want), Some(got)) = (frame(expected, channels, f), got) else {
                 seg_exact = false;
                 continue;
             };
-            for c in 0..channels {
-                let (e, v) = (expected[f * channels + c], recorded[rf * channels + c]);
+            for (e, v) in want.iter().zip(got) {
                 total += 1;
                 if e == v {
                     equal += 1;

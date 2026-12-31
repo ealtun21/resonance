@@ -4,6 +4,7 @@ use super::env::{self, Daemon};
 use crate::common::{
     MAX_LAG_SECS, MIXER_HEADROOM_PEAK, RunOpts, apply_profile, chain_delay_frames, exact_checks,
     headroom_shift, ipc, peak_abs, record_latency, scale_pow2, stimulus_for, tone_checks, wait_for,
+    warn_if_failed,
 };
 use crate::compare::compare;
 use crate::latency::{load_baselines, save_baselines};
@@ -92,7 +93,7 @@ fn measure_off(s: &Scenario, scripts: &Path, name: &str, slot: u8) -> Result<isi
 }
 
 /// Device name fragment and the APO slot each endpoint uses.
-fn endpoint_attach(which: super::Endpoint) -> (&'static str, u8) {
+const fn endpoint_attach(which: super::Endpoint) -> (&'static str, u8) {
     match which {
         super::Endpoint::Hda => ("High", 7),
         super::Endpoint::Scream => ("Scream", 2),
@@ -139,9 +140,15 @@ fn measure(
         // A rejected format leaves the endpoint unavailable until it is re-enabled:
         // recover so the next scenario starts clean, but still report this one.
         if which == super::Endpoint::Scream {
-            let _ = env::set_endpoint_format(scripts, 8, 48_000);
+            warn_if_failed(
+                "resetting the endpoint format",
+                env::set_endpoint_format(scripts, 8, 48_000),
+            );
         }
-        let _ = env::select_endpoint(scripts, which, true);
+        warn_if_failed(
+            "re-enabling the endpoint",
+            env::select_endpoint(scripts, which, true),
+        );
         return Err(first);
     }
     let daemon = Daemon::start(&opts.daemon_bin, &dir.join("daemon.log"))?;

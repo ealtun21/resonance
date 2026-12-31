@@ -1,13 +1,13 @@
 //! Play a stimulus and record a device with cpal, on one process clock.
 //! Windows records the playback endpoint itself (WASAPI loopback, so the audio
-//! engine and APO are in the path); macOS records an input device (BlackHole).
+//! engine and APO are in the path); macOS records an input device (`BlackHole`).
 
 use crate::common::Recording;
 use anyhow::{Context, Result, bail, ensure};
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{Device, SampleFormat, StreamConfig};
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, PoisonError,
     atomic::{AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 const PRE_ROLL: Duration = Duration::from_millis(300);
 
 /// Stream config of `dev` at the scenario `rate`; the device may be wider than
-/// `channels` (a 64-channel BlackHole recording a 2-channel scenario). Returns
+/// `channels` (a 64-channel `BlackHole` recording a 2-channel scenario). Returns
 /// the config and the device's channel count.
 fn f32_config(
     dev: &Device,
@@ -71,6 +71,7 @@ pub fn play_and_record(
     let mut buf = vec![0.0f32; n];
     buf.fill(1.0); // touch every page now, not in the callback
     buf.clear();
+    // A poisoned lock still holds every sample captured so far, so the locks below ignore poison.
     let rec = Arc::new(Mutex::new(buf));
     let errors = Arc::new(AtomicUsize::new(0));
     let (rec2, err2) = (Arc::clone(&rec), Arc::clone(&errors));
@@ -81,11 +82,11 @@ pub fn play_and_record(
             &rec_cfg,
             move |d: &[f32], _| {
                 let t = Instant::now();
-                let mut v = rec2.lock().expect("rec lock");
+                let mut v = rec2.lock().unwrap_or_else(PoisonError::into_inner);
                 let before = v.capacity();
                 v.extend_from_slice(d);
                 let grew = usize::from(v.capacity() != before);
-                let mut w = worst2.lock().expect("worst lock");
+                let mut w = worst2.lock().unwrap_or_else(PoisonError::into_inner);
                 w.0 = w.0.max(t.elapsed());
                 w.1 += grew;
             },
@@ -138,14 +139,14 @@ pub fn play_and_record(
     std::thread::sleep(Duration::from_millis(300));
     drop(play_stream);
     drop(rec_stream);
-    let (slowest, grows) = *worst.lock().expect("worst lock");
+    let (slowest, grows) = *worst.lock().unwrap_or_else(PoisonError::into_inner);
     eprintln!("record: slowest capture callback {slowest:?}, {grows} buffer growths");
-    let wide = std::mem::take(&mut *rec.lock().expect("rec lock"));
+    let wide = std::mem::take(&mut *rec.lock().unwrap_or_else(PoisonError::into_inner));
     let samples = if rec_width == channels {
         wide
     } else {
         wide.chunks_exact(rec_width)
-            .flat_map(|f| f[..channels].iter().copied())
+            .flat_map(|f| f.iter().take(channels).copied())
             .collect()
     };
     Ok(Recording {
