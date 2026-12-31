@@ -90,7 +90,7 @@ impl ToneSlot {
         }
     }
 
-    pub(super) fn band(self, gain_db: f64) -> BandState {
+    pub(super) const fn band(self, gain_db: f64) -> BandState {
         BandState {
             band_type: self.band_type(),
             freq: self.freq(),

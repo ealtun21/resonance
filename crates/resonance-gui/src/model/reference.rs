@@ -876,7 +876,7 @@ impl ReferenceModel {
 
     // ── Overlay ────────────────────────────────────────────────────────────
 
-    fn morph_target(&self) -> f64 {
+    const fn morph_target(&self) -> f64 {
         if self.state.norm_view() { 1.0 } else { 0.0 }
     }
 
@@ -1652,7 +1652,7 @@ fn mean_offset(curve: &RefCurve) -> f64 {
     curve.norm_offset_mean(ViewRange::FULL.lo(), ViewRange::FULL.hi())
 }
 
-fn fitted_band(filter: &resonance_autoeq::EqFilter) -> BandState {
+const fn fitted_band(filter: &resonance_autoeq::EqFilter) -> BandState {
     BandState {
         band_type: match filter.kind {
             BandKind::Peak => BandType::Peaking,

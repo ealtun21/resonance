@@ -59,7 +59,7 @@ impl ChannelMask {
     pub const NONE: ChannelMask = ChannelMask(0);
 
     #[must_use]
-    pub fn single(ch: usize) -> Self {
+    pub const fn single(ch: usize) -> Self {
         Self::from_dsp(DspMask::single(ch))
     }
 
@@ -68,33 +68,33 @@ impl ChannelMask {
     }
 
     #[must_use]
-    pub fn contains(self, ch: usize) -> bool {
+    pub const fn contains(self, ch: usize) -> bool {
         self.to_dsp().contains(ch)
     }
 
     #[must_use]
-    pub fn with(self, ch: usize) -> Self {
+    pub const fn with(self, ch: usize) -> Self {
         Self::from_dsp(self.to_dsp().with(ch))
     }
 
     #[must_use]
-    pub fn without(self, ch: usize) -> Self {
+    pub const fn without(self, ch: usize) -> Self {
         Self::from_dsp(self.to_dsp().without(ch))
     }
 
     /// True when every channel in `0..channels` is selected (a global band).
     #[must_use]
-    pub fn is_global(self, channels: usize) -> bool {
+    pub const fn is_global(self, channels: usize) -> bool {
         self.to_dsp().is_global(channels)
     }
 
     #[must_use]
-    pub fn to_dsp(self) -> DspMask {
+    pub const fn to_dsp(self) -> DspMask {
         DspMask::from_bits(self.0)
     }
 
     #[must_use]
-    pub fn from_dsp(m: DspMask) -> Self {
+    pub const fn from_dsp(m: DspMask) -> Self {
         ChannelMask(m.bits())
     }
 }
