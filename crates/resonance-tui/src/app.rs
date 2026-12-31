@@ -18,7 +18,7 @@ struct AutoEqDone {
 
 /// Which squig.link list the online browser is showing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SquigTab {
+pub(crate) enum SquigTab {
     /// Headphone/IEM measurements (loaded as the active measurement).
     Models,
     /// Target curves (added to the target library).
@@ -34,14 +34,16 @@ const STATUS_TTL: Duration = Duration::from_secs(4);
 /// Whether per-channel controls (the `Ch` column, the `c`/`w` keys) should be
 /// visible: always on genuinely multichannel devices (`>2`), and opt-in on
 /// stereo via the `show_channels` pref. Mono (`<2`) never shows them.
-pub(crate) fn channels_visible(show_channels: bool, channels: usize) -> bool {
+pub(crate) const fn channels_visible(show_channels: bool, channels: usize) -> bool {
     channels > 2 || (show_channels && channels >= 2)
 }
 
 /// Build the compact status-bar hint naming hidden-but-active advanced
 /// features, or `None` when nothing hidden is doing anything.
-// `slope`/`scope` are deliberately parallel feature names.
-#[allow(clippy::similar_names)]
+#[expect(
+    clippy::similar_names,
+    reason = "`slope`/`scope` are deliberately parallel feature names"
+)]
 pub(crate) fn advanced_hint_label(
     dither: bool,
     ir: bool,
@@ -81,7 +83,7 @@ pub(crate) fn dyn_field_adjust(d: &mut BandDynamics, field: usize, steps: f64) {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Panel {
+pub(crate) enum Panel {
     Effects,
     Bands,
     /// The interactive FR graph — nodes editable by keyboard (arrows) and mouse
@@ -109,7 +111,7 @@ struct Drag {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BandField {
+pub(crate) enum BandField {
     Freq,
     Gain,
     Q,
@@ -126,7 +128,7 @@ enum BandHit {
     Channels,
 }
 
-pub enum InputMode {
+pub(crate) enum InputMode {
     Normal,
     Browse(crate::browser::Browser),
     SelectOutput {
@@ -161,15 +163,16 @@ pub enum InputMode {
 }
 
 impl InputMode {
-    pub fn is_normal(&self) -> bool {
+    pub(crate) const fn is_normal(&self) -> bool {
         matches!(self, InputMode::Normal)
     }
 }
 
-// `app_cursor` mirrors the sibling `effect_cursor`/`band_cursor` naming; the
-// `_cursor` convention is clearer than renaming to dodge the struct-name lint.
-#[allow(clippy::struct_field_names)]
-pub struct App {
+#[expect(
+    clippy::struct_field_names,
+    reason = "`app_cursor` mirrors its siblings `effect_cursor` and `band_cursor`"
+)]
+pub(crate) struct App {
     pub state: Option<DaemonState>,
     pub running: bool,
     pub focus: Panel,
@@ -225,7 +228,7 @@ struct Snapshot {
 }
 
 impl App {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let prefs = crate::prefs::Prefs::load();
         // Restore the reference overlay (loaded measurement, target, customizer)
         // from the last session, like the GUI does.
@@ -277,13 +280,13 @@ impl App {
     // ── Daemon (systemd user service) control ────────────────────────────────
 
     /// Refresh the cached service status snapshot.
-    pub fn refresh_daemon_status(&mut self) {
+    pub(crate) fn refresh_daemon_status(&mut self) {
         self.daemon_status = resonance_ipc::service::status();
     }
 
     /// Run a service action, update status text + cached snapshot, and try to
     /// (re)connect afterward so the UI reflects the change immediately.
-    pub fn daemon_action(&mut self, label: &str, r: std::io::Result<()>) {
+    pub(crate) fn daemon_action(&mut self, label: &str, r: std::io::Result<()>) {
         let msg = match r {
             Ok(()) => format!("daemon: {label} ok"),
             Err(e) => format!("daemon: {label} failed: {e}"),
@@ -319,7 +322,7 @@ impl App {
         }
     }
 
-    pub fn undo(&mut self) {
+    pub(crate) fn undo(&mut self) {
         match self.undo_stack.pop() {
             Some(prev) => {
                 if let Some(cur) = self.snapshot() {
@@ -332,7 +335,7 @@ impl App {
         }
     }
 
-    pub fn redo(&mut self) {
+    pub(crate) fn redo(&mut self) {
         match self.redo_stack.pop() {
             Some(next) => {
                 if let Some(cur) = self.snapshot() {
@@ -357,7 +360,7 @@ impl App {
 
     /// Advance the spectrum envelope toward the latest daemon bins. Fast attack,
     /// slow decay — driven each frame so it's smooth regardless of the data rate.
-    pub fn animate_spectrum(&mut self) {
+    pub(crate) fn animate_spectrum(&mut self) {
         let dt = self.last_anim.elapsed().as_secs_f32().min(0.1);
         self.last_anim = Instant::now();
         let Some(bins) = self.state.as_ref().map(|s| s.spectrum.as_slice()) else {
@@ -385,13 +388,13 @@ impl App {
     }
 
     /// Set the transient status message and (re)start its visibility window.
-    pub fn set_status(&mut self, msg: impl Into<String>) {
+    pub(crate) fn set_status(&mut self, msg: impl Into<String>) {
         self.status = msg.into();
         self.status_until = Instant::now() + STATUS_TTL;
     }
 
     /// The status message, blanked once its TTL has elapsed.
-    pub fn status_text(&self) -> &str {
+    pub(crate) fn status_text(&self) -> &str {
         if Instant::now() < self.status_until {
             &self.status
         } else {
@@ -399,7 +402,7 @@ impl App {
         }
     }
 
-    pub fn connect(&mut self) {
+    pub(crate) fn connect(&mut self) {
         // The TUI polls less aggressively than the GUI, so a slightly longer
         // (read+write) timeout than the GUI's is fine.
         match IpcClient::connect_with_timeout(Duration::from_millis(500)) {
@@ -413,7 +416,7 @@ impl App {
         }
     }
 
-    pub fn refresh_state(&mut self) {
+    pub(crate) fn refresh_state(&mut self) {
         let Some(ipc) = self.ipc.as_mut() else {
             self.connect();
             return;
@@ -479,7 +482,7 @@ impl App {
 
     // ── Normal-mode actions ────────────────────────────────────────────────
 
-    pub fn toggle_power(&mut self) {
+    pub(crate) fn toggle_power(&mut self) {
         let enabled = self.state.as_ref().is_none_or(|s| !s.enabled);
         // Snapshot first: `enabled` is part of the undo state, so toggling power
         // must be undoable like every other edit.
@@ -488,10 +491,14 @@ impl App {
         self.refresh_state();
     }
 
-    pub fn begin_load_preset(&mut self) {
+    pub(crate) fn begin_load_preset(&mut self) {
         // Default to the XDG preset library (create it on first use) so imported
         // and AutoEq-downloaded presets are right there.
         let lib = resonance_ipc::paths::user_preset_dir();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the `is_dir` check below falls back to the working directory"
+        )]
         let _ = std::fs::create_dir_all(&lib);
         let start = if lib.is_dir() {
             lib
@@ -501,15 +508,15 @@ impl App {
         self.mode = InputMode::Browse(crate::browser::Browser::new(start));
     }
 
-    pub fn cancel_input(&mut self) {
+    pub(crate) fn cancel_input(&mut self) {
         self.mode = InputMode::Normal;
     }
 
-    pub fn show_help(&mut self) {
+    pub(crate) fn show_help(&mut self) {
         self.mode = InputMode::Help;
     }
 
-    pub fn begin_select_output(&mut self) {
+    pub(crate) fn begin_select_output(&mut self) {
         let sinks = self
             .state
             .as_ref()
@@ -525,7 +532,7 @@ impl App {
         self.mode = InputMode::SelectOutput { sinks, cursor };
     }
 
-    pub fn output_move(&mut self, delta: i32) {
+    pub(crate) fn output_move(&mut self, delta: i32) {
         if let InputMode::SelectOutput { sinks, cursor } = &mut self.mode {
             if sinks.is_empty() {
                 return;
@@ -535,7 +542,7 @@ impl App {
         }
     }
 
-    pub fn output_enter(&mut self) {
+    pub(crate) fn output_enter(&mut self) {
         let node_name = match &self.mode {
             InputMode::SelectOutput { sinks, cursor } => sinks.get(*cursor).cloned(),
             _ => return,
@@ -548,14 +555,14 @@ impl App {
     }
 
     /// Move the file-picker cursor.
-    pub fn browse_move(&mut self, delta: i32) {
+    pub(crate) fn browse_move(&mut self, delta: i32) {
         if let InputMode::Browse(b) = &mut self.mode {
             b.move_cursor(delta);
         }
     }
 
     /// Go to the parent directory in the picker.
-    pub fn browse_parent(&mut self) {
+    pub(crate) fn browse_parent(&mut self) {
         if let InputMode::Browse(b) = &mut self.mode {
             b.parent();
         }
@@ -566,7 +573,7 @@ impl App {
     /// Picking a file imports it as a profile (our own format) and then loads
     /// that profile — so every preset that enters the app is captured and can be
     /// renamed/managed from Settings, rather than loaded transiently.
-    pub fn browse_enter(&mut self) {
+    pub(crate) fn browse_enter(&mut self) {
         let (action, purpose) = match &mut self.mode {
             InputMode::Browse(b) => (b.enter(), b.purpose),
             _ => return,
@@ -606,7 +613,7 @@ impl App {
 
     /// Tab cycles left-to-right across columns, then wraps:
     /// Effects → Bands(Freq) → Bands(Gain) → Bands(Q) → Graph → Effects
-    pub fn next_panel(&mut self) {
+    pub(crate) fn next_panel(&mut self) {
         match self.focus {
             Panel::Effects => {
                 self.focus = Panel::Bands;
@@ -640,31 +647,31 @@ impl App {
     }
 
     /// Whether the daemon currently reports any application streams.
-    pub fn has_apps(&self) -> bool {
+    pub(crate) fn has_apps(&self) -> bool {
         self.state.as_ref().is_some_and(|s| !s.apps.is_empty())
     }
 
     /// Whether the daemon currently reports any output sinks.
-    pub fn has_sinks(&self) -> bool {
+    pub(crate) fn has_sinks(&self) -> bool {
         self.state.as_ref().is_some_and(|s| !s.sinks.is_empty())
     }
 
     /// Whether the Applications panel is visible: the `show_apps` toggle is on
     /// AND the daemon reports streams (progressive disclosure). Drives layout,
     /// rendering and Tab inclusion.
-    pub fn apps_visible(&self) -> bool {
+    pub(crate) fn apps_visible(&self) -> bool {
         self.prefs.show_apps && self.has_apps()
     }
 
     /// Whether the Outputs panel is visible (`show_sinks` toggle on + sinks
     /// reported).
-    pub fn sinks_visible(&self) -> bool {
+    pub(crate) fn sinks_visible(&self) -> bool {
         self.prefs.show_sinks && self.has_sinks()
     }
 
     /// Toggle the Applications panel; if it was focused and is now hidden, move
     /// focus back to Effects so the cursor never lands on an invisible panel.
-    pub fn toggle_apps_panel(&mut self) {
+    pub(crate) fn toggle_apps_panel(&mut self) {
         self.prefs.show_apps = !self.prefs.show_apps;
         self.prefs.save();
         if !self.apps_visible() && self.focus == Panel::Apps {
@@ -678,7 +685,7 @@ impl App {
     }
 
     /// Toggle the Outputs panel (see [`Self::toggle_apps_panel`]).
-    pub fn toggle_sinks_panel(&mut self) {
+    pub(crate) fn toggle_sinks_panel(&mut self) {
         self.prefs.show_sinks = !self.prefs.show_sinks;
         self.prefs.save();
         if !self.sinks_visible() && self.focus == Panel::Sinks {
@@ -691,7 +698,7 @@ impl App {
         });
     }
 
-    pub fn cursor_up(&mut self) {
+    pub(crate) const fn cursor_up(&mut self) {
         match self.focus {
             Panel::Effects => {
                 if self.effect_cursor > 0 {
@@ -718,7 +725,7 @@ impl App {
         }
     }
 
-    pub fn cursor_down(&mut self) {
+    pub(crate) fn cursor_down(&mut self) {
         match self.focus {
             Panel::Effects => {
                 let max = EFFECT_NAMES.len() - 1;
@@ -757,7 +764,7 @@ impl App {
         }
     }
 
-    pub fn adjust(&mut self, delta: f64) {
+    pub(crate) fn adjust(&mut self, delta: f64) {
         match self.focus {
             Panel::Effects => {
                 let Some(state) = &self.state else { return };
@@ -914,7 +921,7 @@ impl App {
     }
 
     /// Handle left-click: select effect/band, focus the field, or toggle/cycle.
-    pub fn mouse_click(&mut self, col: u16, row: u16) {
+    pub(crate) fn mouse_click(&mut self, col: u16, row: u16) {
         if let Some(idx) = self.hit_effect(col, row) {
             self.focus = Panel::Effects;
             self.effect_cursor = idx;
@@ -935,7 +942,7 @@ impl App {
     }
 
     /// Handle scroll: adjust the effect or band cell under the cursor.
-    pub fn mouse_scroll(&mut self, col: u16, row: u16, delta: f64) {
+    pub(crate) fn mouse_scroll(&mut self, col: u16, row: u16, delta: f64) {
         if let Some(idx) = self.hit_effect(col, row) {
             self.focus = Panel::Effects;
             self.effect_cursor = idx;
@@ -952,7 +959,7 @@ impl App {
         }
     }
 
-    pub fn add_band(&mut self) {
+    pub(crate) fn add_band(&mut self) {
         self.push_undo();
         self.send(Command::AddBand {
             band_type: self.prefs.default_band_type,
@@ -967,7 +974,7 @@ impl App {
     }
 
     /// Cycle the filter type of the selected band (`t` key).
-    pub fn cycle_band_type(&mut self) {
+    pub(crate) fn cycle_band_type(&mut self) {
         if !matches!(self.focus, Panel::Bands | Panel::Graph) {
             return;
         }
@@ -988,7 +995,7 @@ impl App {
     /// Cycle the filter slope of the selected band (`S` key): 12 → 24 → 48 → 12
     /// dB/oct. Only shelves + HP/LP have a slope; other (single-biquad) band
     /// types show a status hint instead of a no-op edit.
-    pub fn cycle_band_slope(&mut self) {
+    pub(crate) fn cycle_band_slope(&mut self) {
         if !matches!(self.focus, Panel::Bands | Panel::Graph) {
             return;
         }
@@ -1013,7 +1020,7 @@ impl App {
     /// Cycle the stereo scope of the selected band (`M` key): Stereo → Mid →
     /// Side → Stereo. Applies to every band type but is only audible on
     /// >= 2-channel streams.
-    pub fn cycle_band_scope(&mut self) {
+    pub(crate) fn cycle_band_scope(&mut self) {
         if !matches!(self.focus, Panel::Bands | Panel::Graph) {
             return;
         }
@@ -1035,7 +1042,7 @@ impl App {
     /// default parameters (tune them with `Y`), off reverts to a static band.
     /// Peaking bands only; other types show a status hint instead of a no-op
     /// edit.
-    pub fn toggle_band_dynamics(&mut self) {
+    pub(crate) fn toggle_band_dynamics(&mut self) {
         if !matches!(self.focus, Panel::Bands | Panel::Graph) {
             return;
         }
@@ -1064,7 +1071,7 @@ impl App {
     /// Solo bypasses other bands; Listen band-passes this band's region.
     /// Transient — no undo entry, never saved; suspends linear-phase while
     /// active. The daemon auto-clears it on any band-table edit.
-    pub fn cycle_band_audition(&mut self) {
+    pub(crate) fn cycle_band_audition(&mut self) {
         if !matches!(self.focus, Panel::Bands | Panel::Graph) {
             return;
         }
@@ -1086,7 +1093,7 @@ impl App {
         self.refresh_state();
     }
 
-    pub fn remove_band(&mut self) {
+    pub(crate) fn remove_band(&mut self) {
         let Some(state) = &self.state else { return };
         if state.bands.is_empty() {
             return;
@@ -1100,7 +1107,7 @@ impl App {
         }
     }
 
-    pub fn toggle_selected(&mut self) {
+    pub(crate) fn toggle_selected(&mut self) {
         match self.focus {
             Panel::Effects => {
                 let Some(state) = &self.state else { return };
@@ -1173,7 +1180,7 @@ impl App {
     }
 
     /// True if (col,row) is inside the EQ-curve panel.
-    pub fn in_eq_panel(&self, col: u16, row: u16) -> bool {
+    pub(crate) fn in_eq_panel(&self, col: u16, row: u16) -> bool {
         let p = crate::layout::panes(
             self.last_frame,
             self.prefs.show_spectrum,
@@ -1203,12 +1210,12 @@ impl App {
         best
     }
 
-    pub fn is_graph_dragging(&self) -> bool {
+    pub(crate) const fn is_graph_dragging(&self) -> bool {
         self.graph_drag.is_some()
     }
 
     /// Select the previous/next band node (Graph-panel `[` / `]`).
-    pub fn graph_select(&mut self, delta: i32) {
+    pub(crate) fn graph_select(&mut self, delta: i32) {
         let n = self.state.as_ref().map_or(0, |s| s.bands.len());
         if n == 0 {
             return;
@@ -1219,7 +1226,7 @@ impl App {
 
     /// Nudge the selected node by `d_gain` dB and/or `d_semitones` (keyboard
     /// arrows on the Graph panel). One undo step per press.
-    pub fn graph_nudge(&mut self, d_gain: f64, d_semitones: f64) {
+    pub(crate) fn graph_nudge(&mut self, d_gain: f64, d_semitones: f64) {
         let Some((i, mut freq, mut gain, q)) = self.state.as_ref().and_then(|s| {
             let i = self.band_cursor;
             s.bands.get(i).map(|b| (i, b.freq, b.gain_db, b.q))
@@ -1247,7 +1254,7 @@ impl App {
     /// Mouse press on the graph: grab the nearest node for dragging (left =
     /// freq+gain, right = Q). The undo snapshot is deferred to the first move so
     /// a click that only selects doesn't add an undo entry.
-    pub fn graph_press(&mut self, col: u16, row: u16, right: bool) {
+    pub(crate) fn graph_press(&mut self, col: u16, row: u16, right: bool) {
         let Some(plot) = self.eq_plot() else { return };
         let Some(i) = self.nearest_band(col, row, plot) else {
             return;
@@ -1264,7 +1271,7 @@ impl App {
 
     /// Mouse drag: move the grabbed node to the cursor (freq+gain), or tune its
     /// Q relative to the last row (right-drag). No-op if not dragging.
-    pub fn graph_drag_to(&mut self, col: u16, row: u16) {
+    pub(crate) fn graph_drag_to(&mut self, col: u16, row: u16) {
         let Some(plot) = self.eq_plot() else { return };
         let Some(drag) = self.graph_drag else { return };
         let i = drag.band;
@@ -1303,12 +1310,12 @@ impl App {
         self.refresh_state();
     }
 
-    pub fn graph_release(&mut self) {
+    pub(crate) const fn graph_release(&mut self) {
         self.graph_drag = None;
     }
 
     /// Mouse wheel on the graph: select the nearest node and nudge its gain.
-    pub fn graph_scroll(&mut self, col: u16, row: u16, delta: f64) {
+    pub(crate) fn graph_scroll(&mut self, col: u16, row: u16, delta: f64) {
         let Some(plot) = self.eq_plot() else { return };
         if let Some(i) = self.nearest_band(col, row, plot) {
             self.focus = Panel::Graph;
@@ -1332,8 +1339,10 @@ impl App {
     /// Compact hint for the status bar: names advanced features that are hidden
     /// (their toggle off) yet hold a non-default value, so nothing runs
     /// invisibly. `None` when every hidden feature is at its default.
-    // `slope`/`scope` are deliberately parallel feature names.
-    #[allow(clippy::similar_names)]
+    #[expect(
+        clippy::similar_names,
+        reason = "`slope`/`scope` are deliberately parallel feature names"
+    )]
     pub(crate) fn advanced_active_hint(&self) -> Option<String> {
         let s = self.state.as_ref()?;
         let dither = !self.prefs.show_dither && s.dither_bits.is_some();
@@ -1354,7 +1363,7 @@ impl App {
 
     /// Open the per-band channel-target picker (`c`) for the selected band.
     /// No-op on ≤2-channel devices (feature hidden) or with no bands.
-    pub fn begin_select_band_channels(&mut self) {
+    pub(crate) fn begin_select_band_channels(&mut self) {
         if !matches!(self.focus, Panel::Bands | Panel::Graph) || !self.show_ch() {
             return;
         }
@@ -1370,7 +1379,7 @@ impl App {
         };
     }
 
-    pub fn band_channels_move(&mut self, delta: i32) {
+    pub(crate) fn band_channels_move(&mut self, delta: i32) {
         let channels = self.state.as_ref().map_or(0, |s| s.channels);
         if let InputMode::SelectBandChannels { cursor, .. } = &mut self.mode {
             if channels == 0 {
@@ -1382,7 +1391,7 @@ impl App {
     }
 
     /// Toggle the channel under the cursor in the live mask.
-    pub fn band_channels_toggle(&mut self) {
+    pub(crate) fn band_channels_toggle(&mut self) {
         let channels = self.state.as_ref().map_or(0, |s| s.channels);
         if let InputMode::SelectBandChannels { mask, cursor, .. } = &mut self.mode {
             let c = *cursor;
@@ -1406,20 +1415,20 @@ impl App {
         }
     }
 
-    pub fn band_channels_set_all(&mut self) {
+    pub(crate) const fn band_channels_set_all(&mut self) {
         if let InputMode::SelectBandChannels { mask, .. } = &mut self.mode {
             *mask = ChannelMask::ALL;
         }
     }
 
-    pub fn band_channels_set_none(&mut self) {
+    pub(crate) const fn band_channels_set_none(&mut self) {
         if let InputMode::SelectBandChannels { mask, .. } = &mut self.mode {
             *mask = ChannelMask::NONE;
         }
     }
 
     /// Apply the edited mask to the band and close the picker (Enter).
-    pub fn band_channels_apply(&mut self) {
+    pub(crate) fn band_channels_apply(&mut self) {
         let channels = self.state.as_ref().map_or(0, |s| s.channels);
         let (index, mask) = match &self.mode {
             InputMode::SelectBandChannels { index, mask, .. } => (*index, *mask),
@@ -1445,7 +1454,7 @@ impl App {
     /// Open the per-band dynamics editor (`Y`) for the selected band. Starts
     /// from the band's current parameters, or the defaults when dynamics are
     /// off — Enter then enables them too. Peaking bands only, like the toggle.
-    pub fn begin_edit_band_dynamics(&mut self) {
+    pub(crate) fn begin_edit_band_dynamics(&mut self) {
         if !matches!(self.focus, Panel::Bands | Panel::Graph) {
             return;
         }
@@ -1464,7 +1473,7 @@ impl App {
         };
     }
 
-    pub fn band_dynamics_move(&mut self, delta: i32) {
+    pub(crate) fn band_dynamics_move(&mut self, delta: i32) {
         if let InputMode::EditBandDynamics { cursor, .. } = &mut self.mode {
             let max = DYN_FIELDS as i32 - 1;
             *cursor = (*cursor as i32 + delta).clamp(0, max) as usize;
@@ -1472,7 +1481,7 @@ impl App {
     }
 
     /// Step the parameter under the cursor in the local edit copy.
-    pub fn band_dynamics_adjust(&mut self, steps: f64) {
+    pub(crate) fn band_dynamics_adjust(&mut self, steps: f64) {
         if let InputMode::EditBandDynamics {
             dynamics, cursor, ..
         } = &mut self.mode
@@ -1482,7 +1491,7 @@ impl App {
     }
 
     /// Apply the edited parameters to the band and close the editor (Enter).
-    pub fn band_dynamics_apply(&mut self) {
+    pub(crate) fn band_dynamics_apply(&mut self) {
         let (index, dynamics) = match &self.mode {
             InputMode::EditBandDynamics {
                 index, dynamics, ..
@@ -1508,7 +1517,7 @@ impl App {
     /// Toggle a front L/R swap (`w`). If the routing is already exactly the L/R
     /// swap, clear it (back to straight passthrough); otherwise install it.
     /// Mirrors the GUI's "Swap L/R" control; available from 2 channels up.
-    pub fn toggle_swap_lr(&mut self) {
+    pub(crate) fn toggle_swap_lr(&mut self) {
         // Resolve channel count + current swap state up front so the immutable
         // borrow of `self.state` ends before we mutate via `send`. Only build
         // the swap matrix at ≥2 channels (it indexes channels 0 and 1).
@@ -1538,7 +1547,7 @@ impl App {
 
     /// Open the `.wav` impulse-response picker (`I`). Enter loads/replaces the
     /// IR; while the picker is open, `t` toggles bypass and `x` removes it.
-    pub fn open_ir_browser(&mut self) {
+    pub(crate) fn open_ir_browser(&mut self) {
         let start = std::env::var_os("HOME")
             .map(std::path::PathBuf::from)
             .filter(|p| p.is_dir())
@@ -1548,7 +1557,7 @@ impl App {
     }
 
     /// Toggle the loaded IR between enabled and bypassed (`t` in the picker).
-    pub fn browse_ir_toggle(&mut self) {
+    pub(crate) fn browse_ir_toggle(&mut self) {
         if !self.browse_is_ir() {
             return;
         }
@@ -1571,7 +1580,7 @@ impl App {
     }
 
     /// Remove the loaded IR entirely (`x` in the picker) and close the picker.
-    pub fn browse_ir_clear(&mut self) {
+    pub(crate) fn browse_ir_clear(&mut self) {
         if !self.browse_is_ir() {
             return;
         }
@@ -1589,7 +1598,7 @@ impl App {
     // ── Reference overlay / Auto-EQ ──────────────────────────────────────────
 
     /// Open the file picker to load a measurement curve (freq/dB `.txt`).
-    pub fn begin_browse_measurement(&mut self) {
+    pub(crate) fn begin_browse_measurement(&mut self) {
         let start = std::env::var_os("HOME")
             .map(std::path::PathBuf::from)
             .filter(|p| p.is_dir())
@@ -1617,7 +1626,7 @@ impl App {
     }
 
     /// Cycle the active reference target through the available options.
-    pub fn cycle_reference_target(&mut self) {
+    pub(crate) fn cycle_reference_target(&mut self) {
         let opts = self.reference.target_options();
         if opts.is_empty() {
             return;
@@ -1626,13 +1635,15 @@ impl App {
             .iter()
             .position(|(_, sel)| *sel == self.reference.target_sel)
             .unwrap_or(0);
-        let sel = opts[(idx + 1) % opts.len()].1.clone();
-        self.reference.set_target(sel);
+        let next = (idx + 1) % opts.len();
+        if let Some((_, sel)) = opts.into_iter().nth(next) {
+            self.reference.set_target(sel);
+        }
     }
 
     /// Kick off a background Auto-EQ fit (measurement → target). Needs both a
     /// target and a loaded measurement; the result lands via [`Self::pump_autoeq`].
-    pub fn run_autoeq(&mut self) {
+    pub(crate) fn run_autoeq(&mut self) {
         if self.autoeq_busy {
             return;
         }
@@ -1696,6 +1707,10 @@ impl App {
                     preamp_db: 0.0,
                     bands: Vec::new(),
                 });
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a closed receiver means the app has quit and nobody waits for the fit"
+                )]
                 let _ = tx.send(done);
             })
             .ok();
@@ -1703,7 +1718,7 @@ impl App {
 
     /// Apply any finished Auto-EQ fit (undo snapshot + `ApplyState`). Called each
     /// loop iteration, like the spectrum pump.
-    pub fn pump_autoeq(&mut self) {
+    pub(crate) fn pump_autoeq(&mut self) {
         while let Ok(o) = self.autoeq_rx.try_recv() {
             self.autoeq_busy = false;
             if o.bands.is_empty() {
@@ -1734,11 +1749,11 @@ impl App {
 
     /// Open the online browser, warming the catalog from cache on first open
     /// (the network warm-up happens on the downloader's background thread).
-    pub fn begin_squig_browse(&mut self) {
+    pub(crate) fn begin_squig_browse(&mut self) {
         if !self.dl_inited {
-            let _ = self.dl_tx.send(DlCmd::Init);
+            // Busy only while a worker is there to report back.
+            self.dl_busy = self.dl_tx.send(DlCmd::Init).is_ok();
             self.dl_inited = true;
-            self.dl_busy = true;
         }
         self.mode = InputMode::SquigBrowse {
             tab: SquigTab::Models,
@@ -1750,7 +1765,7 @@ impl App {
     /// Drain downloader events each loop iteration: catalog/status/busy updates,
     /// install a fetched measurement (and close the browser), or add a fetched
     /// target to the library.
-    pub fn pump_downloads(&mut self) {
+    pub(crate) fn pump_downloads(&mut self) {
         while let Ok(ev) = self.dl_rx.try_recv() {
             match ev {
                 DlEvent::Catalog(c) => self.catalog = Some(c),
@@ -1791,7 +1806,7 @@ impl App {
         }
     }
 
-    pub fn squig_move(&mut self, delta: i32) {
+    pub(crate) fn squig_move(&mut self, delta: i32) {
         let len = self.squig_len();
         if let InputMode::SquigBrowse { cursor, .. } = &mut self.mode {
             if len == 0 {
@@ -1803,7 +1818,7 @@ impl App {
         }
     }
 
-    pub fn squig_switch_tab(&mut self) {
+    pub(crate) const fn squig_switch_tab(&mut self) {
         if let InputMode::SquigBrowse { tab, cursor, .. } = &mut self.mode {
             *tab = match *tab {
                 SquigTab::Models => SquigTab::Targets,
@@ -1813,29 +1828,28 @@ impl App {
         }
     }
 
-    pub fn squig_query_char(&mut self, c: char) {
+    pub(crate) fn squig_query_char(&mut self, c: char) {
         if let InputMode::SquigBrowse { query, cursor, .. } = &mut self.mode {
             query.push(c);
             *cursor = 0;
         }
     }
 
-    pub fn squig_backspace(&mut self) {
+    pub(crate) fn squig_backspace(&mut self) {
         if let InputMode::SquigBrowse { query, cursor, .. } = &mut self.mode {
             query.pop();
             *cursor = 0;
         }
     }
 
-    pub fn squig_refresh(&mut self) {
-        let _ = self.dl_tx.send(DlCmd::Refresh);
-        self.dl_busy = true;
+    pub(crate) fn squig_refresh(&mut self) {
+        self.dl_busy = self.dl_tx.send(DlCmd::Refresh).is_ok();
         self.set_status("refreshing squig.link catalog…");
     }
 
     /// Fetch the selected entry: a measurement (→ active measurement) or a
     /// target curve (→ target library). The fetch runs on the worker thread.
-    pub fn squig_enter(&mut self) {
+    pub(crate) fn squig_enter(&mut self) {
         let (tab, query, cursor) = match &self.mode {
             InputMode::SquigBrowse { tab, query, cursor } => (*tab, query.clone(), *cursor),
             _ => return,
@@ -1857,8 +1871,7 @@ impl App {
         };
         if let Some(cmd) = cmd {
             let fetching_target = matches!(cmd, DlCmd::FetchTarget(_));
-            let _ = self.dl_tx.send(cmd);
-            self.dl_busy = true;
+            self.dl_busy = self.dl_tx.send(cmd).is_ok();
             self.set_status(if fetching_target {
                 "fetching target…"
             } else {
@@ -1884,17 +1897,25 @@ impl App {
 
     /// Persist the reference overlay (called on exit) so a loaded measurement +
     /// target + customizer survive a restart.
-    pub fn save_reference(&self) {
+    pub(crate) fn save_reference(&self) {
         let path = Self::reference_path();
         if let Some(parent) = path.parent() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a missing directory makes the write below fail, which is ignored for its own reason"
+            )]
             let _ = std::fs::create_dir_all(parent);
         }
         if let Ok(s) = serde_json::to_string(&self.reference.to_persisted()) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "losing the snapshot only costs the overlay at the next start"
+            )]
             let _ = std::fs::write(path, s);
         }
     }
 
-    pub fn preamp_adjust(&mut self, delta: f64) {
+    pub(crate) fn preamp_adjust(&mut self, delta: f64) {
         let current = self.state.as_ref().map_or(0.0, |s| s.preamp_db);
         let new_db = ((current + delta) * 10.0).round() / 10.0;
         let new_db = new_db.clamp(-20.0, 20.0);
@@ -1906,7 +1927,7 @@ impl App {
     }
 
     /// Cycle the output TPDF dither depth: Off → 16 → 20 → 24 → Off.
-    pub fn cycle_dither(&mut self) {
+    pub(crate) fn cycle_dither(&mut self) {
         let current = self.state.as_ref().and_then(|s| s.dither_bits);
         let next = match current {
             None => Some(16),
@@ -1922,7 +1943,7 @@ impl App {
     /// Toggle the chain-level EQ phase mode: minimum (biquads, zero latency) ↔
     /// linear (static bands rendered to one FIR — no phase rotation, adds
     /// latency; Mid/Side + dynamic bands stay minimum phase).
-    pub fn toggle_phase_mode(&mut self) {
+    pub(crate) fn toggle_phase_mode(&mut self) {
         let linear = self.state.as_ref().is_some_and(|s| s.phase_mode_linear);
         self.send(Command::SetPhaseMode { linear: !linear });
         self.set_status(if linear {
@@ -1935,7 +1956,7 @@ impl App {
 
     // ── Settings popup ─────────────────────────────────────────────────────
 
-    pub fn begin_settings(&mut self) {
+    pub(crate) fn begin_settings(&mut self) {
         let profiles = match self.query(Command::ListProfiles) {
             Some(Response::PresetList(v)) => v,
             _ => vec![],
@@ -1955,11 +1976,11 @@ impl App {
         ));
     }
 
-    pub fn settings_close(&mut self) {
+    pub(crate) fn settings_close(&mut self) {
         self.mode = InputMode::Normal;
     }
 
-    pub fn settings_set_tab(&mut self, tab: usize) {
+    pub(crate) fn settings_set_tab(&mut self, tab: usize) {
         if let InputMode::Settings(s) = &mut self.mode {
             s.tab = tab;
             s.cursor = 0;
@@ -1969,7 +1990,7 @@ impl App {
         }
     }
 
-    pub fn settings_tab_shift(&mut self, delta: i32) {
+    pub(crate) fn settings_tab_shift(&mut self, delta: i32) {
         if let InputMode::Settings(s) = &mut self.mode {
             let n = crate::settings::TABS.len() as i32;
             s.tab = ((s.tab as i32 + delta).rem_euclid(n)) as usize;
@@ -1980,7 +2001,7 @@ impl App {
         }
     }
 
-    pub fn settings_move(&mut self, delta: i32) {
+    pub(crate) fn settings_move(&mut self, delta: i32) {
         if let InputMode::Settings(s) = &mut self.mode {
             if let Some(sp) = &mut s.sub_picker {
                 let max = sp.profiles.len().saturating_sub(1) as i32;
@@ -1992,19 +2013,19 @@ impl App {
         }
     }
 
-    pub fn settings_has_text_input(&self) -> bool {
+    pub(crate) const fn settings_has_text_input(&self) -> bool {
         matches!(&self.mode, InputMode::Settings(s) if s.text_input.is_some())
     }
 
-    pub fn settings_has_confirm(&self) -> bool {
+    pub(crate) const fn settings_has_confirm(&self) -> bool {
         matches!(&self.mode, InputMode::Settings(s) if s.confirm.is_some())
     }
 
-    pub fn settings_has_sub_picker(&self) -> bool {
+    pub(crate) const fn settings_has_sub_picker(&self) -> bool {
         matches!(&self.mode, InputMode::Settings(s) if s.sub_picker.is_some())
     }
 
-    pub fn settings_text_char(&mut self, c: char) {
+    pub(crate) fn settings_text_char(&mut self, c: char) {
         if let InputMode::Settings(s) = &mut self.mode {
             if let Some(ti) = &mut s.text_input {
                 ti.insert(c);
@@ -2012,7 +2033,7 @@ impl App {
         }
     }
 
-    pub fn settings_backspace(&mut self) {
+    pub(crate) fn settings_backspace(&mut self) {
         if let InputMode::Settings(s) = &mut self.mode {
             if let Some(ti) = &mut s.text_input {
                 ti.backspace();
@@ -2020,7 +2041,7 @@ impl App {
         }
     }
 
-    pub fn settings_cursor_left(&mut self) {
+    pub(crate) fn settings_cursor_left(&mut self) {
         if let InputMode::Settings(s) = &mut self.mode {
             if let Some(ti) = &mut s.text_input {
                 ti.cursor_left();
@@ -2028,7 +2049,7 @@ impl App {
         }
     }
 
-    pub fn settings_cursor_right(&mut self) {
+    pub(crate) fn settings_cursor_right(&mut self) {
         if let InputMode::Settings(s) = &mut self.mode {
             if let Some(ti) = &mut s.text_input {
                 ti.cursor_right();
@@ -2036,13 +2057,13 @@ impl App {
         }
     }
 
-    pub fn settings_cancel_text(&mut self) {
+    pub(crate) fn settings_cancel_text(&mut self) {
         if let InputMode::Settings(s) = &mut self.mode {
             s.text_input = None;
         }
     }
 
-    pub fn settings_confirm_text(&mut self) {
+    pub(crate) fn settings_confirm_text(&mut self) {
         use crate::settings::TextPurpose;
         let (purpose, buf) = match &self.mode {
             InputMode::Settings(s) => match &s.text_input {
@@ -2071,6 +2092,10 @@ impl App {
                 let name = buf.trim().trim_end_matches(".toml").to_string();
                 if !name.is_empty() {
                     let dir = resonance_ipc::paths::user_preset_dir();
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "a missing directory comes back as the export error handled below"
+                    )]
                     let _ = std::fs::create_dir_all(&dir);
                     let path = dir.join(format!("{name}.toml"));
                     let path_str = path.to_string_lossy().to_string();
@@ -2139,6 +2164,10 @@ impl App {
                 if let Ok(n) = buf.trim().parse::<u64>() {
                     let mut cfg = resonance_ipc::tray::TrayConfig::load();
                     cfg.poll_secs = n.clamp(1, 60);
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the tray tab re-reads the file every frame, so it shows what was really kept"
+                    )]
                     let _ = cfg.save();
                 }
                 if let InputMode::Settings(s) = &mut self.mode {
@@ -2159,6 +2188,10 @@ impl App {
                 if let Some(count) = parsed {
                     let mut cfg = resonance_ipc::tray::TrayConfig::load();
                     cfg.recent_count = count;
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the tray tab re-reads the file every frame, so it shows what was really kept"
+                    )]
                     let _ = cfg.save();
                 }
                 if let InputMode::Settings(s) = &mut self.mode {
@@ -2187,7 +2220,7 @@ impl App {
         }
     }
 
-    pub fn settings_confirm_yes(&mut self) {
+    pub(crate) fn settings_confirm_yes(&mut self) {
         let action = match &self.mode {
             InputMode::Settings(s) => s.confirm.clone(),
             _ => return,
@@ -2203,19 +2236,19 @@ impl App {
         }
     }
 
-    pub fn settings_confirm_no(&mut self) {
+    pub(crate) fn settings_confirm_no(&mut self) {
         if let InputMode::Settings(s) = &mut self.mode {
             s.confirm = None;
         }
     }
 
-    pub fn settings_close_sub_picker(&mut self) {
+    pub(crate) fn settings_close_sub_picker(&mut self) {
         if let InputMode::Settings(s) = &mut self.mode {
             s.sub_picker = None;
         }
     }
 
-    pub fn settings_sub_picker_confirm(&mut self) {
+    pub(crate) fn settings_sub_picker_confirm(&mut self) {
         let (profile, for_sink) = match &self.mode {
             InputMode::Settings(s) => match &s.sub_picker {
                 Some(sp) => (sp.profiles.get(sp.cursor).cloned(), sp.for_sink.clone()),
@@ -2240,7 +2273,7 @@ impl App {
         }
     }
 
-    pub fn settings_enter(&mut self) {
+    pub(crate) fn settings_enter(&mut self) {
         let tab = match &self.mode {
             InputMode::Settings(s) => s.tab,
             _ => return,
@@ -2301,7 +2334,7 @@ impl App {
 
     /// Adjust the value under the settings cursor by a direction (`±1`). Only the
     /// Reference tab's customizer rows respond; `+`/`-` are no-ops elsewhere.
-    pub fn settings_adjust(&mut self, dir: f64) {
+    pub(crate) fn settings_adjust(&mut self, dir: f64) {
         let (tab, cursor) = match &self.mode {
             InputMode::Settings(s) => (s.tab, s.cursor),
             _ => return,
@@ -2528,7 +2561,7 @@ impl App {
         }
     }
 
-    pub fn settings_key_n(&mut self) {
+    pub(crate) fn settings_key_n(&mut self) {
         use crate::settings::{TextInput, TextPurpose};
         if let InputMode::Settings(s) = &mut self.mode {
             if s.tab == 0 {
@@ -2538,7 +2571,7 @@ impl App {
     }
 
     /// Export the current chain to a `.toml` file in the preset library.
-    pub fn settings_key_e(&mut self) {
+    pub(crate) fn settings_key_e(&mut self) {
         use crate::settings::{TextInput, TextPurpose};
         if let InputMode::Settings(s) = &mut self.mode {
             if s.tab == 0 {
@@ -2551,7 +2584,7 @@ impl App {
         }
     }
 
-    pub fn settings_key_r(&mut self) {
+    pub(crate) fn settings_key_r(&mut self) {
         use crate::settings::{TextInput, TextPurpose};
         let name = match &self.mode {
             InputMode::Settings(s) if s.tab == 0 => s.profiles.get(s.cursor).cloned(),
@@ -2568,7 +2601,7 @@ impl App {
         }
     }
 
-    pub fn settings_key_d(&mut self) {
+    pub(crate) fn settings_key_d(&mut self) {
         let tab = match &self.mode {
             InputMode::Settings(s) => s.tab,
             _ => return,
@@ -2614,7 +2647,7 @@ impl App {
         }
     }
 
-    pub fn settings_key_m(&mut self) {
+    pub(crate) fn settings_key_m(&mut self) {
         let tab = match &self.mode {
             InputMode::Settings(s) => s.tab,
             _ => return,
@@ -2680,7 +2713,7 @@ impl App {
 /// the shared `FxEffectId::label()` "Dynamic Boost" would not). One entry per
 /// `FxEffectId::ALL` variant, in chain order — the array length drives the
 /// effects column's row count, so a new effect appears here and renders.
-pub const EFFECT_NAMES: [&str; FxEffectId::ALL.len()] = [
+pub(crate) const EFFECT_NAMES: [&str; FxEffectId::ALL.len()] = [
     "Fidelity",
     "Ambience",
     "Surround",
@@ -2689,20 +2722,24 @@ pub const EFFECT_NAMES: [&str; FxEffectId::ALL.len()] = [
     "Crossfeed",
 ];
 
-pub fn fx_effect_at(idx: usize) -> FxEffectId {
+#[expect(
+    clippy::indexing_slicing,
+    reason = "`ALL` is a non-empty const array and the index is capped at its last element"
+)]
+pub(crate) fn fx_effect_at(idx: usize) -> FxEffectId {
     FxEffectId::ALL[idx.min(FxEffectId::ALL.len() - 1)]
 }
 
 /// Minimum intensity for an effect: Surround and Bass are bipolar (−1), others 0.
-pub fn fx_min(idx: usize) -> f64 {
+pub(crate) fn fx_min(idx: usize) -> f64 {
     fx_effect_at(idx).min()
 }
 
-pub fn fx_intensity(state: &DaemonState, idx: usize) -> f64 {
+pub(crate) fn fx_intensity(state: &DaemonState, idx: usize) -> f64 {
     state.effects.get(fx_effect_at(idx)).0
 }
 
-pub fn fx_enabled(state: &DaemonState, idx: usize) -> bool {
+pub(crate) fn fx_enabled(state: &DaemonState, idx: usize) -> bool {
     state.effects.get(fx_effect_at(idx)).1
 }
 

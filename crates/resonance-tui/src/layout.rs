@@ -6,7 +6,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use std::rc::Rc;
 
 /// Top-level panel rectangles (outer, i.e. including borders).
-pub struct Panes {
+pub(crate) struct Panes {
     pub status: Rect,
     pub eq: Rect,
     pub spectrum: Rect,
@@ -26,13 +26,13 @@ pub struct Panes {
 /// it takes the lion's share of the height and grows with the window. The
 /// spectrum is a fixed strip that collapses to nothing when `show_spectrum` is
 /// off, handing its rows to the graph.
-pub fn panes(area: Rect, show_spectrum: bool, show_apps: bool, show_sinks: bool) -> Panes {
+pub(crate) fn panes(area: Rect, show_spectrum: bool, show_apps: bool, show_sinks: bool) -> Panes {
     let spectrum_h = if show_spectrum { 13 } else { 0 };
     // Applications + Outputs share one fixed bordered row below the controls,
     // split side-by-side when both are shown (so two volume panels cost the same
     // vertical space as one) and collapsing to nothing when neither is.
     let extras_h = if show_apps || show_sinks { 7 } else { 0 };
-    let v = Layout::vertical([
+    let [status, eq, spectrum, controls, extras, footer] = Layout::vertical([
         Constraint::Length(1),          // status
         Constraint::Fill(3),            // EQ curve — the hero
         Constraint::Length(spectrum_h), // spectrum (0 = hidden)
@@ -40,38 +40,40 @@ pub fn panes(area: Rect, show_spectrum: bool, show_apps: bool, show_sinks: bool)
         Constraint::Length(extras_h),   // applications | outputs (0 = hidden)
         Constraint::Length(1),          // footer
     ])
-    .split(area);
+    .areas(area);
 
     // Bands on the left (wide), effects on the right (narrow).
-    let bottom =
-        Layout::horizontal([Constraint::Percentage(72), Constraint::Percentage(28)]).split(v[3]);
+    let [bands, effects] =
+        Layout::horizontal([Constraint::Percentage(72), Constraint::Percentage(28)])
+            .areas(controls);
 
     // Split the extras row: both → side-by-side halves; one → full width.
     let (apps, sinks) = match (show_apps, show_sinks) {
         (true, true) => {
-            let e = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
-                .split(v[4]);
-            (e[0], e[1])
+            let [apps, sinks] =
+                Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
+                    .areas(extras);
+            (apps, sinks)
         }
-        (true, false) => (v[4], Rect::default()),
-        (false, true) => (Rect::default(), v[4]),
+        (true, false) => (extras, Rect::default()),
+        (false, true) => (Rect::default(), extras),
         (false, false) => (Rect::default(), Rect::default()),
     };
 
     Panes {
-        status: v[0],
-        eq: v[1],
-        spectrum: v[2],
-        bands: bottom[0],
-        effects: bottom[1],
+        status,
+        eq,
+        spectrum,
+        effects,
+        bands,
         apps,
         sinks,
-        footer: v[5],
+        footer,
     }
 }
 
 /// Inner area of a bordered block (1-cell border on each side).
-pub fn block_inner(area: Rect) -> Rect {
+pub(crate) const fn block_inner(area: Rect) -> Rect {
     Rect::new(
         area.x.saturating_add(1),
         area.y.saturating_add(1),
@@ -81,13 +83,13 @@ pub fn block_inner(area: Rect) -> Rect {
 }
 
 /// Evenly-distributed row rectangles for the vertical effects column.
-pub fn effect_rows(inner: Rect, n: usize) -> Rc<[Rect]> {
+pub(crate) fn effect_rows(inner: Rect, n: usize) -> Rc<[Rect]> {
     let constraints = vec![Constraint::Ratio(1, n as u32); n];
     Layout::vertical(constraints).split(inner)
 }
 
 /// Whether the band table is wide enough to show full filter-type names.
-pub fn band_type_full(width: u16) -> bool {
+pub(crate) const fn band_type_full(width: u16) -> bool {
     width >= 46
 }
 
@@ -100,7 +102,7 @@ pub fn band_type_full(width: u16) -> bool {
 /// (0=#, 1=Type, 2=Freq, 3=Gain, 4=Q, 5=spacer, 6=Enable). When `show_ch` the
 /// Ch column is rect 7 and the gain bar follows it; otherwise the gain bar is
 /// rect 7. The bar is always the last rect.
-pub fn band_columns(row: Rect, show_ch: bool) -> Rc<[Rect]> {
+pub(crate) fn band_columns(row: Rect, show_ch: bool) -> Rc<[Rect]> {
     // Type column also carries the filter slope for shelf/HP/LP bands
     // (e.g. "LS 48" abbreviated, "Low Shelf 48dB" full) plus an optional stereo
     // scope tag (M/S) for mid/side bands, so it is a little wider than the bare
@@ -123,7 +125,7 @@ pub fn band_columns(row: Rect, show_ch: bool) -> Rc<[Rect]> {
 }
 
 /// First band scroll offset so the cursor stays visible.
-pub fn band_scroll_offset(cursor: usize, n: usize, visible: usize) -> usize {
+pub(crate) fn band_scroll_offset(cursor: usize, n: usize, visible: usize) -> usize {
     if visible == 0 || n <= visible {
         0
     } else if cursor >= visible {
@@ -134,7 +136,7 @@ pub fn band_scroll_offset(cursor: usize, n: usize, visible: usize) -> usize {
 }
 
 /// True if (col,row) is inside a rectangle.
-pub fn hit(area: Rect, col: u16, row: u16) -> bool {
+pub(crate) const fn hit(area: Rect, col: u16, row: u16) -> bool {
     col >= area.x && col < area.x + area.width && row >= area.y && row < area.y + area.height
 }
 
@@ -142,11 +144,11 @@ pub fn hit(area: Rect, col: u16, row: u16) -> bool {
 
 /// Half-range of the EQ-curve dB axis. Must match `ui::DB_RANGE` (the Chart's
 /// y bounds are ±this), so pixel↔gain mapping lines up with the rendered curve.
-pub const GRAPH_DB_RANGE: f64 = 18.0;
+pub(crate) const GRAPH_DB_RANGE: f64 = 18.0;
 
 /// Log10 frequency bounds of the EQ curve's x-axis (20 Hz – 20 kHz), matching
 /// `curve::x_axis_ticks()` so mapped positions line up with the rendered chart.
-pub fn graph_log_range() -> (f64, f64) {
+pub(crate) fn graph_log_range() -> (f64, f64) {
     (20f64.log10(), 20000f64.log10())
 }
 
@@ -155,7 +157,7 @@ pub fn graph_log_range() -> (f64, f64) {
 /// y-axis labels+line on the left and the x-axis line+labels at the bottom.
 /// Best-effort (our y labels are 3 chars wide, +1 axis column; 2 bottom rows);
 /// click/drag uses nearest-node selection, so a 1-cell offset stays usable.
-pub fn eq_plot_area(eq: Rect) -> Rect {
+pub(crate) const fn eq_plot_area(eq: Rect) -> Rect {
     const LEFT: u16 = 4; // 3-char y labels ("-18"/" 0"/"+18") + axis column
     const BOTTOM: u16 = 2; // x-axis line row + label row
     let inner = block_inner(eq);
@@ -169,7 +171,7 @@ pub fn eq_plot_area(eq: Rect) -> Rect {
 
 /// Map a cell (col,row) inside the plot to (freq Hz, gain dB), clamped to the
 /// visible ranges.
-pub fn graph_pixel_to_data(plot: Rect, col: u16, row: u16) -> (f64, f64) {
+pub(crate) fn graph_pixel_to_data(plot: Rect, col: u16, row: u16) -> (f64, f64) {
     let (lmin, lmax) = graph_log_range();
     let w = f64::from(plot.width.max(2) - 1);
     let h = f64::from(plot.height.max(2) - 1);
@@ -181,7 +183,7 @@ pub fn graph_pixel_to_data(plot: Rect, col: u16, row: u16) -> (f64, f64) {
 }
 
 /// Column where a band node at `freq` is drawn within the plot.
-pub fn graph_node_col(plot: Rect, freq: f64) -> u16 {
+pub(crate) fn graph_node_col(plot: Rect, freq: f64) -> u16 {
     let (lmin, lmax) = graph_log_range();
     let w = f64::from(plot.width.max(2) - 1);
     let t = ((freq.clamp(20.0, 20000.0).log10() - lmin) / (lmax - lmin)).clamp(0.0, 1.0);
@@ -189,7 +191,7 @@ pub fn graph_node_col(plot: Rect, freq: f64) -> u16 {
 }
 
 /// Row where a band node at `gain` is drawn within the plot.
-pub fn graph_node_row(plot: Rect, gain: f64) -> u16 {
+pub(crate) fn graph_node_row(plot: Rect, gain: f64) -> u16 {
     let h = f64::from(plot.height.max(2) - 1);
     let t = ((GRAPH_DB_RANGE - gain.clamp(-GRAPH_DB_RANGE, GRAPH_DB_RANGE))
         / (2.0 * GRAPH_DB_RANGE))
