@@ -12,6 +12,11 @@
 //! routes incoming samples into an SPSC ring buffer for the DSP/output
 //! thread to consume — same contract the cpal input had before.
 
+#![expect(
+    unsafe_code,
+    reason = "the IOProc and its registration are raw CoreAudio HAL calls, which have no safe wrapper"
+)]
+
 use anyhow::{Result, anyhow};
 use objc2_core_audio::{
     AudioDeviceCreateIOProcID, AudioDeviceDestroyIOProcID, AudioDeviceIOProcID, AudioDeviceStart,
@@ -42,7 +47,7 @@ const MAX_CHANNELS: usize = 64;
 
 /// Owns an active `AudioDeviceIOProc` on the aggregate device. Drop
 /// stops the device and unregisters the `IOProc` so the HAL forgets us.
-pub struct HalInputStream {
+pub(super) struct HalInputStream {
     device_id: AudioObjectID,
     io_proc_id: AudioDeviceIOProcID,
     // Boxed state is kept on the heap so the raw pointer the IOProc
@@ -50,16 +55,16 @@ pub struct HalInputStream {
     // the struct around.
     _state: Box<IoState>,
     /// Total number of `IOProc` invocations — bumped from the audio thread.
-    pub callback_count: Arc<AtomicU64>,
+    pub(super) callback_count: Arc<AtomicU64>,
     /// `IOProc` invocations whose input buffer contained at least one
     /// non-zero sample — distinguishes "tap silent" from "tap not firing".
-    pub nonzero_blocks: Arc<AtomicU64>,
+    pub(super) nonzero_blocks: Arc<AtomicU64>,
     /// The tap's capture sample rate (Hz). Surfaced so the supervisor can report
     /// it for `status` (and tell whether the `IOProc` is resampling).
-    pub capture_rate: f64,
+    pub(super) capture_rate: f64,
     /// The tap's capture channel count — the bound device stream's width. The
     /// DSP chain and the output device run at this width.
-    pub capture_channels: usize,
+    pub(super) capture_channels: usize,
 }
 
 struct IoState {
@@ -90,7 +95,7 @@ impl HalInputStream {
     /// runs at. The `IOProc` resamples the tap's capture rate to this rate before
     /// pushing into the ring, so capture/playback rate mismatches (BT codecs,
     /// 44.1 kHz DACs) don't shift pitch.
-    pub fn open(
+    pub(super) fn open(
         device_id: AudioObjectID,
         ring_tx: rtrb::Producer<f32>,
         output_rate: f64,
@@ -142,7 +147,7 @@ impl HalInputStream {
                 device_id,
                 Some(io_proc),
                 state_ptr.cast::<c_void>(),
-                NonNull::new(std::ptr::from_mut(&mut proc_id)).unwrap(),
+                NonNull::from(&mut proc_id),
             )
         };
         if status != 0 || proc_id.is_none() {
@@ -156,6 +161,8 @@ impl HalInputStream {
         let status = unsafe { AudioDeviceStart(device_id, proc_id) };
         if status != 0 {
             // Best-effort cleanup: destroy the IOProcID we just created.
+            // SAFETY: proc_id was registered on device_id above and never started, so
+            // nothing is running it, and it is not used after this.
             unsafe {
                 let _ = AudioDeviceDestroyIOProcID(device_id, proc_id);
             }
@@ -209,6 +216,8 @@ impl Drop for HalInputStream {
 // The HAL holds its own internal locks; AudioDeviceStop is sync and waits
 // for the in-flight IOProc to drain before returning.
 unsafe impl Send for HalInputStream {}
+// SAFETY: `&HalInputStream` exposes only atomics and plain numbers; the IoState the
+// audio thread mutates is private and never read through the struct.
 unsafe impl Sync for HalInputStream {}
 
 /// The raw HAL `IOProc`. Called from a real-time audio thread owned by the
@@ -235,6 +244,8 @@ unsafe extern "C-unwind" fn io_proc(
     let state = unsafe { &mut *(in_client_data.cast::<IoState>()) };
     state.callback_count.fetch_add(1, Ordering::Relaxed);
 
+    // SAFETY: the HAL passes a valid AudioBufferList that outlives this call and that
+    // nothing writes while the IOProc reads it.
     let bufs = unsafe { in_input_data.as_ref() };
     if bufs.mNumberBuffers == 0 {
         return 0;
@@ -253,6 +264,7 @@ unsafe extern "C-unwind" fn io_proc(
 
     if is_planar {
         // Planar: one AudioBuffer per channel, each carrying `frames` mono f32.
+        // SAFETY: mNumberBuffers was checked to be non-zero, so the first entry exists.
         let b0 = unsafe { &*mbuf_ptr };
         if b0.mData.is_null() {
             return 0;
@@ -262,6 +274,7 @@ unsafe extern "C-unwind" fn io_proc(
         // Build the channel planes on the stack — no heap alloc on the RT thread.
         let mut planes: [&[f32]; MAX_CHANNELS] = [&[]; MAX_CHANNELS];
         for (c, plane) in planes.iter_mut().enumerate().take(nbuf) {
+            // SAFETY: c < nbuf <= mNumberBuffers, so the entry is inside the HAL's list.
             let b = unsafe { &*mbuf_ptr.add(c) };
             if !b.mData.is_null() {
                 let fc = (b.mDataByteSize as usize) / std::mem::size_of::<f32>();
@@ -274,17 +287,15 @@ unsafe extern "C-unwind" fn io_proc(
         if nbuf == 1 && channels > 1 {
             // Mono device feeding a wider chain: duplicate the single plane
             // across every channel so channels 1.. aren't silent.
-            for f in 0..frames {
-                let v = planes[0].get(f).copied().unwrap_or(0.0);
-                for c in 0..channels {
-                    scratch[f * channels + c] = v;
-                }
+            for (frame, &v) in scratch.chunks_exact_mut(channels).zip(planes[0]) {
+                frame.fill(v);
             }
         } else {
-            interleave_planes(&planes[..channels], frames, channels, scratch);
+            interleave_planes(&planes, frames, channels, scratch);
         }
     } else {
         // Interleaved: a single AudioBuffer with `channels * frames` samples.
+        // SAFETY: mNumberBuffers was checked to be non-zero, so the first entry exists.
         let b0 = unsafe { &*mbuf_ptr };
         if b0.mData.is_null() {
             return 0;
@@ -315,6 +326,10 @@ unsafe extern "C-unwind" fn io_proc(
         ..
     } = state;
     for &s in resampler.process(in_scratch) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a full ring means the output stalled, and the RT thread can only drop the sample"
+        )]
         let _ = ring_tx.push(s);
     }
 
@@ -326,9 +341,9 @@ unsafe extern "C-unwind" fn io_proc(
 /// silence. Pure over the given slices, so it is both unit-testable and callable
 /// from the RT `IOProc` with a stack-built plane array (no allocation).
 fn interleave_planes(planes: &[&[f32]], frames: usize, channels: usize, out: &mut [f32]) {
-    for f in 0..frames {
-        for c in 0..channels {
-            out[f * channels + c] = planes.get(c).and_then(|p| p.get(f)).copied().unwrap_or(0.0);
+    for (f, frame) in out.chunks_exact_mut(channels).take(frames).enumerate() {
+        for (c, sample) in frame.iter_mut().enumerate() {
+            *sample = planes.get(c).and_then(|p| p.get(f)).copied().unwrap_or(0.0);
         }
     }
 }
@@ -343,9 +358,9 @@ fn reinterleave(
     frames: usize,
     out: &mut [f32],
 ) {
-    for f in 0..frames {
-        for c in 0..dst_channels {
-            out[f * dst_channels + c] = if c < src_channels {
+    for (f, frame) in out.chunks_exact_mut(dst_channels).take(frames).enumerate() {
+        for (c, sample) in frame.iter_mut().enumerate() {
+            *sample = if c < src_channels {
                 src.get(f * src_channels + c).copied().unwrap_or(0.0)
             } else {
                 0.0
@@ -374,14 +389,16 @@ fn query_input_format(device_id: AudioObjectID) -> Result<AudioStreamBasicDescri
         mReserved: 0,
     };
     let mut size = std::mem::size_of::<AudioStreamBasicDescription>() as u32;
+    // SAFETY: addr/size/asbd are stack values valid for the call; `size` is the width
+    // of asbd, and every bit pattern is a valid AudioStreamBasicDescription.
     let status = unsafe {
         AudioObjectGetPropertyData(
             device_id,
-            NonNull::new(std::ptr::from_mut(&mut addr)).unwrap(),
+            NonNull::from(&mut addr),
             0,
             std::ptr::null(),
-            NonNull::new(std::ptr::from_mut(&mut size)).unwrap(),
-            NonNull::new(std::ptr::from_mut(&mut asbd).cast::<c_void>()).unwrap(),
+            NonNull::from(&mut size),
+            NonNull::from(&mut asbd).cast::<c_void>(),
         )
     };
     if status != 0 {
