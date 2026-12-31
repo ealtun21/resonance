@@ -27,6 +27,9 @@ anyhow = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+
+# The pidfile lock and the liveness probe.
+[target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
 # ── Linux backend (PipeWire) ──────────────────────────────────────────────────
