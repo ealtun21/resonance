@@ -191,7 +191,9 @@ fn route_snapshot(chain: &ProcessorChain) -> (u32, [f64; MAX_ROUTE * MAX_ROUTE])
                 && !m.is_identity() =>
         {
             let d = m.in_ch();
-            gains[..d * d].copy_from_slice(m.gains());
+            for (dst, src) in gains.iter_mut().zip(m.gains()) {
+                *dst = *src;
+            }
             (d as u32, gains)
         }
         _ => (0, gains),
@@ -209,7 +211,7 @@ fn route_matrix(
     if d == 0 || d != channels || d > MAX_ROUTE {
         return None;
     }
-    ChannelMatrix::new(d, d, route_gains[..d * d].to_vec())
+    ChannelMatrix::new(d, d, route_gains.get(..d * d)?.to_vec())
 }
 
 /// APO → daemon telemetry (meters + spectrum). Written by the APO worker thread
@@ -492,17 +494,7 @@ impl ChainSnapshot {
             return false; // band added/removed — rebuild
         }
         for (slot, f) in chain.filters.iter_mut().zip(self.filters.iter()).take(n) {
-            // update() recomputes coefficients but keeps the biquad's running
-            // state, so coefficient changes are click-free.
-            let _ = slot.update(
-                filter_type_from_u32(f.kind),
-                f.freq,
-                f.gain_db,
-                f.q,
-                sample_rate,
-            );
-            let _ = slot.set_slope(f.slope_db_oct as u8, sample_rate);
-            let _ = slot.set_dynamics(snapshot_dynamics(f), sample_rate);
+            retune(slot, f, sample_rate);
             slot.scope = scope_from_u32(f.scope);
             slot.enabled = f.enabled != 0;
             // Per-channel target is plain state (no coefficient/history impact).
@@ -510,6 +502,25 @@ impl ChainSnapshot {
         }
         true
     }
+}
+
+/// Update one live band from its snapshot. `update()` recomputes coefficients but
+/// keeps the biquad's running state, so coefficient changes are click-free.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "a band whose new parameters are not realisable at this rate keeps its last good \
+              coefficients; there is nothing better to do with live audio"
+)]
+fn retune(slot: &mut ApoFilter, f: &FilterSnapshot, sample_rate: f64) {
+    let _ = slot.update(
+        filter_type_from_u32(f.kind),
+        f.freq,
+        f.gain_db,
+        f.q,
+        sample_rate,
+    );
+    let _ = slot.set_slope(f.slope_db_oct as u8, sample_rate);
+    let _ = slot.set_dynamics(snapshot_dynamics(f), sample_rate);
 }
 
 /// The dynamic-EQ params carried by a filter snapshot, `None` when unset.
@@ -525,7 +536,7 @@ pub fn snapshot_dynamics(f: &FilterSnapshot) -> Option<DynParams> {
 
 /// Stable `BandScope` → `u32` mapping for the shared block (must round-trip).
 #[must_use]
-pub fn scope_to_u32(s: BandScope) -> u32 {
+pub const fn scope_to_u32(s: BandScope) -> u32 {
     match s {
         BandScope::Stereo => 0,
         BandScope::Mid => 1,
@@ -535,7 +546,7 @@ pub fn scope_to_u32(s: BandScope) -> u32 {
 
 /// Inverse of [`scope_to_u32`]; unknown values fall back to `Stereo`.
 #[must_use]
-pub fn scope_from_u32(v: u32) -> BandScope {
+pub const fn scope_from_u32(v: u32) -> BandScope {
     match v {
         1 => BandScope::Mid,
         2 => BandScope::Side,
@@ -545,7 +556,7 @@ pub fn scope_from_u32(v: u32) -> BandScope {
 
 /// Stable `FilterType` → `u32` mapping for the shared block (must round-trip).
 #[must_use]
-pub fn filter_type_to_u32(t: FilterType) -> u32 {
+pub const fn filter_type_to_u32(t: FilterType) -> u32 {
     match t {
         FilterType::Peaking => 0,
         FilterType::LowShelf => 1,
@@ -566,7 +577,7 @@ pub fn filter_type_to_u32(t: FilterType) -> u32 {
 
 /// Inverse of [`filter_type_to_u32`]; unknown values fall back to `Peaking`.
 #[must_use]
-pub fn filter_type_from_u32(v: u32) -> FilterType {
+pub const fn filter_type_from_u32(v: u32) -> FilterType {
     match v {
         1 => FilterType::LowShelf,
         2 => FilterType::LowShelf12Db,
@@ -712,13 +723,68 @@ pub fn read_ir_blob(path: &Path) -> Option<(u32, resonance_dsp::convolution::IrD
     ))
 }
 
+/// The only place that turns mapped or file bytes into the `#[repr(C)]` types.
+#[expect(
+    unsafe_code,
+    reason = "a memory map and the repr(C) block inside it can only be reached through raw pointers"
+)]
+mod raw {
+    use std::io;
+
+    use super::{ChainSnapshot, STATE_SIZE, SharedState};
+
+    /// A writable mapping that is always at least [`STATE_SIZE`] bytes long.
+    pub(super) struct Mapping(memmap2::MmapMut);
+
+    impl Mapping {
+        /// Size `file` to [`STATE_SIZE`] and map it read-write.
+        pub(super) fn new(file: &std::fs::File) -> io::Result<Self> {
+            file.set_len(STATE_SIZE as u64)?;
+            // SAFETY: the file was just sized to STATE_SIZE and nothing in this project ever
+            // truncates it, so the mapped pages stay backed. The other process may write them at
+            // any time; the seqlocks and atomics in SharedState are the protocol for that.
+            let map = unsafe { memmap2::MmapMut::map_mut(file)? };
+            Ok(Self(map))
+        }
+
+        #[expect(
+            clippy::cast_ptr_alignment,
+            reason = "a mapping starts on a page boundary, above SharedState's alignment"
+        )]
+        pub(super) fn state(&self) -> &SharedState {
+            // SAFETY: the map is page-aligned and STATE_SIZE bytes long (see `new`), it lives as
+            // long as `self`, and SharedState is repr(C) integers and floats, so every byte
+            // pattern is a valid value.
+            unsafe { &*self.0.as_ptr().cast::<SharedState>() }
+        }
+
+        #[expect(
+            clippy::cast_ptr_alignment,
+            reason = "a mapping starts on a page boundary, above SharedState's alignment"
+        )]
+        pub(super) fn state_mut(&mut self) -> &mut SharedState {
+            // SAFETY: as in `state`; `&mut self` makes this the only reference in this process.
+            // The other process is kept out of a half-written region by the seqlocks.
+            unsafe { &mut *self.0.as_mut_ptr().cast::<SharedState>() }
+        }
+    }
+
+    /// Copy a [`ChainSnapshot`] out of `buf` at byte offset `off`; `None` if it does not fit.
+    pub(super) fn chain_snapshot_at(buf: &[u8], off: usize) -> Option<ChainSnapshot> {
+        let bytes = buf.get(off..)?.get(..size_of::<ChainSnapshot>())?;
+        // SAFETY: `bytes` is exactly one ChainSnapshot long, the read is unaligned, and the type
+        // is repr(C) + Copy integers and floats, so every byte pattern is a valid value.
+        Some(unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast::<ChainSnapshot>()) })
+    }
+}
+
 /// The shared file, mapped read-write by both the daemon and the APO.
 ///
 /// Two independent seqlock regions: the daemon owns the chain `snapshot`
 /// (writes / the APO reads), the APO owns `telemetry` (writes / the daemon
 /// reads). The daemon owns the `telemetry_enabled` gate.
 pub struct SharedFile {
-    mmap: memmap2::MmapMut,
+    map: raw::Mapping,
     /// Writer-side IR sidecar tracking (daemon only): the `Arc` identity of the
     /// last IR written to the blob, and the generation stamped on it. `0` ptr =
     /// none written this session.
@@ -737,8 +803,6 @@ impl SharedFile {
     /// Returns an [`io::Error`] if the parent directory cannot be created, the
     /// file cannot be opened, it cannot be sized to [`STATE_SIZE`], or the
     /// memory map fails.
-    // mmap base is page-aligned, exceeding SharedState's alignment.
-    #[allow(clippy::cast_ptr_alignment)]
     pub fn open(path: &Path) -> io::Result<Self> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -749,24 +813,21 @@ impl SharedFile {
             .create(true)
             .truncate(false)
             .open(path)?;
-        file.set_len(STATE_SIZE as u64)?;
-        // SAFETY: file is sized to STATE_SIZE and owned for the map's lifetime.
-        let mmap = unsafe { memmap2::MmapMut::map_mut(&file)? };
+        let map = raw::Mapping::new(&file)?;
         // Seed the IR generation from wall time so a daemon restart never
         // reuses a previous session's stamp with different blob contents.
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(1, |d| (d.as_secs() as u32) | 1);
-        let this = Self {
-            mmap,
+        let mut this = Self {
+            map,
             last_ir_ptr: 0,
             ir_generation: seed,
             ir_path: ir_path_for(path),
         };
-        // SAFETY: map is STATE_SIZE bytes; SharedState is repr(C).
-        let st = unsafe { &*this.mmap.as_ptr().cast::<SharedState>() };
+        let st = this.state();
         if st.magic != STATE_MAGIC || st.version != STATE_VERSION {
-            let st = unsafe { &mut *(this.mmap.as_ptr() as *mut SharedState) };
+            let st = this.state_mut();
             st.magic = STATE_MAGIC;
             st.version = STATE_VERSION;
             st.generation.store(0, Ordering::Release);
@@ -790,19 +851,12 @@ impl SharedFile {
         Ok(this)
     }
 
-    // mmap base is page-aligned, exceeding SharedState's alignment.
-    #[allow(clippy::cast_ptr_alignment)]
     fn state(&self) -> &SharedState {
-        // SAFETY: map is STATE_SIZE bytes; SharedState is repr(C).
-        unsafe { &*self.mmap.as_ptr().cast::<SharedState>() }
+        self.map.state()
     }
 
-    // mmap base is page-aligned, exceeding SharedState's alignment.
-    #[allow(clippy::mut_from_ref, clippy::cast_ptr_alignment)]
-    fn state_mut(&self) -> &mut SharedState {
-        // SAFETY: map is STATE_SIZE bytes; SharedState is repr(C). Field-level
-        // seqlocks/atomics guard concurrent access across processes.
-        unsafe { &mut *(self.mmap.as_ptr() as *mut SharedState) }
+    fn state_mut(&mut self) -> &mut SharedState {
+        self.map.state_mut()
     }
 
     // ---- chain snapshot: daemon writes, APO reads ----
@@ -916,7 +970,7 @@ impl SharedFile {
 
     /// APO worker thread: publish meters + spectrum under the telemetry seqlock.
     pub fn write_telemetry(
-        &self,
+        &mut self,
         in_peak: f32,
         out_peak: f32,
         in_rms: f32,
@@ -977,18 +1031,24 @@ pub type ApoStateWriter = SharedFile;
 
 #[inline]
 fn read_u32(buf: &[u8], off: usize) -> Option<u32> {
-    buf.get(off..off + 4)
-        .map(|b| u32::from_ne_bytes(b.try_into().unwrap()))
+    buf.get(off..)?
+        .first_chunk()
+        .copied()
+        .map(u32::from_ne_bytes)
 }
 #[inline]
 fn read_u64(buf: &[u8], off: usize) -> Option<u64> {
-    buf.get(off..off + 8)
-        .map(|b| u64::from_ne_bytes(b.try_into().unwrap()))
+    buf.get(off..)?
+        .first_chunk()
+        .copied()
+        .map(u64::from_ne_bytes)
 }
 #[inline]
 fn read_f32(buf: &[u8], off: usize) -> Option<f32> {
-    buf.get(off..off + 4)
-        .map(|b| f32::from_ne_bytes(b.try_into().unwrap()))
+    buf.get(off..)?
+        .first_chunk()
+        .copied()
+        .map(f32::from_ne_bytes)
 }
 
 /// Fresh read of the daemon's chain snapshot + telemetry gate (generation,
@@ -1017,10 +1077,7 @@ pub fn read_chain_fresh(path: &Path) -> Option<(u64, ChainSnapshot, bool)> {
         if g1 & 1 != 0 {
             continue; // writer mid-update
         }
-        // SAFETY: ChainSnapshot is repr(C) + Copy with no padding-sensitive
-        // invariants; read unaligned from the heap buffer at its field offset.
-        let snap =
-            unsafe { std::ptr::read_unaligned(b1.as_ptr().add(snap_off).cast::<ChainSnapshot>()) };
+        let snap = raw::chain_snapshot_at(&b1, snap_off)?;
         let gate = read_u32(&b1, gate_off)? != 0;
         // Confirm the generation didn't change across the copy (no torn read).
         let g2 = read_u64(&std::fs::read(path).ok()?, gen_off)?;
@@ -1045,7 +1102,7 @@ pub fn unix_ms() -> u64 {
 /// A zero stamp means "daemon has not beaten yet" and is NOT judged here (the APO's silence
 /// window covers it).
 #[must_use]
-pub fn heartbeat_stamp_is_old(stamp: u64, now_ms: u64, max_age_ms: u64) -> bool {
+pub const fn heartbeat_stamp_is_old(stamp: u64, now_ms: u64, max_age_ms: u64) -> bool {
     stamp != 0 && now_ms.abs_diff(stamp) >= max_age_ms
 }
 
@@ -1103,8 +1160,6 @@ pub fn read_telemetry_fresh(path: &Path) -> Option<TelemetrySnapshot> {
 
 #[cfg(test)]
 mod tests {
-    // Asserts compare against exact stored/expected round-trip values.
-    #![allow(clippy::float_cmp)]
     use super::*;
     use resonance_dsp::filter::{ApoFilter, FilterType};
 
@@ -1868,7 +1923,7 @@ mod tests {
     #[test]
     fn telemetry_round_trips_via_file_and_fresh() {
         let path = temp_path("tel");
-        let w = ApoStateWriter::create(&path).unwrap();
+        let mut w = ApoStateWriter::create(&path).unwrap();
         let mut spectrum = [0.0f32; TELEMETRY_BINS];
         for (i, s) in spectrum.iter_mut().enumerate() {
             *s = i as f32 / TELEMETRY_BINS as f32;

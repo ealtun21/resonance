@@ -10,449 +10,30 @@
 //! `panic = "unwind"`) so a Rust panic can never unwind into `audiodg.exe`.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
-use resonance_dsp::chain::ProcessorChain;
-use rustfft::{FftPlanner, num_complex::Complex};
-
+use crate::engine::{
+    ApoEngine, Locked, Shared, build_chain, load_ir_blob, log_attached, peak_rms_f32, worker_loop,
+};
 use crate::log;
-use crate::state::{self, ChainSnapshot, SharedFile, TELEMETRY_BINS};
+use crate::state::{self, SharedFile};
 
-const RING: usize = 4096;
-const FFT_SIZE: usize = 4096;
-const FREQ_MIN: f64 = 25.0;
-const FREQ_MAX: f64 = 20000.0;
-
-/// Valid only between `lock` and `unlock`.
-struct Locked {
-    chain: ProcessorChain,
-    /// Pre-allocated f64 work buffer so the RT path never allocates.
-    scratch: Vec<f64>,
-    /// Second buffer for the routing matrix output (square remap); same size.
-    routed: Vec<f64>,
-}
-
-struct Shared {
-    state: Mutex<Option<Locked>>,
-    channels: AtomicUsize,
-    sample_rate_bits: AtomicU64,
-    stop: AtomicBool,
-
-    // Telemetry (only touched when `telemetry_on`).
-    telemetry_on: AtomicBool,
-    in_peak: AtomicU32,
-    out_peak: AtomicU32,
-    in_rms: AtomicU32,
-    out_rms: AtomicU32,
-    /// Lock-free "latest samples" ring (mono mix) the RT thread fills and the
-    /// worker reads for the FFT. `AtomicU32` holds f32 bits.
-    ring: [AtomicU32; RING],
-    ring_pos: AtomicUsize,
-    /// `APOProcess` call counter, for throttled diagnostic logging.
-    proc_calls: AtomicU64,
-}
-
-/// Opaque handle returned to the C++ shell.
-pub struct ApoEngine {
-    shared: Arc<Shared>,
-}
-
-fn build_chain(snap: Option<&ChainSnapshot>, channels: usize, sample_rate: f64) -> ProcessorChain {
-    match snap {
-        Some(s) => s.build_chain(channels, sample_rate),
-        None => ProcessorChain::builder()
-            .channels(channels)
-            .sample_rate(sample_rate)
-            .build(),
-    }
-}
-
-/// Log what a freshly built chain carries (IR probe + linear-phase taps).
-/// Off the RT path only: worker thread / format lock.
-fn log_attached(chain: &ProcessorChain, sample_rate: f64) {
-    if let Some(info) = chain.convolution.info() {
-        let mut probe = chain.convolution.clone();
-        let mut buf = vec![0.0f64; 2048];
-        buf[0] = 1.0;
-        probe.process(&mut buf, 1);
-        let sum: f64 = buf.iter().sum();
-        let peak = buf.iter().fold(0.0f64, |a, &b| a.max(b.abs()));
-        log::line(&format!(
-            "IR attached: taps {}, engine_rate {}, probe dc {sum:.4} peak {peak:.4}",
-            info.taps, chain.sample_rate
-        ));
-    }
-    if let Some(info) = chain.eq_fir.info() {
-        log::line(&format!(
-            "linear-phase kernel attached: {} taps at {sample_rate} Hz",
-            info.taps
-        ));
-    }
-}
-
-/// Load the IR blob the snapshot references, or `None` (blob missing/corrupt →
-/// run without convolution rather than erroring inside audiodg).
-///
-/// Retries briefly: on Windows a freshly renamed file can be transiently
-/// unreadable (sharing violation while an on-access scanner holds it), which
-/// would otherwise turn a valid IR into unity passthrough at format lock.
-/// Callers are init/worker paths, never the RT callback.
-fn load_ir_blob(
-    snap: &ChainSnapshot,
-) -> Option<std::sync::Arc<resonance_dsp::convolution::IrData>> {
-    if snap.convolution_generation == 0 {
-        return None;
-    }
-    let mut read = state::read_ir_blob(&state::default_ir_path());
-    for _ in 0..5 {
-        if read.is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-        read = state::read_ir_blob(&state::default_ir_path());
-    }
-    if let Some((generation, ir)) = read {
-        log::line(&format!(
-            "IR blob loaded: gen {generation}, {} ch, {} frames @ {} Hz",
-            ir.channels.len(),
-            ir.frames(),
-            ir.sample_rate
-        ));
-        Some(std::sync::Arc::new(ir))
-    } else {
-        log::line("IR blob referenced by snapshot but unreadable - convolution off");
-        None
-    }
-}
-
-/// How long the daemon heartbeat may sit unchanged before the worker forces
-/// a bypass. The daemon beats every ~30 ms; 2 s of silence means it is gone
-/// (quit, killed, or crashed) — taskkill /f skips every shutdown hook, so
-/// this staleness check is the only crash-safe teardown signal.
-const STALE_AFTER: Duration = Duration::from_secs(2);
-
-/// Tracks the daemon heartbeat and decides staleness. Pure logic (fed a
-/// timestamp) so the bypass rule is unit-testable without a worker thread.
-struct HeartbeatWatch {
-    last_seen: Option<u64>,
-    changed_at: Option<std::time::Instant>,
-}
-
-impl HeartbeatWatch {
-    fn new() -> Self {
-        Self {
-            last_seen: None,
-            changed_at: None,
-        }
-    }
-
-    /// Feed the latest heartbeat reading (`None` = state file unreadable).
-    /// Returns true once the value has not advanced for `STALE_AFTER`.
-    fn observe(&mut self, hb: Option<u64>, now: std::time::Instant) -> bool {
-        if self.changed_at.is_none() || hb != self.last_seen {
-            self.last_seen = hb;
-            self.changed_at = Some(now);
-            return false;
-        }
-        self.changed_at
-            .is_some_and(|t| now.duration_since(t) >= STALE_AFTER)
-    }
-}
-
-/// Worker thread: rebuild the chain on daemon changes, and (only when a client
-/// is watching) compute the spectrum off the RT thread and publish telemetry.
-// `weak` is moved into and owned for the lifetime of this spawned worker thread.
-#[allow(clippy::needless_pass_by_value)]
-fn worker_loop(weak: Weak<Shared>) {
-    const STARVE_TICKS: u32 = 16; // ~400 ms at the 25 ms worker tick
-    let path = state::default_state_path();
-    let mut file: Option<SharedFile> = None;
-    let mut last_gen: u64 = u64::MAX;
-    // Convolution IR cache: reloaded from the sidecar blob when the snapshot's
-    // generation stamp changes. Kernel prep runs on THIS thread, never the RT.
-    let mut last_ir_gen: u32 = 0;
-    let mut cached_ir: Option<std::sync::Arc<resonance_dsp::convolution::IrData>> = None;
-
-    // FFT setup (cheap to keep around; only used while watching).
-    let mut planner = FftPlanner::<f32>::new();
-    let fft = planner.plan_fft_forward(FFT_SIZE);
-    let window: Vec<f32> = (0..FFT_SIZE)
-        .map(|i| {
-            0.5 * (1.0 - (2.0 * std::f64::consts::PI * i as f64 / FFT_SIZE as f64).cos()) as f32
-        })
-        .collect();
-    let edges: Vec<f64> = (0..=TELEMETRY_BINS)
-        .map(|i| {
-            let t = i as f64 / TELEMETRY_BINS as f64;
-            FREQ_MIN * (FREQ_MAX / FREQ_MIN).powf(t)
-        })
-        .collect();
-    let mut envelope = [0.0f32; TELEMETRY_BINS];
-    let mut scratch = vec![Complex::new(0.0f32, 0.0); FFT_SIZE];
-    let mut logged_open_err = false;
-    // Spectrum-freeze guards (mirror the Linux `spectrum::run` task):
-    //   `prev_want`    — clear the envelope once when the watch gate closes.
-    //   `last_ring_pos`/`starved_ticks` — detect the APO process callback no
-    //                    longer feeding the ring (endpoint change, audiodg
-    //                    recycle) so we decay instead of re-FFTing a stale window.
-    let mut prev_want = false;
-    let mut last_ring_pos: usize = 0;
-    let mut starved_ticks: u32 = 0;
-    let mut watch = HeartbeatWatch::new();
-    let mut was_stale = false;
-
-    loop {
-        std::thread::sleep(Duration::from_millis(25));
-        let Some(shared) = weak.upgrade() else {
-            return;
-        };
-        if shared.stop.load(Ordering::Acquire) {
-            return;
-        }
-        if file.is_none() {
-            match SharedFile::open(&path) {
-                Ok(f) => {
-                    crate::log::line(&format!("state file opened: {}", path.display()));
-                    file = Some(f);
-                }
-                Err(e) => {
-                    // Log once: an ACCESS_DENIED here (audiodg as LocalService vs a
-                    // user-created state file without inherited write ACL) means the
-                    // APO runs but never reads the chain — no EQ, no spectrum.
-                    if !logged_open_err {
-                        logged_open_err = true;
-                        crate::log::line(&format!(
-                            "state file open FAILED: {} ({e})",
-                            path.display()
-                        ));
-                    }
-                }
-            }
-        }
-        let Some(f) = file.as_ref() else {
-            continue;
-        };
-
-        // Read the daemon's chain + "is a client watching" gate FRESH each poll.
-        // A long-lived mapped view (`f`) does not observe the daemon's writes
-        // across sessions on Windows; a fresh read of the file does. `f` is kept
-        // only for telemetry *writes* below (the APO's own region).
-        let _ = f;
-        let fresh = crate::state::read_chain_fresh(&path);
-        let want = fresh.as_ref().is_some_and(|(_, _, gate)| *gate);
-        shared.telemetry_on.store(want, Ordering::Release);
-
-        // Rebuild the chain when the daemon publishes new params.
-        if let Some((cur, snap, _)) = fresh {
-            if cur != last_gen {
-                let channels = shared.channels.load(Ordering::Acquire);
-                if channels != 0 {
-                    let sr = f64::from_bits(shared.sample_rate_bits.load(Ordering::Acquire));
-                    // An IR change (new blob generation) always takes the
-                    // rebuild path: the kernel prep (resample + FFT) must run
-                    // here on the worker, then swap in whole. Only latch the
-                    // generation once the blob actually READ — a transient
-                    // read failure (scanner holding the fresh file) must retry
-                    // on the next tick, not disable convolution until the next
-                    // IR change.
-                    let ir_changed = snap.convolution_generation != last_ir_gen;
-                    if ir_changed {
-                        cached_ir = load_ir_blob(&snap);
-                        if cached_ir.is_some() || snap.convolution_generation == 0 {
-                            last_ir_gen = snap.convolution_generation;
-                        }
-                    }
-                    // Update in place to preserve filter/effect state (click-free
-                    // live edits). Only a structural change (band added/removed,
-                    // IR presence/content change) needs a rebuild, done outside
-                    // the lock.
-                    let mut need_rebuild = ir_changed;
-                    if !need_rebuild {
-                        if let Ok(mut g) = shared.state.lock() {
-                            if let Some(l) = g.as_mut() {
-                                need_rebuild = !snap.apply_to(&mut l.chain, sr);
-                            }
-                        }
-                    }
-                    if need_rebuild {
-                        let (c, notes) = snap.build_full_chain(channels, sr, cached_ir.as_ref());
-                        for n in &notes {
-                            log::line(n);
-                        }
-                        log_attached(&c, sr);
-                        if let Ok(mut g) = shared.state.lock() {
-                            if let Some(l) = g.as_mut() {
-                                l.chain = c;
-                            }
-                        }
-                    }
-                    last_gen = cur;
-                }
-            }
-        }
-
-        // Daemon liveness: when the heartbeat stops advancing, force a
-        // bypass so EQ never outlives its control plane. The daemon's
-        // next publish (a generation change) rebuilds the chain and
-        // restores normal processing.
-        let hb = crate::state::read_heartbeat_fresh(&path);
-        // Silence for STALE_AFTER on this instance's own clock, OR a wall-clock stamp that is
-        // already old — the latter catches a stream that starts after the daemon died (every
-        // new instance would otherwise get a fresh grace window and EQ short sounds).
-        let stamp_old = hb.is_some_and(|h| {
-            state::heartbeat_stamp_is_old(
-                h,
-                state::unix_ms(),
-                u64::try_from(STALE_AFTER.as_millis()).unwrap_or(u64::MAX),
-            )
-        });
-        let stale = watch.observe(hb, std::time::Instant::now()) || stamp_old;
-        if stale {
-            if let Ok(mut g) = shared.state.try_lock() {
-                if let Some(l) = g.as_mut() {
-                    if l.chain.enabled {
-                        l.chain.enabled = false;
-                        crate::log::line("daemon heartbeat stale - forcing bypass");
-                    }
-                }
-            }
-        } else if was_stale {
-            // Heartbeat resumed: force a snapshot re-read so `enabled` is
-            // restored per the daemon's last publish. Never blindly
-            // re-enable — after a graceful shutdown the snapshot itself
-            // says enabled=0, and recovery requires an advancing
-            // heartbeat, so a dead daemon can't revive EQ. `u64::MAX` is
-            // unreachable as a real generation (they start near 0 and
-            // increment by 2), so this unconditionally forces the rebuild
-            // path above on the next tick.
-            last_gen = u64::MAX;
-        }
-        was_stale = stale;
-
-        // Telemetry only while watched.
-        if !want {
-            // Gate just closed: clear the smoothed envelope so a client that
-            // reconnects starts from silence rather than the last frame.
-            if prev_want {
-                envelope.fill(0.0);
-            }
-            prev_want = false;
-            continue;
-        }
-        prev_want = true;
-
-        // Decay toward silence when the ring has stalled (the APO process
-        // callback stopped feeding it) instead of re-FFTing a frozen window.
-        // Debounced past any realistic callback gap.
-        let ring_pos = shared.ring_pos.load(Ordering::Acquire);
-        if ring_pos == last_ring_pos {
-            starved_ticks = starved_ticks.saturating_add(1);
-        } else {
-            starved_ticks = 0;
-            last_ring_pos = ring_pos;
-        }
-        let bins = if starved_ticks >= STARVE_TICKS {
-            for e in &mut envelope {
-                *e *= 0.7;
-                if *e < 1e-4 {
-                    *e = 0.0;
-                }
-            }
-            envelope
-        } else {
-            compute_spectrum(&shared, &fft, &window, &edges, &mut envelope, &mut scratch)
-        };
-        f.write_telemetry(
-            f32::from_bits(shared.in_peak.load(Ordering::Relaxed)),
-            f32::from_bits(shared.out_peak.load(Ordering::Relaxed)),
-            f32::from_bits(shared.in_rms.load(Ordering::Relaxed)),
-            f32::from_bits(shared.out_rms.load(Ordering::Relaxed)),
-            f64::from_bits(shared.sample_rate_bits.load(Ordering::Relaxed)) as f32,
-            &bins,
-        );
-    }
-}
-
-/// Read the latest `FFT_SIZE` samples from the ring and produce normalised,
-/// log-spaced band energies (matches the daemon's spectrum display).
-fn compute_spectrum(
-    shared: &Shared,
-    fft: &std::sync::Arc<dyn rustfft::Fft<f32>>,
-    window: &[f32],
-    edges: &[f64],
-    envelope: &mut [f32; TELEMETRY_BINS],
-    buf: &mut [Complex<f32>],
-) -> [f32; TELEMETRY_BINS] {
-    let end = shared.ring_pos.load(Ordering::Acquire);
-    let start = end.wrapping_sub(FFT_SIZE);
-    for (i, slot) in buf.iter_mut().enumerate() {
-        let s = f32::from_bits(shared.ring[start.wrapping_add(i) % RING].load(Ordering::Relaxed));
-        *slot = Complex::new(s * window[i], 0.0);
-    }
-    fft.process(buf);
-
-    // Assume 48 kHz-ish; the exact rate only shifts bin mapping slightly and the
-    // display is log-scaled. Use the locked sample rate when available.
-    let sr = f64::from_bits(shared.sample_rate_bits.load(Ordering::Relaxed)).max(8000.0);
-    let bin_hz = sr / FFT_SIZE as f64;
-    let mut out = [0.0f32; TELEMETRY_BINS];
-    for (b, slot) in out.iter_mut().enumerate() {
-        let lo = ((edges[b] / bin_hz).floor() as usize).min(FFT_SIZE / 2);
-        let hi = (((edges[b + 1] / bin_hz).ceil() as usize).max(lo + 1)).min(FFT_SIZE / 2);
-        let mut mag = 0.0f32;
-        for v in &buf[lo..hi] {
-            mag += v.norm();
-        }
-        let count = (hi - lo).max(1);
-        mag /= count as f32;
-        // Normalise (FFT_SIZE scale) and compress to ~0..1.
-        let v = (mag / (FFT_SIZE as f32 * 0.25)).sqrt().min(1.0);
-        let e = &mut envelope[b];
-        *e = if v > *e { v } else { *e * 0.7 + v * 0.3 };
-        *slot = *e;
-    }
-    out
-}
-
-#[inline]
-fn peak_rms_f32(buf: &[f32]) -> (f32, f32) {
-    let mut peak = 0.0f32;
-    let mut sumsq = 0.0f64;
-    for &x in buf {
-        let a = x.abs();
-        if a > peak {
-            peak = a;
-        }
-        sumsq += f64::from(x) * f64::from(x);
-    }
-    let rms = if buf.is_empty() {
-        0.0
-    } else {
-        (sumsq / buf.len() as f64).sqrt() as f32
-    };
-    (peak, rms)
+/// Run an export's body, stopping a panic at the C boundary.
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "the exports return nothing, so a caught panic has nowhere to go; the block passes \
+              through as it was and audiodg keeps running"
+)]
+fn contain(body: impl FnOnce()) {
+    let _ = catch_unwind(AssertUnwindSafe(body));
 }
 
 /// Create an engine + start the worker. Returns null on failure.
 #[unsafe(no_mangle)]
-pub extern "C" fn resonance_apo_create() -> *mut ApoEngine {
+pub(crate) extern "C" fn resonance_apo_create() -> *mut ApoEngine {
     catch_unwind(|| {
-        let shared = Arc::new(Shared {
-            state: Mutex::new(None),
-            channels: AtomicUsize::new(0),
-            sample_rate_bits: AtomicU64::new(0),
-            stop: AtomicBool::new(false),
-            telemetry_on: AtomicBool::new(false),
-            in_peak: AtomicU32::new(0),
-            out_peak: AtomicU32::new(0),
-            in_rms: AtomicU32::new(0),
-            out_rms: AtomicU32::new(0),
-            ring: core::array::from_fn(|_| AtomicU32::new(0)),
-            ring_pos: AtomicUsize::new(0),
-            proc_calls: AtomicU64::new(0),
-        });
+        let shared = Arc::new(Shared::new());
         let weak = Arc::downgrade(&shared);
         std::thread::spawn(move || worker_loop(weak));
         Box::into_raw(Box::new(ApoEngine { shared }))
@@ -462,7 +43,7 @@ pub extern "C" fn resonance_apo_create() -> *mut ApoEngine {
 
 /// Format is now fixed: build the chain from the daemon's current state.
 #[unsafe(no_mangle)]
-pub extern "C" fn resonance_apo_lock(
+pub(crate) extern "C" fn resonance_apo_lock(
     p: *mut ApoEngine,
     channels: u32,
     sample_rate: f64,
@@ -471,8 +52,10 @@ pub extern "C" fn resonance_apo_lock(
     if p.is_null() {
         return;
     }
+    // SAFETY: `p` is non-null and came from `resonance_apo_create`; the shell destroys it only after
+    // its last call, and only shared references are ever made to it.
     let eng = unsafe { &*p };
-    let _ = catch_unwind(AssertUnwindSafe(|| {
+    contain(|| {
         let ch = channels.max(1) as usize;
         eng.shared.channels.store(ch, Ordering::Release);
         eng.shared
@@ -504,27 +87,29 @@ pub extern "C" fn resonance_apo_lock(
                 routed,
             });
         }
-    }));
+    });
 }
 
 /// Tear down the locked chain.
 #[unsafe(no_mangle)]
-pub extern "C" fn resonance_apo_unlock(p: *mut ApoEngine) {
+pub(crate) extern "C" fn resonance_apo_unlock(p: *mut ApoEngine) {
     if p.is_null() {
         return;
     }
+    // SAFETY: `p` is non-null and came from `resonance_apo_create`; the shell destroys it only after
+    // its last call, and only shared references are ever made to it.
     let eng = unsafe { &*p };
-    let _ = catch_unwind(AssertUnwindSafe(|| {
+    contain(|| {
         eng.shared.channels.store(0, Ordering::Release);
         if let Ok(mut g) = eng.shared.state.lock() {
             *g = None;
         }
-    }));
+    });
 }
 
 /// Process `frames` interleaved f32 frames in place (the RT path).
 #[unsafe(no_mangle)]
-pub extern "C" fn resonance_apo_process(
+pub(crate) extern "C" fn resonance_apo_process(
     p: *mut ApoEngine,
     buf: *mut f32,
     frames: u32,
@@ -533,8 +118,10 @@ pub extern "C" fn resonance_apo_process(
     if p.is_null() || buf.is_null() || frames == 0 {
         return;
     }
+    // SAFETY: `p` is non-null and came from `resonance_apo_create`; the shell destroys it only after
+    // its last call, and only shared references are ever made to it.
     let eng = unsafe { &*p };
-    let _ = catch_unwind(AssertUnwindSafe(|| {
+    contain(|| {
         let ch = channels.max(1) as usize;
         let want = (frames as usize).saturating_mul(ch);
         let Ok(mut g) = eng.shared.state.try_lock() else {
@@ -543,16 +130,27 @@ pub extern "C" fn resonance_apo_process(
         let Some(l) = g.as_mut() else {
             return;
         };
-        let n = want.min(l.scratch.len());
+        let Locked {
+            chain,
+            scratch,
+            routed,
+        } = l;
+        let n = want.min(scratch.len());
         if n == 0 {
             return;
         }
+        // Both buffers were allocated with the same length, so neither is ever short here.
+        let (Some(scratch), Some(routed)) = (scratch.get_mut(..n), routed.get_mut(..n)) else {
+            return;
+        };
+        // SAFETY: `buf` is non-null and the shell passes a buffer of `frames * channels` floats
+        // that nothing else touches during the call; `n` never exceeds that.
         let samples = unsafe { std::slice::from_raw_parts_mut(buf, n) };
 
         // Metering is gated: a single relaxed load when nobody is watching.
         let telemetry = eng.shared.telemetry_on.load(Ordering::Relaxed);
         if telemetry {
-            let (ip, ir) = peak_rms_f32(&samples[..n]);
+            let (ip, ir) = peak_rms_f32(samples);
             eng.shared.in_peak.store(ip.to_bits(), Ordering::Relaxed);
             eng.shared.in_rms.store(ir.to_bits(), Ordering::Relaxed);
         }
@@ -564,76 +162,77 @@ pub extern "C" fn resonance_apo_process(
         // from "APO in path but chain flat".
         let calls = eng.shared.proc_calls.fetch_add(1, Ordering::Relaxed);
         if calls % 100 == 0 {
-            let (ipk, irms) = peak_rms_f32(&samples[..n]);
+            let (ipk, irms) = peak_rms_f32(samples);
             crate::log::line(&format!(
                 "process #{calls}: in_peak={ipk:.4} in_rms={irms:.4} frames={frames} ch={ch} enabled={} preamp={:.1} filters={}",
-                l.chain.enabled,
-                l.chain.preamp_db,
-                l.chain.filters.len(),
+                chain.enabled,
+                chain.preamp_db,
+                chain.filters.len(),
             ));
         }
 
-        for (d, s) in l.scratch[..n].iter_mut().zip(samples.iter()) {
+        for (d, s) in scratch.iter_mut().zip(samples.iter()) {
             *d = f64::from(*s);
         }
-        l.chain.process(&mut l.scratch[..n]);
+        chain.process(scratch);
         // Apply the output routing matrix (square remap) in place when present;
         // `route` is a square N→N map here, so frame count and length are
         // preserved. No routing → write the processed scratch straight back.
-        let out: &[f64] = if l.chain.routing.is_some() {
-            l.chain.route(&l.scratch[..n], &mut l.routed[..n]);
-            &l.routed[..n]
+        let out: &[f64] = if chain.routing.is_some() {
+            chain.route(scratch, routed);
+            routed
         } else {
-            &l.scratch[..n]
+            scratch
         };
         for (d, s) in samples.iter_mut().zip(out.iter()) {
             *d = *s as f32;
         }
 
         if telemetry {
-            let (op, or) = peak_rms_f32(&samples[..n]);
+            let (op, or) = peak_rms_f32(samples);
             eng.shared.out_peak.store(op.to_bits(), Ordering::Relaxed);
             eng.shared.out_rms.store(or.to_bits(), Ordering::Relaxed);
             // Feed the spectrum ring with the mono mix of the output.
-            let frames_n = n / ch;
             let mut pos = eng.shared.ring_pos.load(Ordering::Relaxed);
-            for f in 0..frames_n {
-                let mut acc = 0.0f32;
-                for c in 0..ch {
-                    acc += samples[f * ch + c];
-                }
-                let mono = acc / ch as f32;
-                eng.shared.ring[pos % RING].store(mono.to_bits(), Ordering::Relaxed);
+            for frame in samples.chunks_exact(ch) {
+                let mono = frame.iter().fold(0.0f32, |acc, s| acc + s) / ch as f32;
+                eng.shared
+                    .ring_slot(pos)
+                    .store(mono.to_bits(), Ordering::Relaxed);
                 pos = pos.wrapping_add(1);
             }
             eng.shared.ring_pos.store(pos, Ordering::Release);
         }
-    }));
+    });
 }
 
 /// Append a C string to the APO log (called by the C++ shell for diagnostics).
 #[unsafe(no_mangle)]
-pub extern "C" fn resonance_apo_log(msg: *const core::ffi::c_char) {
+pub(crate) extern "C" fn resonance_apo_log(msg: *const core::ffi::c_char) {
     if msg.is_null() {
         return;
     }
-    let _ = catch_unwind(AssertUnwindSafe(|| {
+    contain(|| {
+        // SAFETY: `msg` is non-null and the shell passes a NUL-terminated string that outlives the
+        // call.
         if let Ok(s) = unsafe { core::ffi::CStr::from_ptr(msg) }.to_str() {
             log::line(s);
         }
-    }));
+    });
 }
 
 /// Stop the worker and free the engine.
 #[unsafe(no_mangle)]
-pub extern "C" fn resonance_apo_destroy(p: *mut ApoEngine) {
+pub(crate) extern "C" fn resonance_apo_destroy(p: *mut ApoEngine) {
     if p.is_null() {
         return;
     }
-    let _ = catch_unwind(AssertUnwindSafe(|| {
+    contain(|| {
+        // SAFETY: `p` is non-null, was made by `Box::into_raw` in `resonance_apo_create`, and the
+        // shell destroys each engine exactly once.
         let eng = unsafe { Box::from_raw(p) };
         eng.shared.stop.store(true, Ordering::Release);
-    }));
+    });
 }
 
 #[cfg(test)]
@@ -652,9 +251,10 @@ mod hires_harness {
     //! emulated HD-Audio codec can't provide): it exercises the exact shipping
     //! APO code path at hi-res.
     use super::{
-        HeartbeatWatch, resonance_apo_create, resonance_apo_destroy, resonance_apo_lock,
-        resonance_apo_process, resonance_apo_unlock,
+        resonance_apo_create, resonance_apo_destroy, resonance_apo_lock, resonance_apo_process,
+        resonance_apo_unlock,
     };
+    use crate::engine::HeartbeatWatch;
     use crate::state::{ApoStateWriter, default_state_path};
     use resonance_dsp::chain::ProcessorChain;
     use resonance_dsp::filter::{ApoFilter, FilterType};
@@ -844,7 +444,7 @@ mod hires_harness {
                     .build(),
             );
         }
-        let _ = std::fs::remove_file(crate::state::default_ir_path());
+        std::fs::remove_file(crate::state::default_ir_path()).ok();
     }
 
     #[test]
@@ -898,7 +498,7 @@ mod hires_harness {
                     .build(),
             );
         }
-        let _ = std::fs::remove_file(crate::state::default_ir_path());
+        std::fs::remove_file(crate::state::default_ir_path()).ok();
     }
 
     // These share `default_state_path()` and global engine state with the rate
