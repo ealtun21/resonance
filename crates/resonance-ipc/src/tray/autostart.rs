@@ -116,7 +116,7 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::{PathBuf, io};
-    use crate::service::windows::{RUN_KEY, UserValue};
+    use crate::service::windows::{RUN_KEY, UserValue, run_command};
 
     /// The tray's own Run value, next to the daemon's (`service/windows.rs`).
     const AUTOSTART: UserValue = UserValue {
@@ -133,7 +133,9 @@ mod imp {
     }
 
     pub(super) fn enable() -> io::Result<()> {
-        AUTOSTART.set(&crate::tray::tray_bin().display().to_string())
+        // Quoted like the daemon's value. `is_enabled` only asks whether the
+        // value exists, so an unquoted one written by an older version still counts.
+        AUTOSTART.set(&run_command(&crate::tray::tray_bin()))
     }
 
     #[expect(
