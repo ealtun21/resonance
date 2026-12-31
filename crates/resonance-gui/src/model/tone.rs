@@ -210,6 +210,12 @@ const BASS_HZ: f64 = 90.0;
 const BASS_Q: f64 = 2.5;
 const BASS_FULL_DB: f64 = 15.0;
 
+/// The Surround effect, as `resonance-dsp` computes it: how much of the slider counts, and how
+/// much of that goes onto the sides and comes off the middle.
+const SURROUND_SCALE: f64 = 0.7;
+const SURROUND_SIDE: f64 = 3.0;
+const SURROUND_MID: f64 = 0.3;
+
 /// `preamp_db`, or as much less (in 0.1 dB steps) as keeps the loudest point of the sound at
 /// full scale. Never more than `preamp_db`.
 pub(crate) fn clear_of_clipping(
@@ -228,9 +234,9 @@ pub(crate) fn clear_of_clipping(
     }
 }
 
-/// The most gain in dB a steady tone gets from `bands` and the Bass effect behind them,
-/// anywhere from 0 Hz to half the sample rate. With the preamp this far below zero, they turn
-/// no tone that fits into one that clips.
+/// The most gain in dB a steady tone gets from `bands` and the Surround and Bass effects behind
+/// them, anywhere from 0 Hz to half the sample rate. With the preamp this far below zero, they
+/// turn no tone that fits into one that clips.
 // shortcut: band dynamics and the effects of `unpredictable` are left out; count dynamics in
 // when they are heard to clip.
 pub(crate) fn peak_db(
@@ -240,26 +246,43 @@ pub(crate) fn peak_db(
     channels: usize,
 ) -> f64 {
     let bass = bass_boost(effects);
+    let wide = surround_db(effects, channels);
     let everywhere = bands.iter().all(|band| band.channels == ChannelMask::ALL);
     let channels = if everywhere { 1 } else { channels.max(1) };
     // A cut in the middle does not make room for what is only at the sides.
-    let scopes: &[BandScope] = if bands.iter().all(|band| band.scope == BandScope::Stereo) {
-        &[BandScope::Stereo]
-    } else {
-        &[BandScope::Mid, BandScope::Side]
+    let scopes = match wide {
+        None if bands.iter().all(|band| band.scope == BandScope::Stereo) => {
+            vec![(BandScope::Stereo, 0.0)]
+        }
+        None => vec![(BandScope::Mid, 0.0), (BandScope::Side, 0.0)],
+        Some((mid_db, side_db)) => vec![(BandScope::Mid, mid_db), (BandScope::Side, side_db)],
     };
     (0..channels)
         .flat_map(|channel| scopes.iter().map(move |&scope| (channel, scope)))
-        .map(|(channel, scope)| {
+        .map(|(channel, (scope, after_db))| {
             let heard: Vec<_> = bands
                 .iter()
                 .filter(|band| band.scope == BandScope::Stereo || band.scope == scope)
                 .chain(&bass)
                 .cloned()
                 .collect();
-            Response::of_channel(&heard, channel, sample_rate).peak_db()
+            Response::of_channel(&heard, channel, sample_rate).peak_db() + after_db
         })
         .fold(f64::NEG_INFINITY, f64::max)
+}
+
+/// What the Surround effect does to the middle and to the sides, in dB, while it is at work:
+/// on two channels only. The louder of the two is the most it adds to any signal that fits.
+fn surround_db(effects: &EffectsState, channels: usize) -> Option<(f64, f64)> {
+    let (intensity, enabled) = effects.get(FxEffectId::Surround);
+    (enabled && intensity != 0.0 && channels == 2).then(|| {
+        let scaled = intensity * SURROUND_SCALE;
+        let db = |gain: f64| 20.0 * gain.log10();
+        (
+            db(1.0 - SURROUND_MID * scaled),
+            db((1.0 + SURROUND_SIDE * scaled).max(0.0)),
+        )
+    })
 }
 
 /// The Bass effect as the band it is, while it makes anything louder. A cut makes no room:
@@ -1333,6 +1356,35 @@ mod tests {
             ..with_bass(1.0)
         };
         assert!((peak_db(&band, &off, 48_000.0, 2) - 4.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_surround_effect_counts_as_much_as_it_plays() {
+        use resonance_dsp::effects::{Effect, SurroundEffect};
+        let with_surround = |intensity| EffectsState {
+            surround_intensity: intensity,
+            surround_enabled: true,
+            ..EffectsState::default()
+        };
+        for intensity in [-1.0, -0.3, 0.4, 1.0] {
+            let mut surround = SurroundEffect::new(48_000.0);
+            surround.set_intensity(intensity);
+            // The same on both channels is all middle; mirrored it is all sides.
+            let middle = measured_db(&mut surround, 1000.0, 1.0);
+            let sides = measured_db(&mut surround, 1000.0, -1.0);
+            let counted = peak_db(&[], &with_surround(intensity), 48_000.0, 2);
+            assert!((middle.max(sides) - counted).abs() < 0.02, "{intensity}");
+        }
+        // At full width the sides are nearly 10 dB up, and a cut in the middle makes no room.
+        let widest = with_surround(1.0);
+        assert!((peak_db(&[], &widest, 48_000.0, 2) - 9.83).abs() < 0.01);
+        let mid_cut = BandState {
+            scope: BandScope::Mid,
+            ..own_band(1000.0, -6.0)
+        };
+        assert!((peak_db(&[mid_cut], &widest, 48_000.0, 2) - 9.83).abs() < 0.01);
+        // It only works on two channels.
+        assert!(peak_db(&[], &widest, 48_000.0, 6).abs() < 1e-9);
     }
 
     #[test]
