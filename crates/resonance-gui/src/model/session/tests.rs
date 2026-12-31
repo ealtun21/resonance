@@ -440,7 +440,7 @@ fn preamp(session: &Session) -> f64 {
 
 #[test]
 fn a_fit_gets_room_for_what_rises_above_the_graph() {
-    let session = flat(0.0);
+    let mut session = flat(0.0);
     // A treble shelf, with the preamp that fits what the graph shows of it.
     let bands = vec![ToneSlot::Air.band(6.0)];
     let own_db = -peak(&bands);
@@ -487,18 +487,116 @@ fn a_tone_drag_takes_the_preamp_along_in_one_step() {
         Some("Preamp lowered to \u{2212}3.0 dB to avoid clipping")
     );
 
-    // A new drag down never raises it.
+    // A new drag down gives back what the first one took.
     session.model.begin_gesture();
     session.set_tone(ToneSlot::Voice, 1.0, EditPhase::Live);
     session.set_tone(ToneSlot::Voice, 1.0, EditPhase::Commit);
     session.model.end_gesture();
-    near(preamp(&session), -3.0);
+    near(preamp(&session), -1.0);
+    assert_eq!(
+        session.status_text(),
+        Some("Preamp back up to \u{2212}1.0 dB: there is room again")
+    );
 
     session.model.undo();
     session.model.undo();
     near(preamp(&session), 0.0);
     assert!(session.model.state().unwrap().bands.is_empty());
     assert!(!session.model.can_undo());
+}
+
+#[test]
+fn the_guard_gives_back_what_it_took_and_no_more() {
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} is not {b}");
+    let mut session = flat(-1.0);
+    session.use_starting_point(StartingPoint::BassBoost);
+    let boosted = preamp(&session);
+    assert!(boosted < -5.0);
+    // A quieter sound gets back what it leaves free, up to the preamp from before.
+    session.use_starting_point(StartingPoint::Warm);
+    let warm = preamp(&session);
+    let bands = session.model.state().unwrap().bands.clone();
+    assert!(warm > boosted + 1.0 && warm + peak(&bands) <= 0.011 && warm + peak(&bands) > -0.1);
+    assert!(
+        session
+            .status_text()
+            .unwrap()
+            .starts_with("Preamp back up to")
+    );
+    session.use_starting_point(StartingPoint::Flat);
+    near(preamp(&session), -1.0);
+
+    // Undo leads back to a preamp the guard had set: it still knows how much of it is its own.
+    session.model.undo();
+    near(preamp(&session), warm);
+    session.set_tone(ToneSlot::Rumble, 0.0, EditPhase::Commit);
+    assert!(preamp(&session) > warm);
+    session.use_starting_point(StartingPoint::Flat);
+    near(preamp(&session), -1.0);
+}
+
+#[test]
+fn a_preamp_from_the_user_or_a_profile_is_never_raised() {
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} is not {b}");
+    let mut session = flat(0.0);
+    session.use_starting_point(StartingPoint::BassBoost);
+    let boosted = preamp(&session);
+    // Set by hand, even to the very value the guard chose.
+    session.model.set_preamp(boosted - 2.0);
+    session.model.set_preamp(boosted);
+    session.use_starting_point(StartingPoint::Warm);
+    near(preamp(&session), boosted);
+    session.model.set_preamp(-12.0);
+    session.use_starting_point(StartingPoint::Flat);
+    near(preamp(&session), -12.0);
+    assert!(!session.status_text().unwrap().contains("back up"));
+
+    // The same sound, loaded as a profile: its preamp is the profile's.
+    let mut session = flat(0.0);
+    session.use_starting_point(StartingPoint::BassBoost);
+    session.requests();
+    let loaded = DaemonState {
+        current_preset: Some(demo::profiles()[1].clone()),
+        ..session.model.state().unwrap().clone()
+    };
+    session.connect(loaded);
+    session.use_starting_point(StartingPoint::Flat);
+    near(preamp(&session), boosted);
+}
+
+#[test]
+fn effects_give_the_preamp_back_as_well() {
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} is not {b}");
+    let mut session = flat(-2.0);
+    session.model.begin_gesture();
+    session.set_effect_intensity(FxEffectId::Bass, 1.0);
+    session.end_effect_gesture();
+    near(preamp(&session), -15.0);
+    // A new drag back down.
+    session.model.begin_gesture();
+    session.set_effect_intensity(FxEffectId::Bass, 0.4);
+    session.end_effect_gesture();
+    near(preamp(&session), -6.0);
+    assert_eq!(
+        session.status_text(),
+        Some("Preamp back up to \u{2212}6.0 dB: there is room again")
+    );
+    session.requests();
+    session.set_effect_enabled(FxEffectId::Bass, Switch::Off);
+    assert!(matches!(
+        session.commands().as_slice(),
+        [Command::SetEffectEnabled { .. }, Command::SetPreamp { .. }]
+    ));
+    near(preamp(&session), -2.0);
+    session.set_effect_enabled(FxEffectId::Bass, Switch::On);
+    near(preamp(&session), -6.0);
+    // Reset is one command and one undo step.
+    session.requests();
+    session.reset_effects();
+    near(session.sent_chain().preamp_db, -2.0);
+    session.model.undo();
+    near(preamp(&session), -6.0);
+    assert!(session.model.state().unwrap().effects.bass_enabled);
 }
 
 #[test]

@@ -216,6 +216,9 @@ pub(crate) struct Model {
     /// The load the chain came from, and how many there were.
     load: u64,
     loads: u64,
+    /// The preamp from before the clip guard of Simple mode lowered it, and the load it did
+    /// that in. The guard gives back up to there. A preamp set by hand ends it.
+    room_from: Option<(f64, u64)>,
     profile_events: Vec<ProfileEvent>,
     slots: Slots,
     hold: Hold,
@@ -316,6 +319,7 @@ impl Model {
             current: None,
             load: 0,
             loads: 0,
+            room_from: None,
             profile_events: Vec::new(),
             slots: Slots::UNKNOWN,
             hold: Hold::Free,

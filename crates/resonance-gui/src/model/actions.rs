@@ -32,6 +32,8 @@ const NEW_BAND_FREQ: f64 = 1000.0;
 const NEW_BAND_Q: f64 = 1.4;
 const DEFAULT_SLOPE: u8 = 12;
 const IMPULSE_RESPONSE: Edit = Edit::Whole(Cow::Borrowed("impulse response"));
+/// The undo step of turning every effect off.
+pub(super) const EFFECTS_RESET: &str = "effects reset";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Switch {
@@ -111,8 +113,11 @@ impl Model {
         }
     }
 
+    /// Set the preamp by hand. From here on it is the user's own: Simple mode's clip guard
+    /// may lower it, and gives back no more than that.
     pub(crate) fn set_preamp(&mut self, db: f64) {
         if let Some(db) = within(db, &PREAMP_DB) {
+            self.room_from = None;
             self.edit_with(
                 Edit::Dial(Dial::Preamp),
                 Command::SetPreamp { db },
@@ -486,7 +491,7 @@ impl Model {
     pub(crate) fn reset_effects(&mut self) {
         if let Some(current) = self.chain_snapshot() {
             self.restore(
-                "effects reset".into(),
+                EFFECTS_RESET.into(),
                 Snapshot {
                     effects: EffectsState::default(),
                     ..current

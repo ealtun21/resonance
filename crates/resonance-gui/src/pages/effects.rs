@@ -135,7 +135,7 @@ impl Effects {
             .pill()
             .tooltip("Turn every effect off and back to 0%")
             .when(state.effects == EffectsState::default(), Button::disabled)
-            .on_click(move |_, _, cx| app.update(cx, |session| session.model.reset_effects()));
+            .on_click(move |_, _, cx| app.update(cx, Session::reset_effects));
         div()
             .flex()
             .flex_none()
