@@ -33,7 +33,10 @@ pub(super) fn overlay_control_state(apps: &mut [AppStream], state: &HashMap<Stri
 ///
 /// Used by the Linux (`PipeWire`) and Windows (`WASAPI`) backends; macOS keys
 /// off the stable bundle id directly, so it's unused there.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(
+    all(target_os = "macos", not(test)),
+    expect(dead_code, reason = "macOS keys off the bundle id")
+)]
 #[must_use]
 pub(super) fn app_key(binary: Option<&str>, fallback_name: &str, serial: u32) -> String {
     let base = binary
@@ -44,7 +47,6 @@ pub(super) fn app_key(binary: Option<&str>, fallback_name: &str, serial: u32) ->
 }
 
 /// Last path segment of `path`, handling both `/` and `\` separators.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn basename(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
