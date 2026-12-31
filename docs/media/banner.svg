@@ -1,49 +1,36 @@
-<svg width="1200" height="300" viewBox="0 0 1200 300" xmlns="http://www.w3.org/2000/svg" font-family="Montserrat, 'DejaVu Sans', sans-serif">
-  <defs>
-    <linearGradient id="card" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#2b2240"/>
-      <stop offset="1" stop-color="#120d1c"/>
-    </linearGradient>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#2b2240"/>
-      <stop offset="1" stop-color="#15101f"/>
-    </linearGradient>
-    <linearGradient id="bar" x1="0" y1="1" x2="0" y2="0">
-      <stop offset="0" stop-color="#7c4dff"/>
-      <stop offset="1" stop-color="#18e0d8"/>
-    </linearGradient>
-    <linearGradient id="wm" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#a98bff"/>
-      <stop offset="0.55" stop-color="#7c4dff"/>
-      <stop offset="1" stop-color="#18e0d8"/>
-    </linearGradient>
-  </defs>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-label="Resonance: a system-wide equalizer for Linux, macOS and Windows">
+  <!-- Colours and typefaces are the desktop app's (Nocturne theme, Inter, JetBrains Mono).
+       The trace is computed: a 60 Hz low shelf +4.5 dB, peaks at 120 Hz -2.1 dB, 280 Hz -7.4 dB and
+       1 kHz +3.2 dB, and a 9 kHz high shelf +5.8 dB, through the engine's biquad formulas at 48 kHz,
+       on a log axis from 20 Hz to 20 kHz and +12 to -12 dB.
+       banner.png is this file at twice the size, rendered with the fonts in
+       crates/resonance-gui/assets/fonts visible to fontconfig:
+         rsvg-convert -w 2400 docs/media/banner.svg -o docs/media/banner.png -->
+  <rect width="1200" height="300" rx="20" fill="#161826"/>
 
-  <!-- card background -->
-  <rect x="0" y="0" width="1200" height="300" rx="34" fill="url(#card)"/>
-
-  <!-- faint response-curve motif across the card -->
-  <path d="M60 210 C 300 210, 360 90, 560 96 S 900 210, 1160 130"
-        fill="none" stroke="url(#wm)" stroke-opacity="0.10" stroke-width="10" stroke-linecap="round"/>
-
-  <!-- app icon (scaled from the shipped icon) -->
-  <g transform="translate(84,64) scale(1.35)">
-    <rect x="4" y="4" width="120" height="120" rx="26" fill="url(#bg)" stroke="#3a2f55" stroke-width="1.5"/>
-    <g fill="url(#bar)">
-      <rect x="24" y="62" width="12" height="42" rx="4"/>
-      <rect x="42" y="44" width="12" height="60" rx="4"/>
-      <rect x="60" y="28" width="12" height="76" rx="4"/>
-      <rect x="78" y="50" width="12" height="54" rx="4"/>
-      <rect x="96" y="70" width="12" height="34" rx="4"/>
-    </g>
-    <path d="M16 86 C 40 86, 50 40, 64 40 S 92 78, 112 56"
-          fill="none" stroke="#ffffff" stroke-opacity="0.9" stroke-width="5" stroke-linecap="round"/>
+  <g font-family="Inter, 'Helvetica Neue', Arial, sans-serif">
+    <path transform="translate(56 91) scale(2.4)" d="M1 10c2 0 2-6 4-6s2 12 4 12 2-12 4-12 2 6 4 6h2" fill="none" stroke="#d8a35c" stroke-width="1.6" stroke-linecap="round"/>
+    <text x="118" y="138" font-size="66" font-weight="500" letter-spacing="-1.4" fill="#e9e9ed">Resonance</text>
+    <text x="58" y="196" font-size="25" fill="#b2b6ca">A system-wide equalizer</text>
+    <text x="58" y="231" font-size="25" fill="#b2b6ca">for Linux, macOS and Windows</text>
   </g>
 
-  <!-- wordmark -->
-  <text x="308" y="158" font-size="104" font-weight="800" letter-spacing="-2" fill="url(#wm)">Resonance</text>
-
-  <!-- tagline -->
-  <text x="312" y="212" font-size="33" font-weight="600" fill="#cfc7e6">System-wide equalizer &amp; audio effects</text>
-  <text x="312" y="256" font-size="27" font-weight="500" fill="#8f86a8" xml:space="preserve">Linux <tspan fill="#5c5470">·</tspan> macOS <tspan fill="#5c5470">·</tspan> Windows <tspan fill="#5c5470">   —   </tspan> GUI <tspan fill="#5c5470">·</tspan> TUI <tspan fill="#5c5470">·</tspan> CLI</text>
+  <g fill="none">
+    <path d="M537.8 46V254M564.6 46V254M585.4 46V254M602.4 46V254M616.8 46V254M629.2 46V254M640.2 46V254M714.7 46V254M752.5 46V254M779.3 46V254M800.1 46V254M817.1 46V254M831.5 46V254M843.9 46V254M854.9 46V254M929.3 46V254M967.1 46V254M994.0 46V254M1014.8 46V254M1031.8 46V254M1046.1 46V254M1058.6 46V254M1069.6 46V254" stroke="#e6e6ec" stroke-opacity=".07"/>
+    <path d="M650.0 46V254M864.7 46V254M1079.4 46V254M500 46H1144M500 98H1144M500 150H1144M500 202H1144M500 254H1144" stroke="#e6e6ec" stroke-opacity=".16"/>
+    <path d="M500.0 112.0 L504.6 112.2 L509.2 112.4 L513.8 112.6 L518.4 112.9 L523.0 113.2 L527.6 113.5 L532.2 114.0 L536.8 114.5 L541.4 115.1 L546.0 115.8 L550.6 116.6 L555.2 117.5 L559.8 118.6 L564.4 119.8 L569.0 121.2 L573.6 122.8 L578.2 124.6 L582.8 126.5 L587.4 128.6 L592.0 130.9 L596.6 133.3 L601.2 135.9 L605.8 138.5 L610.4 141.2 L615.0 144.0 L619.6 146.8 L624.2 149.7 L628.8 152.6 L633.4 155.5 L638.0 158.5 L642.6 161.4 L647.2 164.3 L651.8 167.1 L656.4 169.7 L661.0 171.9 L665.6 173.7 L670.2 175.1 L674.8 176.1 L679.4 176.7 L684.0 177.3 L688.6 177.9 L693.2 178.8 L697.8 180.1 L702.4 181.8 L707.0 184.1 L711.6 187.0 L716.2 190.6 L720.8 194.8 L725.4 199.6 L730.0 204.7 L734.6 209.7 L739.2 213.6 L743.8 215.7 L748.4 215.1 L753.0 212.1 L757.6 207.1 L762.2 201.1 L766.8 194.9 L771.4 189.0 L776.0 183.5 L780.6 178.5 L785.2 174.1 L789.8 170.1 L794.4 166.6 L799.0 163.3 L803.6 160.4 L808.2 157.6 L812.8 155.0 L817.4 152.4 L822.0 149.8 L826.6 147.1 L831.2 144.3 L835.8 141.4 L840.4 138.3 L845.0 135.1 L849.6 132.0 L854.2 129.2 L858.8 127.0 L863.4 125.8 L868.0 125.7 L872.6 126.6 L877.2 128.3 L881.8 130.5 L886.4 132.8 L891.0 135.1 L895.6 137.2 L900.2 139.0 L904.8 140.5 L909.4 141.9 L914.0 143.0 L918.6 144.0 L923.2 144.8 L927.8 145.4 L932.4 146.0 L937.0 146.5 L941.6 146.9 L946.2 147.2 L950.8 147.5 L955.4 147.7 L960.0 147.9 L964.6 148.1 L969.2 148.2 L973.8 148.2 L978.4 148.3 L983.0 148.2 L987.6 148.2 L992.2 148.0 L996.8 147.8 L1001.4 147.6 L1006.0 147.2 L1010.6 146.8 L1015.2 146.2 L1019.8 145.6 L1024.4 144.7 L1029.0 143.7 L1033.6 142.5 L1038.2 141.1 L1042.8 139.4 L1047.4 137.5 L1052.0 135.3 L1056.6 132.8 L1061.2 130.1 L1065.8 127.2 L1070.4 124.2 L1075.0 121.1 L1079.6 118.0 L1084.2 115.1 L1088.8 112.3 L1093.4 109.8 L1098.0 107.5 L1102.6 105.6 L1107.2 104.1 L1111.8 102.8 L1116.4 101.8 L1121.0 101.1 L1125.6 100.6 L1130.2 100.2 L1134.8 100.0 L1139.4 99.8 L1144.0 99.8 L1144.0 150.0 L500.0 150.0Z" fill="#d8a35c" fill-opacity=".1"/>
+    <path d="M500.0 112.0 L504.6 112.2 L509.2 112.4 L513.8 112.6 L518.4 112.9 L523.0 113.2 L527.6 113.5 L532.2 114.0 L536.8 114.5 L541.4 115.1 L546.0 115.8 L550.6 116.6 L555.2 117.5 L559.8 118.6 L564.4 119.8 L569.0 121.2 L573.6 122.8 L578.2 124.6 L582.8 126.5 L587.4 128.6 L592.0 130.9 L596.6 133.3 L601.2 135.9 L605.8 138.5 L610.4 141.2 L615.0 144.0 L619.6 146.8 L624.2 149.7 L628.8 152.6 L633.4 155.5 L638.0 158.5 L642.6 161.4 L647.2 164.3 L651.8 167.1 L656.4 169.7 L661.0 171.9 L665.6 173.7 L670.2 175.1 L674.8 176.1 L679.4 176.7 L684.0 177.3 L688.6 177.9 L693.2 178.8 L697.8 180.1 L702.4 181.8 L707.0 184.1 L711.6 187.0 L716.2 190.6 L720.8 194.8 L725.4 199.6 L730.0 204.7 L734.6 209.7 L739.2 213.6 L743.8 215.7 L748.4 215.1 L753.0 212.1 L757.6 207.1 L762.2 201.1 L766.8 194.9 L771.4 189.0 L776.0 183.5 L780.6 178.5 L785.2 174.1 L789.8 170.1 L794.4 166.6 L799.0 163.3 L803.6 160.4 L808.2 157.6 L812.8 155.0 L817.4 152.4 L822.0 149.8 L826.6 147.1 L831.2 144.3 L835.8 141.4 L840.4 138.3 L845.0 135.1 L849.6 132.0 L854.2 129.2 L858.8 127.0 L863.4 125.8 L868.0 125.7 L872.6 126.6 L877.2 128.3 L881.8 130.5 L886.4 132.8 L891.0 135.1 L895.6 137.2 L900.2 139.0 L904.8 140.5 L909.4 141.9 L914.0 143.0 L918.6 144.0 L923.2 144.8 L927.8 145.4 L932.4 146.0 L937.0 146.5 L941.6 146.9 L946.2 147.2 L950.8 147.5 L955.4 147.7 L960.0 147.9 L964.6 148.1 L969.2 148.2 L973.8 148.2 L978.4 148.3 L983.0 148.2 L987.6 148.2 L992.2 148.0 L996.8 147.8 L1001.4 147.6 L1006.0 147.2 L1010.6 146.8 L1015.2 146.2 L1019.8 145.6 L1024.4 144.7 L1029.0 143.7 L1033.6 142.5 L1038.2 141.1 L1042.8 139.4 L1047.4 137.5 L1052.0 135.3 L1056.6 132.8 L1061.2 130.1 L1065.8 127.2 L1070.4 124.2 L1075.0 121.1 L1079.6 118.0 L1084.2 115.1 L1088.8 112.3 L1093.4 109.8 L1098.0 107.5 L1102.6 105.6 L1107.2 104.1 L1111.8 102.8 L1116.4 101.8 L1121.0 101.1 L1125.6 100.6 L1130.2 100.2 L1134.8 100.0 L1139.4 99.8 L1144.0 99.8" stroke="#d8a35c" stroke-width="2.5" stroke-linejoin="round"/>
+  </g>
+  <g fill="#d8a35c" stroke="#161826" stroke-width="3">
+    <circle cx="602.4" cy="111.0" r="5.5"/>
+    <circle cx="667.0" cy="168.2" r="5.5"/>
+    <circle cx="746.0" cy="214.1" r="5.5"/>
+    <circle cx="864.7" cy="122.3" r="5.5"/>
+    <circle cx="1069.6" cy="99.7" r="5.5"/>
+  </g>
+  <g font-family="'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace" font-size="14" fill="#9397ab">
+    <text x="508.0" y="244" text-anchor="start">20 Hz</text>
+    <text x="872.7" y="244" text-anchor="start">1 kHz</text>
+    <text x="1136.0" y="244" text-anchor="end">20 kHz</text>
+  </g>
 </svg>
