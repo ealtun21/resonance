@@ -4,10 +4,6 @@
 //! correctness backbone for the cross-platform N-channel work (no `PipeWire` /
 //! `CoreAudio` / WASAPI needed to run it).
 
-// Test assertions compare exact expected values (routing copies samples
-// verbatim), so float equality is intended throughout this module.
-#![allow(clippy::float_cmp)]
-
 use crate::chain::{FxEffect, ProcessorChain};
 use crate::channel::{ChannelMask, ChannelMatrix};
 use crate::filter::{ApoFilter, FilterType};

@@ -86,13 +86,15 @@ pub fn render(filters: &[ApoFilter], channels: usize, sample_rate: f64) -> Optio
             }
             // The maths gives an even sequence; pin mirror pairs bit-equal so
             // float drift can't break the symmetry the mode promises.
-            for i in 1..=(n / 2) {
-                let j = n - i;
-                let avg = f64::midpoint(h[i], h[j]);
-                h[i] = avg;
-                h[j] = avg;
+            if let Some((wrap_tap, mirrored)) = h.split_first_mut() {
+                let mut taps = mirrored.iter_mut();
+                while let (Some(a), Some(b)) = (taps.next(), taps.next_back()) {
+                    let avg = f64::midpoint(*a, *b);
+                    *a = avg;
+                    *b = avg;
+                }
+                *wrap_tap = 0.0;
             }
-            h[0] = 0.0;
             h
         })
         .collect();

@@ -102,8 +102,12 @@ impl IrData {
         }
         let channels = (0..ir_channels)
             .map(|ch| {
-                (0..frames)
-                    .map(|f| interleaved[f * ir_channels + ch])
+                interleaved
+                    .iter()
+                    .skip(ch)
+                    .step_by(ir_channels)
+                    .take(frames)
+                    .copied()
                     .collect()
             })
             .collect();
@@ -286,8 +290,10 @@ impl Kernel {
     /// transform the first [`HEAD_LEN`] taps into [`BLOCK`]-sized partitions
     /// and the remainder into [`TAIL_BLOCK`]-sized ones. Returns `None` for a
     /// degenerate IR (no channels / no samples).
-    // similar_names: fft/ifft pairs are the domain's own vocabulary.
-    #[allow(clippy::similar_names)]
+    #[expect(
+        clippy::similar_names,
+        reason = "fft/ifft pairs are the domain's own vocabulary"
+    )]
     fn prepare(ir: &IrData, sample_rate: f64, channels: usize) -> Option<Self> {
         if ir.channels.is_empty() || ir.frames() == 0 || sample_rate <= 0.0 {
             return None;
@@ -313,7 +319,7 @@ impl Kernel {
         let mut heads: Vec<Vec<Vec<Complex<f64>>>> = Vec::with_capacity(ir.channels.len());
         let mut tails: Vec<Vec<Vec<Complex<f64>>>> = Vec::with_capacity(ir.channels.len());
         for src in &ir.channels {
-            let capped = &src[..src.len().min(src_cap.max(1))];
+            let capped = src.get(..src_cap.max(1)).unwrap_or(src);
             let mut h = resample_ir(capped, ir.sample_rate, sample_rate);
             h.truncate(dst_cap.max(1));
             if h.is_empty() {
@@ -321,16 +327,16 @@ impl Kernel {
             }
             taps = taps.max(h.len());
 
-            let split = h.len().min(HEAD_LEN);
+            let (head, tail) = h.split_at_checked(HEAD_LEN).unwrap_or((&h, &[]));
             heads.push(partition_spectra(
-                &h[..split],
+                head,
                 BLOCK,
                 FFT_LEN,
                 fft.as_ref(),
                 scratch_len,
             ));
             tails.push(partition_spectra(
-                &h[split..],
+                tail,
                 TAIL_BLOCK,
                 TAIL_FFT_LEN,
                 tail_fft.as_ref(),
@@ -373,22 +379,21 @@ impl Kernel {
         })
     }
 
-    /// IR channel feeding audio channel `ch`: mono broadcasts, otherwise
-    /// channel-for-channel with the last IR channel covering the excess.
-    fn ir_channel_for(&self, ch: usize) -> usize {
-        ch.min(self.partitions.len() - 1)
-    }
-
     /// Convolve one full block for audio channel `ch`: consume [`BLOCK`]
-    /// pending samples, emit [`BLOCK`] ready samples.
-    fn process_block(&mut self, ch: usize) {
-        let ir_ch = self.ir_channel_for(ch);
-        let st = &mut self.state[ch];
+    /// pending samples, emit [`BLOCK`] ready samples. Returns `false`, doing
+    /// nothing, while less than a full block is pending.
+    fn process_block(&mut self, ch: usize) -> bool {
+        let Some(st) = self.state.get_mut(ch) else {
+            return false;
+        };
+        if st.pending.len() < BLOCK {
+            return false;
+        }
 
         // Slide the overlap-save window: old current half becomes the previous
         // half, the new block fills the second half.
         st.segment.copy_within(BLOCK.., 0);
-        for s in &mut st.segment[BLOCK..] {
+        for s in st.segment.get_mut(BLOCK..).unwrap_or_default() {
             *s = st.pending.pop_front().unwrap_or(0.0);
         }
 
@@ -406,7 +411,7 @@ impl Kernel {
 
         // Spectrum multiply-accumulate across the delay line.
         self.acc.fill(Complex::new(0.0, 0.0));
-        for (spec, part) in st.fdl.iter().zip(self.partitions[ir_ch].iter()) {
+        for (spec, part) in st.fdl.iter().zip(ir_channel_for(&self.partitions, ch)) {
             for ((a, x), h) in self.acc.iter_mut().zip(spec.iter()).zip(part.iter()) {
                 *a += x * h;
             }
@@ -418,12 +423,13 @@ impl Kernel {
         // half is the valid linear convolution of the new block. With a tail
         // stage, sum in its precomputed segment and run this sub-block's
         // share of the next segment's work.
+        let valid = self.acc.get(BLOCK..).unwrap_or_default();
         if let (Some(tk), Some(ts)) = (self.tail.as_mut(), st.tail.as_mut()) {
             let base = ts.phase * BLOCK;
             st.ready.extend(
-                self.acc[BLOCK..]
+                valid
                     .iter()
-                    .zip(ts.out[base..base + BLOCK].iter())
+                    .zip(ts.out.get(base..).unwrap_or_default())
                     .map(|(c, &t)| c.re + t),
             );
 
@@ -431,7 +437,9 @@ impl Kernel {
                 // A tail block just completed: window it, transform it,
                 // rotate the tail FDL, start a fresh accumulation.
                 ts.segment.copy_within(TAIL_BLOCK.., 0);
-                ts.segment[TAIL_BLOCK..].copy_from_slice(&ts.collect);
+                if let Some(current) = ts.segment.get_mut(TAIL_BLOCK..) {
+                    current.copy_from_slice(&ts.collect);
+                }
                 for (w, &s) in tk.work.iter_mut().zip(ts.segment.iter()) {
                     *w = Complex::new(s, 0.0);
                 }
@@ -445,15 +453,20 @@ impl Kernel {
 
             // Stash this sub-block's input for the tail block in progress
             // (after the phase-0 hand-off above so it is never clobbered).
-            ts.collect[base..base + BLOCK].copy_from_slice(&st.segment[BLOCK..]);
+            if let (Some(slot), Some(current)) = (
+                ts.collect.get_mut(base..base + BLOCK),
+                st.segment.get(BLOCK..),
+            ) {
+                slot.copy_from_slice(current);
+            }
 
             // This phase's slice of the tail delay-line MAC — spread so no
             // single sub-block pays for the whole line.
-            let parts = &tk.partitions[ir_ch];
+            let parts = ir_channel_for(&tk.partitions, ch);
             let chunk = parts.len().div_ceil(RATIO);
-            let lo = (ts.phase * chunk).min(parts.len());
-            let hi = ((ts.phase + 1) * chunk).min(parts.len());
-            for (spec, part) in ts.fdl.iter().skip(lo).zip(parts[lo..hi].iter()) {
+            let lo = ts.phase * chunk;
+            let share = parts.iter().skip(lo).take(chunk);
+            for (spec, part) in ts.fdl.iter().skip(lo).zip(share) {
                 for ((a, x), h) in ts.acc.iter_mut().zip(spec.iter()).zip(part.iter()) {
                     *a += x * h;
                 }
@@ -463,7 +476,11 @@ impl Kernel {
                 // Cycle ends: finish the segment and hand it over for
                 // emission throughout the next cycle.
                 tk.ifft.process_with_scratch(&mut ts.acc, &mut tk.scratch);
-                for (o, c) in ts.next.iter_mut().zip(ts.acc[TAIL_BLOCK..].iter()) {
+                for (o, c) in ts
+                    .next
+                    .iter_mut()
+                    .zip(ts.acc.get(TAIL_BLOCK..).unwrap_or_default())
+                {
                     *o = c.re;
                 }
                 std::mem::swap(&mut ts.out, &mut ts.next);
@@ -472,9 +489,20 @@ impl Kernel {
                 ts.phase += 1;
             }
         } else {
-            st.ready.extend(self.acc[BLOCK..].iter().map(|c| c.re));
+            st.ready.extend(valid.iter().map(|c| c.re));
         }
+        true
     }
+}
+
+/// Partition spectra of the IR channel feeding audio channel `ch`: mono
+/// broadcasts, otherwise channel-for-channel with the last IR channel covering
+/// the excess.
+fn ir_channel_for(partitions: &[Vec<Vec<Complex<f64>>>], ch: usize) -> &[Vec<Complex<f64>>] {
+    partitions
+        .get(ch)
+        .or(partitions.last())
+        .map_or(&[], Vec::as_slice)
 }
 
 /// Transform `h` into overlap-save partition spectra of `block` taps each,
@@ -555,13 +583,13 @@ impl ConvolutionEngine {
     }
 
     #[must_use]
-    pub fn enabled(&self) -> bool {
+    pub const fn enabled(&self) -> bool {
         self.enabled
     }
 
     /// The loaded IR source, if any (independent of the enabled flag).
     #[must_use]
-    pub fn source(&self) -> Option<&Arc<IrData>> {
+    pub const fn source(&self) -> Option<&Arc<IrData>> {
         self.source.as_ref()
     }
 
@@ -581,7 +609,7 @@ impl ConvolutionEngine {
 
     /// Fixed added latency in frames: [`BLOCK`] while convolving, 0 bypassed.
     #[must_use]
-    pub fn latency_frames(&self) -> usize {
+    pub const fn latency_frames(&self) -> usize {
         if self.enabled && self.kernel.is_some() {
             BLOCK
         } else {
@@ -604,8 +632,10 @@ impl ConvolutionEngine {
     /// resamples + re-transforms the IR, so on a live rate switch this is a
     /// heavyweight (but rare) operation — the same cost class as the effects'
     /// full rebuilds around it.
-    // float_cmp: exact compare of stored rate vs incoming is the no-op guard.
-    #[allow(clippy::float_cmp)]
+    #[expect(
+        clippy::float_cmp,
+        reason = "an exact compare of the stored rate is the no-op guard"
+    )]
     pub fn rebind_sample_rate(&mut self, sample_rate: f64) {
         if self.sample_rate == sample_rate {
             return;
@@ -647,19 +677,21 @@ impl ConvolutionEngine {
             return;
         };
         if k.state.len() < channels {
-            return; // width mismatch: never index out of bounds on the RT path
+            return; // width mismatch: leave the whole buffer untouched
         }
-        let frames = buf.len() / channels;
         for ch in 0..channels {
-            for f in 0..frames {
-                k.state[ch].pending.push_back(buf[f * channels + ch]);
+            if let Some(st) = k.state.get_mut(ch) {
+                for s in buf.chunks_exact(channels).filter_map(|frame| frame.get(ch)) {
+                    st.pending.push_back(*s);
+                }
             }
-            while k.state[ch].pending.len() >= BLOCK {
-                k.process_block(ch);
-            }
-            let st = &mut k.state[ch];
-            for f in 0..frames {
-                buf[f * channels + ch] = st.ready.pop_front().unwrap_or(0.0);
+            while k.process_block(ch) {}
+            if let Some(st) = k.state.get_mut(ch) {
+                for frame in buf.chunks_exact_mut(channels) {
+                    if let Some(s) = frame.get_mut(ch) {
+                        *s = st.ready.pop_front().unwrap_or(0.0);
+                    }
+                }
             }
         }
     }
@@ -680,8 +712,10 @@ impl ConvolutionEngine {
 /// amplitude, but a convolution kernel must preserve the *filter's* frequency
 /// response, and a filter's gain is the rate-weighted sum of its taps (e.g. an
 /// upsampled delta would otherwise gain `to/from` at DC).
-// float_cmp: the exact rate match gates the copy-through fast path.
-#[allow(clippy::float_cmp)]
+#[expect(
+    clippy::float_cmp,
+    reason = "the exact rate match gates the copy-through fast path"
+)]
 fn resample_ir(samples: &[f64], from_hz: f64, to_hz: f64) -> Vec<f64> {
     const SINC_HALF_TAPS: isize = 48;
     if !(from_hz > 0.0 && to_hz > 0.0) || from_hz == to_hz || samples.is_empty() {
@@ -710,16 +744,15 @@ fn resample_ir(samples: &[f64], from_hz: f64, to_hz: f64) -> Vec<f64> {
         let t = j as f64 / ratio;
         let centre = t.round() as isize;
         let mut acc = 0.0;
-        for i in (centre - half_width)..=(centre + half_width) {
-            if i < 0 || i as usize >= samples.len() {
-                continue;
-            }
+        let first = (centre - half_width).max(0) as usize;
+        let end = (centre + half_width + 1).max(0) as usize;
+        for (i, &sample) in samples.iter().enumerate().take(end).skip(first) {
             let d = t - i as f64;
             let x = d / half_width as f64; // in [-1, 1] inside the support
             let window = 0.42
                 + 0.5 * (std::f64::consts::PI * x).cos()
                 + 0.08 * (2.0 * std::f64::consts::PI * x).cos();
-            acc += samples[i as usize] * cutoff * sinc(cutoff * d) * window;
+            acc += sample * cutoff * sinc(cutoff * d) * window;
         }
         out.push(acc * filter_gain);
     }
@@ -766,7 +799,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::float_cmp)] // disabled/empty = exact passthrough
     fn disabled_or_empty_is_bit_exact_passthrough() {
         let mut e = ConvolutionEngine::new(2, 48_000.0);
         let input: Vec<f64> = (0..512).map(|i| (f64::from(i) * 0.01).sin()).collect();

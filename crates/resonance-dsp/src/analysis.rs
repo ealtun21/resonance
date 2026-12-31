@@ -43,7 +43,7 @@ pub fn fft_peak_hz(samples: &[f32], rate: f64, probe_hz: f64) -> f64 {
         }
     }
     // Parabolic refinement over log magnitudes of the neighbours.
-    let mag = |k: usize| buf[k].norm().max(1e-30).ln();
+    let mag = |k: usize| buf.get(k).map_or(0.0, |c| c.norm()).max(1e-30).ln();
     let delta = if peak > 0 && peak + 1 < half {
         let (a, b, c) = (mag(peak - 1), mag(peak), mag(peak + 1));
         let denom = a - 2.0 * b + c;
@@ -88,12 +88,14 @@ pub fn xcorr_fft(a: &[f64], b: &[f64]) -> Vec<f64> {
 pub fn best_integer_lag(a: &[f64], b: &[f64], max_lag: usize) -> isize {
     let c = xcorr_fft(a, b);
     let m = c.len();
-    let at = |lag: isize| c[(((lag % m as isize) + m as isize) % m as isize) as usize];
     let range = max_lag.min(m / 2 - 1) as isize;
     let mut best = 0isize;
     let mut best_v = f64::NEG_INFINITY;
     for lag in -range..=range {
-        let v = at(lag);
+        // Negative lags wrap to the end of the circular correlation.
+        let Some(&v) = c.get(lag.rem_euclid(m as isize) as usize) else {
+            continue;
+        };
         if v > best_v {
             best_v = v;
             best = lag;
@@ -115,7 +117,7 @@ pub fn power_spectrum(x: &[f64]) -> Vec<f64> {
         })
         .collect();
     FftPlanner::new().plan_fft_forward(n).process(&mut buf);
-    buf[..n / 2].iter().map(Complex::norm_sqr).collect()
+    buf.iter().take(n / 2).map(Complex::norm_sqr).collect()
 }
 
 /// Mean power spectral density per band, in dB, for the bands
@@ -134,14 +136,15 @@ pub fn band_levels_db(x: &[f64], rate: f64, edges_hz: &[f64]) -> Vec<f64> {
     let norm = rate * w2;
     let hz_per_bin = rate / n as f64;
     edges_hz
-        .windows(2)
-        .map(|e| {
-            let lo = (e[0] / hz_per_bin).ceil() as usize;
-            let hi = ((e[1] / hz_per_bin).ceil() as usize).min(p.len());
-            if lo >= hi {
+        .iter()
+        .zip(edges_hz.iter().skip(1))
+        .map(|(from, to)| {
+            let lo = (from / hz_per_bin).ceil() as usize;
+            let hi = ((to / hz_per_bin).ceil() as usize).min(p.len());
+            let Some(bins) = p.get(lo..hi).filter(|bins| !bins.is_empty()) else {
                 return f64::NEG_INFINITY;
-            }
-            let mean = p[lo..hi].iter().sum::<f64>() / (hi - lo) as f64 / norm;
+            };
+            let mean = bins.iter().sum::<f64>() / bins.len() as f64 / norm;
             10.0 * mean.max(1e-300).log10()
         })
         .collect()

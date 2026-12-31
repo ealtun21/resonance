@@ -88,8 +88,10 @@ impl<T: Sample> StreamResampler<T> {
     /// # Panics
     /// Panics if the underlying `rubato` sinc resampler rejects the derived
     /// ratio — unreachable for the validated, finite `from_hz`/`to_hz` here.
-    // float_cmp: exact rate match gates the bypass; any difference resamples.
-    #[allow(clippy::float_cmp)]
+    #[expect(
+        clippy::float_cmp,
+        reason = "an exact rate match gates the bypass; any difference resamples"
+    )]
     #[must_use]
     pub fn new(from_hz: f64, to_hz: f64, channels: usize) -> Self {
         let channels = channels.max(1);
@@ -101,6 +103,11 @@ impl<T: Sample> StreamResampler<T> {
             let ratio = to_hz / from_hz;
             // max_relative_ratio 2.0 leaves room to nudge the ratio later for
             // clock-drift tracking without rebuilding the resampler.
+            #[expect(
+                clippy::expect_used,
+                reason = "rubato only rejects a ratio <= 0 or a relative ratio < 1; both \
+                          rates are > 0 here and the relative ratio is the constant 2"
+            )]
             let rs = Async::<T>::new_sinc(
                 ratio,
                 2.0,
@@ -133,22 +140,22 @@ impl<T: Sample> StreamResampler<T> {
     /// True when no conversion is needed (`from == to`). Callers should branch
     /// on this and use their input buffer directly to avoid an extra copy.
     #[must_use]
-    pub fn is_bypass(&self) -> bool {
+    pub const fn is_bypass(&self) -> bool {
         self.inner.is_none()
     }
 
     #[must_use]
-    pub fn from_hz(&self) -> f64 {
+    pub const fn from_hz(&self) -> f64 {
         self.from_hz
     }
 
     #[must_use]
-    pub fn to_hz(&self) -> f64 {
+    pub const fn to_hz(&self) -> f64 {
         self.to_hz
     }
 
     #[must_use]
-    pub fn channels(&self) -> usize {
+    pub const fn channels(&self) -> usize {
         self.channels
     }
 
@@ -204,8 +211,16 @@ impl<T: Sample> StreamResampler<T> {
             out_inter,
             ..
         } = inner;
+        #[expect(
+            clippy::expect_used,
+            reason = "total_in = in_acc.len() / ch, so in_acc holds total_in * ch samples"
+        )]
         let in_adapter =
             InterleavedSlice::new(&in_acc[..], ch, total_in).expect("interleaved input");
+        #[expect(
+            clippy::expect_used,
+            reason = "out_inter was just resized to exactly max_out * ch samples"
+        )]
         let mut out_adapter =
             InterleavedSlice::new_mut(&mut out_inter[..], ch, max_out).expect("interleaved output");
 
@@ -219,6 +234,11 @@ impl<T: Sample> StreamResampler<T> {
         let mut next = rs.input_frames_next();
         let mut total_out = 0usize;
         while in_left >= next {
+            #[expect(
+                clippy::expect_used,
+                reason = "the loop runs only while a full input chunk is left, and max_out \
+                          leaves a whole spare chunk of output room"
+            )]
             let (nbr_in, nbr_out) = rs
                 .process_into_buffer(&in_adapter, &mut out_adapter, Some(&indexing))
                 .expect("resampler chunk");
