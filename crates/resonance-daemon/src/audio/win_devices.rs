@@ -36,6 +36,8 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::core::{GUID, HRESULT, PCWSTR};
 
+use super::apo_attach;
+
 /// Initialise COM on the calling thread for the calls that follow.
 pub(super) fn init_com() {
     #[expect(
@@ -242,10 +244,6 @@ pub(crate) fn set_default_render_endpoint(id: &str) -> bool {
     }
 }
 
-/// The per-endpoint APO attach script, compiled into the daemon so dynamic
-/// attach has no runtime file dependency (the installer ships it too).
-const ATTACH_ENDPOINT_PS: &str = include_str!("../../../../contrib/windows/attach-endpoint.ps1");
-
 /// The registry GUID for a render endpoint, parsed from its WASAPI id
 /// (`{0.0.0.00000000}.{<guid>}` → `{<guid>}`).
 pub(crate) fn endpoint_guid(wasapi_id: &str) -> Option<&str> {
@@ -253,22 +251,27 @@ pub(crate) fn endpoint_guid(wasapi_id: &str) -> Option<&str> {
 }
 
 /// Dynamically attach the Resonance APO to one render endpoint (by registry
-/// GUID). Runs the bundled per-endpoint script via PowerShell — it reuses the
-/// installer's proven ownership/slot recipe, is idempotent (a "already attached"
-/// fast path), and never restarts audiosrv. Returns the script's status line.
+/// GUID). An endpoint that already carries the APO is recognised in-process and
+/// starts no child: the daemon asks for every endpoint at every start. Any other
+/// gets the bundled per-endpoint script via PowerShell — it reuses the
+/// installer's proven ownership/slot recipe, is idempotent, and never restarts
+/// audiosrv. Returns the script's status line (or the one it would have printed).
 /// Lets a hot-plugged DAC / Bluetooth device get the EQ without re-running the
 /// installer (the daemon calls this for every newly-seen endpoint).
 pub(crate) fn attach_apo_endpoint(guid: &str) -> String {
     use std::io::Write;
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if apo_attach::is_attached(guid) {
+        return apo_attach::already_attached(guid);
+    }
     let script = std::env::temp_dir().join("resonance_attach_endpoint.ps1");
     if let Ok(mut f) = std::fs::File::create(&script) {
         #[expect(
             clippy::let_underscore_must_use,
             reason = "PowerShell reports a truncated script, and its output is what we return"
         )]
-        let _ = f.write_all(ATTACH_ENDPOINT_PS.as_bytes());
+        let _ = f.write_all(apo_attach::SCRIPT.as_bytes());
     }
     match std::process::Command::new("powershell.exe")
         .creation_flags(CREATE_NO_WINDOW)
