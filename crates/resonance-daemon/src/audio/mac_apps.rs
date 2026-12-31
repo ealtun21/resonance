@@ -8,6 +8,11 @@
 //! it touches no taps and needs no TCC permission. Per-app volume control (the
 //! muted-tap mixer) builds on this list.
 
+#![expect(
+    unsafe_code,
+    reason = "every call here is a CoreAudio HAL function, and those are unsafe to call"
+)]
+
 use super::app_streams::friendly_name_from_bundle;
 use objc2_core_audio::{
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
@@ -26,7 +31,7 @@ const SYSTEM_OBJECT: AudioObjectID = 1;
 /// Our own daemon/GUI bundle id — never list ourselves as a controllable app.
 const OWN_BUNDLE: &str = "com.ealtun21.resonance";
 
-fn global_address(selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+const fn global_address(selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress {
         mSelector: selector,
         mScope: kAudioObjectPropertyScopeGlobal,
@@ -37,7 +42,7 @@ fn global_address(selector: AudioObjectPropertySelector) -> AudioObjectPropertyA
 /// The audio HAL's current list of process objects.
 fn process_object_list() -> Vec<AudioObjectID> {
     let mut addr = global_address(kAudioHardwarePropertyProcessObjectList);
-    let addr_ptr = NonNull::new(std::ptr::from_mut(&mut addr)).unwrap();
+    let addr_ptr = NonNull::from(&mut addr);
     let mut size: u32 = 0;
     // SAFETY: system object + valid stack pointers; queries the array byte size.
     let st = unsafe {
@@ -46,7 +51,7 @@ fn process_object_list() -> Vec<AudioObjectID> {
             addr_ptr,
             0,
             std::ptr::null(),
-            NonNull::new(std::ptr::from_mut(&mut size)).unwrap(),
+            NonNull::from(&mut size),
         )
     };
     if st != 0 || size == 0 {
@@ -62,8 +67,8 @@ fn process_object_list() -> Vec<AudioObjectID> {
             addr_ptr,
             0,
             std::ptr::null(),
-            NonNull::new(std::ptr::from_mut(&mut io)).unwrap(),
-            NonNull::new(ids.as_mut_ptr().cast::<c_void>()).unwrap(),
+            NonNull::from(&mut io),
+            NonNull::from(ids.as_mut_slice()).cast::<c_void>(),
         )
     };
     if st == 0 { ids } else { Vec::new() }
@@ -77,15 +82,16 @@ fn read_scalar<T: Copy + Default>(
     let mut addr = global_address(selector);
     let mut value = T::default();
     let mut size = std::mem::size_of::<T>() as u32;
-    // SAFETY: valid stack pointers; `out` is exactly `size` bytes for `T`.
+    // SAFETY: valid stack pointers; `value` is exactly `size` bytes, and `T` is only ever
+    // `u32` or `i32` here, so whatever the HAL writes is a valid value.
     let st = unsafe {
         AudioObjectGetPropertyData(
             obj,
-            NonNull::new(std::ptr::from_mut(&mut addr)).unwrap(),
+            NonNull::from(&mut addr),
             0,
             std::ptr::null(),
-            NonNull::new(std::ptr::from_mut(&mut size)).unwrap(),
-            NonNull::new(std::ptr::from_mut(&mut value).cast::<c_void>()).unwrap(),
+            NonNull::from(&mut size),
+            NonNull::from(&mut value).cast::<c_void>(),
         )
     };
     (st == 0).then_some(value)
@@ -100,11 +106,11 @@ fn read_cfstring(obj: AudioObjectID, selector: AudioObjectPropertySelector) -> O
     let st = unsafe {
         AudioObjectGetPropertyData(
             obj,
-            NonNull::new(std::ptr::from_mut(&mut addr)).unwrap(),
+            NonNull::from(&mut addr),
             0,
             std::ptr::null(),
-            NonNull::new(std::ptr::from_mut(&mut size)).unwrap(),
-            NonNull::new(std::ptr::from_mut(&mut ptr).cast::<c_void>()).unwrap(),
+            NonNull::from(&mut size),
+            NonNull::from(&mut ptr).cast::<c_void>(),
         )
     };
     if st != 0 || ptr.is_null() {
@@ -121,7 +127,7 @@ fn read_cfstring(obj: AudioObjectID, selector: AudioObjectPropertySelector) -> O
 /// the bundle id (stable across runs); the process object id is what the per-app
 /// mixer taps. (9a: running-output only; idle apps are a later refinement.)
 #[must_use]
-pub fn enumerate_targets() -> Vec<(String, u32)> {
+pub(super) fn enumerate_targets() -> Vec<(String, u32)> {
     process_object_list()
         .into_iter()
         .filter_map(|obj| {
@@ -138,7 +144,7 @@ pub fn enumerate_targets() -> Vec<(String, u32)> {
 /// Enumerate applications currently producing output audio as [`AppStream`]s.
 /// Sorted by display name for a stable UI order.
 #[must_use]
-pub fn enumerate() -> Vec<AppStream> {
+pub(crate) fn enumerate() -> Vec<AppStream> {
     let mut apps: Vec<AppStream> = enumerate_targets()
         .into_iter()
         .map(|(bundle, obj)| {
