@@ -6696,6 +6696,7 @@ dependencies = [
  "serde",
  "thiserror 2.0.18",
  "toml 1.1.2+spec-1.1.0",
+ "windows-registry",
  "windows-sys 0.59.0",
 ]
 

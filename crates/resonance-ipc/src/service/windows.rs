@@ -16,19 +16,18 @@
 //!   - `is_enabled` → the Run key value is present.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// `Command` for a console program (`reg`, `taskkill`) that does NOT pop a
-/// console window. The GUI/daemon are `#![windows_subsystem = "windows"]`, so a
+use windows_registry::CURRENT_USER;
+
+/// `Command` for a console program (`taskkill`) that does NOT pop a console
+/// window. The GUI/daemon are `#![windows_subsystem = "windows"]`, so a
 /// console-subsystem child with no creation flags makes Windows allocate a fresh
-/// console window that flashes open/closed — the reported "cmd windows flashing
-/// under the resonance-gui icon" was the status poll spawning `tasklist`/`reg`
-/// here every ~1.5 s.
+/// console window that flashes open/closed.
 ///
-/// `pub(crate)` so `tray::autostart`'s windows backend (also
-/// `#![windows_subsystem = "windows"]`) can reuse it for its own `reg` calls
-/// instead of duplicating the flag.
+/// `pub(crate)` so `singleton`'s `taskkill` can reuse it instead of duplicating
+/// the flag.
 pub(crate) fn hidden(program: &str) -> Command {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -42,13 +41,67 @@ pub(crate) const UNIT_NAME: &str = "Resonance";
 pub(crate) const UNAVAILABLE_MESSAGE: &str =
     "the autostart registry is not writable — start the daemon by running resonanced.exe";
 
-const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-const RUN_VALUE: &str = "Resonance";
+/// The `HKCU` key whose values Windows runs at logon.
+pub(crate) const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+/// The daemon's autostart: the same value the installer's autostart task writes.
+const AUTOSTART: UserValue = UserValue {
+    key: RUN_KEY,
+    name: "Resonance",
+};
+
+/// One string value under an `HKCU` key (a logon command in the Run key), read
+/// and written in-process. The status polls ask for it every few seconds: a
+/// `reg.exe` child per question is slow, and a program that keeps spawning it
+/// on the Run key looks like malware to a heuristic scanner.
+pub(crate) struct UserValue {
+    pub(crate) key: &'static str,
+    pub(crate) name: &'static str,
+}
+
+impl UserValue {
+    /// `HKCU\<key>\<name>`, for display only.
+    pub(crate) fn display_path(&self) -> PathBuf {
+        PathBuf::from(format!(r"HKCU\{}\{}", self.key, self.name))
+    }
+
+    /// Whether the value exists, whatever its type and data. A missing key, a
+    /// missing value and a key that cannot be opened all read as "not there".
+    pub(crate) fn exists(&self) -> bool {
+        CURRENT_USER
+            .open(self.key)
+            .and_then(|key| key.get_type(self.name))
+            .is_ok()
+    }
+
+    /// Write `data` as `REG_SZ`, creating the key when it is missing and
+    /// replacing a value of any other type.
+    pub(crate) fn set(&self, data: &str) -> io::Result<()> {
+        CURRENT_USER.create(self.key)?.set_string(self.name, data)?;
+        Ok(())
+    }
+
+    /// Delete the value. Fails when the key or the value is missing.
+    pub(crate) fn remove(&self) -> io::Result<()> {
+        CURRENT_USER
+            .options()
+            .write()
+            .open(self.key)?
+            .remove_value(self.name)?;
+        Ok(())
+    }
+}
+
+/// A Run command for `exe`. Quoted: an unquoted path with a space in it
+/// ("C:\Program Files\…") is ambiguous at logon. Matches what the installer writes.
+pub(crate) fn run_command(exe: &Path) -> String {
+    format!("\"{}\"", exe.display())
+}
 
 /// Informational only (Windows has no unit file — autostart lives in the
 /// HKCU Run key). Returned for display/parity with the other backends.
 pub(crate) fn unit_path() -> PathBuf {
-    PathBuf::from(format!(r"{RUN_KEY}\{RUN_VALUE}"))
+    AUTOSTART.display_path()
 }
 
 /// The Run key is always available (no manager to probe).
@@ -71,14 +124,7 @@ pub(crate) fn is_active() -> bool {
 
 /// Enabled = the Run key value exists.
 pub(crate) fn is_enabled() -> bool {
-    hidden("reg")
-        .args(["query", RUN_KEY, "/v", RUN_VALUE])
-        .output()
-        .is_ok_and(|o| o.status.success())
-}
-
-fn daemon_exe() -> String {
-    super::daemon_bin().display().to_string()
+    AUTOSTART.exists()
 }
 
 /// Nothing to install: there is no unit file, and the daemon binary is placed
@@ -179,18 +225,7 @@ pub(crate) fn restart() -> io::Result<()> {
 }
 
 pub(crate) fn enable() -> io::Result<()> {
-    // Quote the path: a spaced "C:\Program Files\..." Run value must be quoted
-    // to launch correctly at logon. Matches what the installer writes.
-    let exe = format!("\"{}\"", daemon_exe());
-    let out = hidden("reg")
-        .args([
-            "add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", &exe, "/f",
-        ])
-        .output()?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(io::Error::other(format!("reg add Run key: {}", err.trim())));
-    }
+    AUTOSTART.set(&run_command(&super::daemon_bin()))?;
     // `enable` must leave the daemon running now (matches systemd `enable --now`
     // / xdg `enable`), not merely set the Run key for next logon. Propagate a
     // spawn failure so the UI sees a real error instead of a silent no-op.
@@ -205,8 +240,77 @@ pub(crate) fn disable() -> io::Result<()> {
         clippy::let_underscore_must_use,
         reason = "best effort: deleting a missing Run value fails, and it is then already disabled"
     )]
-    let _ = hidden("reg")
-        .args(["delete", RUN_KEY, "/v", RUN_VALUE, "/f"])
-        .output();
+    let _ = AUTOSTART.remove();
     stop()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_registry::Type;
+
+    /// A value in a key of the test's own, so nothing here touches the real Run key.
+    fn scratch(key: &'static str) -> UserValue {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "only clears what an aborted earlier run left behind"
+        )]
+        let _ = CURRENT_USER.remove_tree(key);
+        UserValue { key, name: "Demo" }
+    }
+
+    #[test]
+    fn a_missing_key_or_value_reads_as_absent_and_cannot_be_removed() {
+        let value = scratch(r"Software\ResonanceTest-absent");
+        assert!(!value.exists(), "missing key");
+        assert!(value.remove().is_err(), "missing key");
+
+        let key = CURRENT_USER.create(value.key).unwrap();
+        key.set_string("Other", "x").unwrap();
+        assert!(!value.exists(), "missing value");
+        assert!(value.remove().is_err(), "missing value");
+
+        CURRENT_USER.remove_tree(value.key).unwrap();
+    }
+
+    #[test]
+    fn set_creates_the_key_and_writes_the_command_as_a_string() {
+        let value = scratch(r"Software\ResonanceTest-set");
+        let command = run_command(Path::new(r"C:\Program Files\Resonance\resonanced.exe"));
+        assert_eq!(command, r#""C:\Program Files\Resonance\resonanced.exe""#);
+
+        value.set(&command).unwrap();
+        assert!(value.exists());
+        let key = CURRENT_USER.open(value.key).unwrap();
+        assert_eq!(key.get_type(value.name).unwrap(), Type::String);
+        assert_eq!(key.get_string(value.name).unwrap(), command);
+
+        value.remove().unwrap();
+        assert!(!value.exists());
+        assert!(key.get_type(value.name).is_err());
+
+        CURRENT_USER.remove_tree(value.key).unwrap();
+    }
+
+    #[test]
+    fn a_value_of_any_type_counts_and_set_replaces_it_with_a_string() {
+        let value = scratch(r"Software\ResonanceTest-type");
+        let key = CURRENT_USER.create(value.key).unwrap();
+        key.set_u32(value.name, 7).unwrap();
+        assert!(value.exists(), "any type is \"enabled\"");
+
+        value.set("plain").unwrap();
+        assert_eq!(key.get_type(value.name).unwrap(), Type::String);
+        assert_eq!(key.get_string(value.name).unwrap(), "plain");
+
+        CURRENT_USER.remove_tree(value.key).unwrap();
+    }
+
+    #[test]
+    fn display_path_names_the_run_value() {
+        assert_eq!(
+            unit_path(),
+            PathBuf::from(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Resonance")
+        );
+    }
 }

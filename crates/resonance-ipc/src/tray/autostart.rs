@@ -116,53 +116,36 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::{PathBuf, io};
-    // The tray is `#![windows_subsystem = "windows"]` too, so plain
-    // `Command::new("reg")` would flash an empty console window on every call
-    // (same issue `service/windows.rs`'s `hidden()` was written to fix — reuse
-    // it here rather than duplicating the `CREATE_NO_WINDOW` flag).
-    use crate::service::windows::hidden;
+    use crate::service::windows::{RUN_KEY, UserValue};
 
-    const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-    const VALUE: &str = "ResonanceTray";
+    /// The tray's own Run value, next to the daemon's (`service/windows.rs`).
+    const AUTOSTART: UserValue = UserValue {
+        key: RUN_KEY,
+        name: "ResonanceTray",
+    };
 
     pub(super) fn unit_path() -> PathBuf {
-        PathBuf::from(format!(r"HKCU\{RUN_KEY}\{VALUE}"))
+        AUTOSTART.display_path()
     }
 
     pub(super) fn is_enabled() -> bool {
-        hidden("reg")
-            .args(["query", &format!(r"HKCU\{RUN_KEY}"), "/v", VALUE])
-            .output()
-            .is_ok_and(|o| o.status.success())
+        AUTOSTART.exists()
     }
 
     pub(super) fn enable() -> io::Result<()> {
-        let exec = crate::tray::tray_bin();
-        let status = hidden("reg")
-            .args([
-                "add",
-                &format!(r"HKCU\{RUN_KEY}"),
-                "/v",
-                VALUE,
-                "/t",
-                "REG_SZ",
-                "/d",
-                &exec.display().to_string(),
-                "/f",
-            ])
-            .status()?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(io::Error::other("reg add failed"))
-        }
+        AUTOSTART.set(&crate::tray::tray_bin().display().to_string())
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "Result for parity with the Linux/macOS backends, where disable can fail"
+    )]
     pub(super) fn disable() -> io::Result<()> {
-        // Deleting a missing value returns nonzero; treat that as already-disabled.
-        let _ = hidden("reg")
-            .args(["delete", &format!(r"HKCU\{RUN_KEY}"), "/v", VALUE, "/f"])
-            .output()?;
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best effort: deleting a missing Run value fails, and it is then already disabled"
+        )]
+        let _ = AUTOSTART.remove();
         Ok(())
     }
 }
