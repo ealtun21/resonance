@@ -6626,6 +6626,7 @@ dependencies = [
  "tracing-subscriber",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-registry",
  "windows-sys 0.59.0",
 ]
 
@@ -6684,6 +6685,7 @@ dependencies = [
  "toml 1.1.2+spec-1.1.0",
  "unicode-segmentation",
  "ureq",
+ "windows-registry",
 ]
 
 [[package]]
@@ -6696,6 +6698,7 @@ dependencies = [
  "serde",
  "thiserror 2.0.18",
  "toml 1.1.2+spec-1.1.0",
+ "windows-registry",
  "windows-sys 0.59.0",
 ]
 

@@ -43,6 +43,10 @@ ron = { version = "0.12", default-features = false, features = ["std"] }
 # squig.link measurement downloader (background thread).
 ureq = { workspace = true }
 
+# The desktop accent colour for the Native themes. gpui already pulls the crate in.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-registry = "0.6"
+
 [dev-dependencies]
 # Headless test platform (TestAppContext, simulated input).
 gpui = { version = "=0.3.0", default-features = false, features = ["test-support"] }
