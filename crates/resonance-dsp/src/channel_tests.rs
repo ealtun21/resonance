@@ -190,6 +190,34 @@ fn set_channels_resizes_and_passes_through() {
 }
 
 #[test]
+fn set_channels_keeps_listen_on_new_channels() {
+    use crate::chain::{AuditionMode, BandAudition};
+    let mut chain = ProcessorChain::builder()
+        .channels(1)
+        .sample_rate(SR)
+        .add_filter(peaking_band(1000.0, 6.0, 1, ChannelMask::ALL))
+        .build();
+    chain.set_audition(Some(BandAudition {
+        band: 0,
+        mode: AuditionMode::Listen,
+    }));
+    chain.set_channels(2);
+
+    // The same 100 Hz tone on both channels, far below the band: Listen cuts it on both.
+    let mut buf: Vec<f64> = (0..4096)
+        .flat_map(|i| {
+            let x = (f64::from(i) * std::f64::consts::TAU * 100.0 / SR).sin() * 0.5;
+            [x, x]
+        })
+        .collect();
+    chain.process(&mut buf);
+    assert!(
+        buf.chunks_exact(2)
+            .all(|frame| frame[0].to_bits() == frame[1].to_bits())
+    );
+}
+
+#[test]
 fn set_channels_keeps_global_band_on_new_channels() {
     let band = peaking_band(1000.0, 9.0, 2, ChannelMask::ALL);
     let mut chain = ProcessorChain::builder()

@@ -517,7 +517,7 @@ impl ProcessorChain {
             return;
         }
         self.channels = channels;
-        for f in &mut self.filters {
+        for f in self.filters.iter_mut().chain(&mut self.audition_filter) {
             f.set_channels(channels);
         }
         self.convolution.set_channels(channels);
