@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// `serde(default)` for `EqBand::channels`: a band with no stored channel target
 /// applies to every channel (`ChannelMask::ALL`'s bit pattern).
-fn all_channels_bits() -> u64 {
+const fn all_channels_bits() -> u64 {
     u64::MAX
 }
 
