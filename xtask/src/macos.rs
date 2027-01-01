@@ -2,7 +2,7 @@
 //! quickemu), build in the guest, run the agent inside the logged-in session
 //! through launchd, pull the report back.
 
-use crate::vm::{self, Guest};
+use crate::vm::{self, Guest, RAM};
 use crate::{Opts, remove_dir, repo_root};
 use anyhow::{Result, ensure};
 use std::fmt::Write as _;
@@ -49,7 +49,7 @@ fn make_overlay(run: &Path) -> Result<()> {
         run.join(format!("{NAME}.conf")),
         format!(
             "#!/usr/bin/quickemu --vm\nguest_os=\"macos\"\ndisk_img=\"{NAME}/disk.qcow2\"\n\
-             img=\"{NAME}/RecoveryImage.img\"\nmacos_release=\"sequoia\"\ncpu_cores=\"16\"\nram=\"10G\"\n"
+             img=\"{NAME}/RecoveryImage.img\"\nmacos_release=\"sequoia\"\ncpu_cores=\"16\"\nram=\"{RAM}\"\n"
         ),
     )?;
     Ok(())

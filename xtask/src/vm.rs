@@ -17,6 +17,10 @@ pub(crate) fn home() -> Result<PathBuf> {
     Ok(PathBuf::from(home).join(".cache/resonance-e2e"))
 }
 
+/// Memory of a test guest. One guest runs at a time, and the host's memory guard ends the
+/// largest process when a tenth of its memory is all that is free: 8 GB leaves room above that.
+pub(crate) const RAM: &str = "8G";
+
 /// The ssh key authorised in the guest images (created by `image`, or
 /// `$RESONANCE_E2E_SSH_KEY` for a hand-made image).
 pub(crate) fn ssh_key() -> Result<PathBuf> {

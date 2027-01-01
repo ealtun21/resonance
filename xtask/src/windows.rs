@@ -1,7 +1,7 @@
 //! The Windows leg: boot a throwaway overlay of the base image, build and
 //! install in the guest, run the agent, pull the report back.
 
-use crate::vm::{self, Guest};
+use crate::vm::{self, Guest, RAM};
 use crate::{Opts, remove_dir, repo_root, status};
 use anyhow::{Context, Result, ensure};
 use std::fmt::Write as _;
@@ -53,7 +53,7 @@ fn make_overlay(run: &Path) -> Result<()> {
         run.join(format!("{NAME}.conf")),
         format!(
             "#!/usr/bin/quickemu --vm\nguest_os=\"windows\"\ndisk_img=\"{NAME}/disk.qcow2\"\n\
-             iso=\"{NAME}/boot.iso\"\ntpm=\"off\"\nsecureboot=\"off\"\ncpu_cores=\"16\"\nram=\"10G\"\n"
+             iso=\"{NAME}/boot.iso\"\ntpm=\"off\"\nsecureboot=\"off\"\ncpu_cores=\"16\"\nram=\"{RAM}\"\n"
         ),
     )?;
     Ok(())
