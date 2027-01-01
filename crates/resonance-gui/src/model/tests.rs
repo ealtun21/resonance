@@ -1189,6 +1189,7 @@ fn quitting_asks_only_with_unsaved_edits_and_before_overwriting() {
     rig.model.set_preamp(-3.0);
     let ask = QuitDecision::Ask {
         suggested_name: "Reference".into(),
+        other_slot: None,
     };
     assert_eq!(rig.model.request_quit(), ask);
     let Action::Confirm(confirm) = rig.model.save_and_quit("Reference") else {
@@ -1196,6 +1197,70 @@ fn quitting_asks_only_with_unsaved_edits_and_before_overwriting() {
     };
     assert_eq!(rig.model.confirm(confirm), Action::Started);
     assert!(rig.finish(Ok(OpOutput::Done)).contains(Changes::QUIT));
+    assert_eq!(rig.model.request_quit(), QuitDecision::Close);
+}
+
+#[test]
+fn quitting_counts_the_unsaved_edits_left_in_the_other_slot() {
+    let save = |rig: &mut Rig| {
+        let Action::Confirm(confirm) = rig.model.save_profile("Reference") else {
+            panic!("must ask");
+        };
+        assert_eq!(rig.model.confirm(confirm), Action::Started);
+        rig.finish(Ok(OpOutput::Done));
+        rig.file_of("Reference");
+        rig.poll();
+    };
+    let ask = |other_slot| QuitDecision::Ask {
+        suggested_name: "Reference".into(),
+        other_slot,
+    };
+
+    // B keeps the saved sound, A gets an edit and is left for B.
+    let mut rig = Rig::new();
+    assert_eq!(rig.model.store_in_other_slot(), Action::Started);
+    rig.serve();
+    rig.model.set_preamp(-2.0);
+    rig.serve();
+    assert_eq!(rig.model.switch_slot(AbSlot::B), Action::Started);
+    rig.serve();
+    assert!(!rig.model.is_dirty());
+    assert_eq!(rig.model.request_quit(), QuitDecision::AskSlot(AbSlot::A));
+    // With an edit in B too, the save that is offered leaves A's out.
+    rig.wait(1000);
+    rig.model.set_preamp(-5.0);
+    rig.serve();
+    assert_eq!(rig.model.request_quit(), ask(Some(AbSlot::A)));
+    // Back in A it is the other way round, and a save leaves B's.
+    assert_eq!(rig.model.switch_slot(AbSlot::A), Action::Started);
+    rig.serve();
+    assert!(near(rig.preamp(), -2.0));
+    assert_eq!(rig.model.request_quit(), ask(Some(AbSlot::B)));
+    save(&mut rig);
+    assert_eq!(rig.model.request_quit(), QuitDecision::AskSlot(AbSlot::B));
+    // What the daemon keeps in a slot after a restart is not known.
+    rig.daemon(DaemonEvent::Disconnected);
+    rig.poll();
+    assert_eq!(rig.model.request_quit(), QuitDecision::Close);
+
+    // The saved sound kept to compare with is no edit, also once the file holds another.
+    let mut rig = Rig::new();
+    assert_eq!(rig.model.store_in_other_slot(), Action::Started);
+    rig.serve();
+    rig.model.set_preamp(-2.0);
+    rig.serve();
+    assert_eq!(rig.model.request_quit(), ask(None));
+    save(&mut rig);
+    assert_eq!(rig.model.request_quit(), QuitDecision::Close);
+
+    // Nor is a copy of an edit that was saved from the other slot since.
+    let mut rig = Rig::new();
+    rig.model.set_preamp(-2.0);
+    rig.serve();
+    assert_eq!(rig.model.switch_slot(AbSlot::B), Action::Started);
+    rig.serve();
+    assert_eq!(rig.model.request_quit(), ask(Some(AbSlot::A)));
+    save(&mut rig);
     assert_eq!(rig.model.request_quit(), QuitDecision::Close);
 }
 
@@ -1268,7 +1333,7 @@ fn undo_and_redo_across_a_load_bring_back_the_profile_and_its_unsaved_mark() {
     rig.poll();
     assert!(near(rig.preamp(), -3.0));
     assert_eq!(belongs(&rig), (Some("Reference"), true));
-    let QuitDecision::Ask { suggested_name } = rig.model.request_quit() else {
+    let QuitDecision::Ask { suggested_name, .. } = rig.model.request_quit() else {
         panic!("must ask");
     };
     assert_eq!(suggested_name, "Reference");

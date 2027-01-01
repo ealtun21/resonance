@@ -457,21 +457,24 @@ impl Shell {
     /// Whether the window may close now. With unsaved changes it may not: the user is
     /// asked what to do with them first.
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let asked = self.own.iter().any(|(own, _)| *own == Own::Quit);
         match self.app.model(cx).request_quit() {
-            QuitDecision::Close => true,
-            QuitDecision::Ask { suggested_name } => {
-                if self.own.iter().any(|(own, _)| *own == Own::Quit) {
-                    // Asked already: bring the question to the front.
-                    if self.in_front(cx) == Some(Own::Help) {
-                        dialog::close(window, cx);
-                    }
-                } else {
-                    save::ask_before_quit(&self.app, &suggested_name, window, cx);
-                    self.opened(Own::Quit, cx);
+            QuitDecision::Close => return true,
+            QuitDecision::Ask { .. } | QuitDecision::AskSlot(_) if asked => {
+                // Asked already: bring the question to the front.
+                if self.in_front(cx) == Some(Own::Help) {
+                    dialog::close(window, cx);
                 }
-                false
+                return false;
             }
+            QuitDecision::Ask {
+                suggested_name,
+                other_slot,
+            } => save::ask_before_quit(&self.app, &suggested_name, other_slot, window, cx),
+            QuitDecision::AskSlot(slot) => save::ask_about_slot(&self.app, slot, window, cx),
         }
+        self.opened(Own::Quit, cx);
+        false
     }
 
     /// An error is easy to miss in the status bar, and a dialog may cover that: show it

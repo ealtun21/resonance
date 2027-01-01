@@ -141,6 +141,9 @@ struct Slots {
     /// Which profile the sound in a slot belongs to, if this run of the GUI stored it.
     origin_a: Option<Origin>,
     origin_b: Option<Origin>,
+    /// The sound that went there with it, to tell at quit whether a profile holds it.
+    sound_a: Option<ProfileSummary>,
+    sound_b: Option<ProfileSummary>,
 }
 
 impl Slots {
@@ -149,6 +152,8 @@ impl Slots {
         b: SlotContent::Unknown,
         origin_a: None,
         origin_b: None,
+        sound_a: None,
+        sound_b: None,
     };
 
     const fn origin(&self, slot: AbSlot) -> Option<&Origin> {
@@ -158,10 +163,17 @@ impl Slots {
         }
     }
 
-    fn set_origin(&mut self, slot: AbSlot, origin: Origin) {
+    const fn sound(&self, slot: AbSlot) -> Option<&ProfileSummary> {
         match slot {
-            AbSlot::A => self.origin_a = Some(origin),
-            AbSlot::B => self.origin_b = Some(origin),
+            AbSlot::A => self.sound_a.as_ref(),
+            AbSlot::B => self.sound_b.as_ref(),
+        }
+    }
+
+    fn set_origin(&mut self, slot: AbSlot, origin: Origin, sound: Option<ProfileSummary>) {
+        match slot {
+            AbSlot::A => (self.origin_a, self.sound_a) = (Some(origin), sound),
+            AbSlot::B => (self.origin_b, self.sound_b) = (Some(origin), sound),
         }
     }
 

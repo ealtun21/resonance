@@ -1011,15 +1011,19 @@ impl Session {
 
     /// The saves sent to the daemon since the last call, each with its revision.
     pub(crate) fn sent_saves(&mut self) -> Vec<(super::worker::Op, u64)> {
-        use super::worker::{Op, Request};
+        let mut ops = self.sent_ops();
+        ops.retain(|(op, _)| matches!(op, super::worker::Op::Save { .. }));
+        ops
+    }
+
+    /// The operations sent to the daemon since the last call, each with its revision.
+    pub(crate) fn sent_ops(&mut self) -> Vec<(super::worker::Op, u64)> {
+        use super::worker::Request;
         let workers = self.workers.iter();
         workers
             .flat_map(|workers| workers.requests.try_iter())
             .filter_map(|request| match request {
-                Request::Run {
-                    op: op @ Op::Save { .. },
-                    revision,
-                } => Some((op, revision)),
+                Request::Run { op, revision } => Some((op, revision)),
                 _ => None,
             })
             .collect()

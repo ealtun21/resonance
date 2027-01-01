@@ -7,8 +7,9 @@ use crate::app::AppHandle;
 use crate::dialogs::confirm;
 use crate::kit::{Dialog, DialogAction, TextInput, TextInputState, dialog};
 use crate::model::Model;
-use crate::model::library::Action;
+use crate::model::library::{Action, slot_name};
 use crate::model::profiles::ProfileName;
+use resonance_ipc::AbSlot;
 
 struct NameField {
     name: Entity<TextInputState>,
@@ -94,10 +95,25 @@ pub(super) fn ask_for_name(app: &AppHandle, window: &mut Window, cx: &mut App) {
     );
 }
 
-/// The window is closing with unsaved changes: save them, drop them, or stay.
-pub(super) fn ask_before_quit(app: &AppHandle, suggested: &str, window: &mut Window, cx: &mut App) {
+/// The window is closing with unsaved changes: save them, drop them, or stay. Those in
+/// `other_slot` are not part of that save.
+pub(super) fn ask_before_quit(
+    app: &AppHandle,
+    suggested: &str,
+    other_slot: Option<AbSlot>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let other = other_slot.map(slot_name).map_or_else(String::new, |slot| {
+        format!(
+            " {slot} holds other unsaved changes, which this does not save: to keep them, \
+             cancel and switch to {slot}."
+        )
+    });
     let dialog = Dialog::new("Unsaved changes")
-        .message("You have unsaved changes. Save them as a profile before quitting?")
+        .message(format!(
+            "You have unsaved changes. Save them as a profile before quitting?{other}"
+        ))
         .action(DialogAction::cancel("Cancel").tooltip("Keep the window open"))
         // Closing never stops the daemon or the tray: only this window goes.
         .action(
@@ -119,4 +135,34 @@ pub(super) fn ask_before_quit(app: &AppHandle, suggested: &str, window: &mut Win
         window,
         cx,
     );
+}
+
+/// The window is closing while only the other A/B slot holds unsaved changes: go there to
+/// save them, drop them, or stay.
+pub(super) fn ask_about_slot(app: &AppHandle, slot: AbSlot, window: &mut Window, cx: &mut App) {
+    let name = slot_name(slot);
+    let switch = DialogAction::confirm(format!("Switch to {name}"))
+        .tooltip(format!(
+            "Keep the window open and go on in {name}, where they can be saved"
+        ))
+        .on_click({
+            let app = app.clone();
+            move |window, cx| {
+                let action = app.update(cx, |session| session.model.switch_slot(slot));
+                confirm::resolve(&app, action, window, cx);
+            }
+        });
+    let dialog = Dialog::new(format!("Unsaved changes in {name}"))
+        .message(format!(
+            "{name} holds unsaved changes. They are kept only until Resonance or the computer \
+             restarts. Switch to {name} to save them as a profile?"
+        ))
+        .action(DialogAction::cancel("Cancel").tooltip("Keep the window open"))
+        .action(
+            DialogAction::new("Discard and quit")
+                .tooltip(format!("Close without saving what {name} holds"))
+                .on_click(|_, cx| cx.quit()),
+        )
+        .action(switch);
+    dialog::open(dialog, window, cx);
 }

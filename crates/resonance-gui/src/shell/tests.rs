@@ -12,15 +12,18 @@ use gpui::{
 use super::{Opened, Shell};
 use crate::app::AppHandle;
 use crate::kit::{Dialog, DialogAction, dialog};
+use crate::model::Model;
 use crate::model::browser::Purpose;
 use crate::model::demo;
 use crate::model::event::AppEvent;
+use crate::model::library::Action;
 use crate::model::prefs::{Page, UiMode, WindowSize};
 use crate::model::service::{ServiceAction, ServiceEvent};
 use crate::model::session::Session;
-use crate::model::worker::{DaemonEvent, OpOutput};
+use crate::model::worker::{DaemonEvent, Op, OpOutput};
 use crate::testing::{self, bounds, click, press, shown};
 use crate::theme::ActiveTheme;
+use resonance_ipc::{AbSlot, DaemonState};
 
 fn shell(
     cx: &mut TestAppContext,
@@ -1026,6 +1029,92 @@ fn save_and_quit_waits_for_a_name(cx: &mut TestAppContext) {
         said(cx).as_deref(),
         Some("Demo mode: nothing is saved or loaded")
     );
+}
+
+#[gpui::test]
+fn closing_asks_about_unsaved_changes_left_in_the_other_slot(cx: &mut TestAppContext) {
+    let (app, shell, cx) = connected(cx);
+    let feed = |cx: &mut VisualTestContext, event: DaemonEvent| {
+        cx.update(|_, cx| {
+            app.update(cx, |session| session.apply_event(AppEvent::Daemon(event)));
+        });
+        cx.run_until_parked();
+    };
+    // The daemon does what was asked of it and plays `sound` then.
+    let serve = |cx: &mut VisualTestContext, sound: DaemonState| {
+        loop {
+            let ops = cx.update(|_, cx| app.update(cx, Session::sent_ops));
+            if ops.is_empty() {
+                break;
+            }
+            for (op, revision) in ops {
+                let result = Ok(OpOutput::Done);
+                feed(
+                    cx,
+                    DaemonEvent::OpDone {
+                        op,
+                        revision,
+                        result,
+                    },
+                );
+            }
+        }
+        feed(cx, DaemonEvent::State(Box::new(sound)));
+    };
+    let act = |cx: &mut VisualTestContext, act: fn(&mut Model) -> Action| {
+        let action = cx.update(|_, cx| app.update(cx, |session| act(&mut session.model)));
+        assert_eq!(action, Action::Started);
+    };
+    let dialogs =
+        |cx: &mut VisualTestContext| cx.read(|cx| shell.read(cx).dialogs.read(cx).open_dialogs());
+    feed(
+        cx,
+        DaemonEvent::Profiles {
+            names: demo::profiles(),
+            saved: Some(demo::saved()),
+        },
+    );
+
+    // B keeps the saved sound, A gets an edit and is left for B.
+    act(cx, Model::store_in_other_slot);
+    serve(cx, demo::state());
+    let edited = DaemonState {
+        preamp_db: -2.0,
+        ..demo::state()
+    };
+    cx.update(|_, cx| app.update(cx, |session| session.model.set_preamp(-2.0)));
+    serve(cx, edited);
+    act(cx, |model| model.switch_slot(AbSlot::B));
+    serve(cx, demo::state());
+    assert!(!cx.read(|cx| app.model(cx).is_dirty()));
+
+    // There is nothing here to save under a name: the question is about A.
+    assert!(!cx.simulate_close());
+    cx.run_until_parked();
+    assert!(dialogs(cx) == 1 && !shown(cx, "profile-name"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(dialogs(cx), 0);
+    // Its yes goes to A and keeps the window.
+    assert!(!cx.simulate_close());
+    cx.run_until_parked();
+    press(cx, "enter");
+    cx.run_until_parked();
+    let asked = cx.update(|_, cx| app.update(cx, Session::sent_ops));
+    assert!(matches!(
+        asked.as_slice(),
+        [
+            (
+                Op::StoreSlot {
+                    slot: AbSlot::B,
+                    ..
+                },
+                _
+            ),
+            ..
+        ]
+    ));
+    assert_eq!(dialogs(cx), 0);
 }
 
 #[gpui::test]

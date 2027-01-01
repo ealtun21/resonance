@@ -135,7 +135,11 @@ pub(crate) enum QuitDecision {
     /// Unsaved edits: offer save, discard, cancel.
     Ask {
         suggested_name: String,
+        /// The other A/B slot holds unsaved edits as well, which that save leaves out.
+        other_slot: Option<AbSlot>,
     },
+    /// Only the other A/B slot holds unsaved edits: offer to go there, discard, cancel.
+    AskSlot(AbSlot),
 }
 
 impl Model {
@@ -314,7 +318,8 @@ impl Model {
     fn store(&mut self, slot: AbSlot, step: SlotStep) -> Action {
         let action = self.run_op(Op::StoreSlot { slot, step });
         if action == Action::Started {
-            self.slots.set_origin(slot, self.origin());
+            let sound = self.shown().map(ProfileSummary::from);
+            self.slots.set_origin(slot, self.origin(), sound);
         }
         action
     }
@@ -597,13 +602,29 @@ impl Model {
 
     /// Ask before closing the window. Closing never stops the daemon or the tray.
     pub(crate) fn request_quit(&self) -> QuitDecision {
-        if self.dirty {
-            QuitDecision::Ask {
+        match (self.dirty, self.unsaved_slot()) {
+            (true, other_slot) => QuitDecision::Ask {
                 suggested_name: self.current_profile().unwrap_or_default().to_owned(),
-            }
-        } else {
-            QuitDecision::Close
+                other_slot,
+            },
+            (false, Some(slot)) => QuitDecision::AskSlot(slot),
+            (false, None) => QuitDecision::Close,
         }
+    }
+
+    /// The other A/B slot, if the edits left there are in no profile. The daemon keeps a
+    /// slot only while it runs, and a later run of the GUI no longer knows what is in it.
+    fn unsaved_slot(&self) -> Option<AbSlot> {
+        let slot = other_slot(self.edited_slot());
+        let origin = self.slots.origin(slot).filter(|origin| origin.dirty)?;
+        let sound = self.slots.sound(slot)?;
+        let saved = origin
+            .profile
+            .as_ref()
+            .and_then(|name| self.saved.get(name));
+        // A copy of it may have been saved from the slot in use since.
+        let in_file = matches!(saved, Some(SavedProfile::Ready(saved)) if saved == sound);
+        (!in_file && self.slot_content(slot) == SlotContent::Stored).then_some(slot)
     }
 
     /// Save, then report [`Changes::QUIT`]. A failed save keeps the window open.
