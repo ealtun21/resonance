@@ -911,6 +911,22 @@ fn downloads_report_failures_and_added_targets() {
 }
 
 #[test]
+fn starting_the_downloader_asks_no_site_for_anything() {
+    isolated("starting_the_downloader_asks_no_site_for_anything", || {
+        // The real worker. A command to it is a job under way, and there is none.
+        let mut started = ReferenceModel::in_memory(|_| {});
+        started.start_downloader().unwrap();
+        assert!(!started.is_downloading());
+        // The first screen that needs the catalogue asks for it, once.
+        let mut r = rig();
+        assert!(r.commands.try_recv().is_err());
+        r.model.ensure_catalogue().unwrap();
+        assert!(matches!(r.commands.try_recv(), Ok(DlCmd::Init)));
+        assert!(r.commands.try_recv().is_err() && r.model.is_downloading());
+    });
+}
+
+#[test]
 fn catalogue_is_requested_once_and_sources_toggle() {
     isolated("catalogue_is_requested_once_and_sources_toggle", || {
         let mut r = rig();
@@ -1103,6 +1119,8 @@ fn the_real_worker_tunes_from_a_filled_cache() {
         let (tx, events) = channel();
         let mut m = ReferenceModel::in_memory(move |e| tx.send(e).unwrap());
         m.start_downloader().unwrap();
+        // The search is the first to ask the worker for anything.
+        assert!(!m.is_downloading());
         m.tune_by_name("acme one");
         let now = daemon(0.5);
         let deadline = Instant::now() + Duration::from_secs(120);
