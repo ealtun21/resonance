@@ -49,12 +49,13 @@ enum Sub {
         #[arg(long, conflicts_with_all = ["author", "desc", "tag"])]
         clear: bool,
     },
-    /// Set an `FxSound` effect intensity (0–100)
+    /// Set an effect's intensity and switch the effect on
     Set {
         /// Effect: fidelity / ambience / surround / `dynamic_boost` / bass / crossfeed
         effect: String,
-        /// Intensity 0–100
-        value: u8,
+        /// Intensity 0–100; surround and bass also go down to -100
+        #[arg(allow_negative_numbers = true)]
+        value: i8,
     },
     /// Toggle or set daemon power
     Power {
@@ -514,7 +515,16 @@ fn main() -> Result<()> {
         });
     }
 
+    // An amount for an effect that is switched off (as after `reset`) changes nothing you can hear.
+    let switch_on = match &sub {
+        Sub::Set { effect, value } if *value != 0 => Some(parse_effect(effect)?),
+        _ => None,
+    };
     let cmd = to_ipc_command(sub)?;
+    if let Some(effect) = switch_on {
+        let enabled = true;
+        send(Command::SetEffectEnabled { effect, enabled })?;
+    }
     let response = send(cmd)?;
     print_response(response);
     Ok(())
@@ -548,13 +558,16 @@ fn to_ipc_command(sub: Sub) -> Result<Command> {
             },
         }),
         Sub::Set { effect, value } => {
-            if value > 100 {
-                bail!("intensity must be 0–100, got {value}");
+            let effect = parse_effect(&effect)?;
+            let value = f64::from(value) / 100.0;
+            if !(effect.min()..=1.0).contains(&value) {
+                bail!(
+                    "intensity must be {}–100, got {}",
+                    effect.min() * 100.0,
+                    value * 100.0
+                );
             }
-            Ok(Command::SetEffectIntensity {
-                effect: parse_effect(&effect)?,
-                value: f64::from(value) / 100.0,
-            })
+            Ok(Command::SetEffectIntensity { effect, value })
         }
         Sub::Save { name } => Ok(Command::SaveProfile { name }),
         Sub::Profile { name } => Ok(Command::LoadProfile { name }),
@@ -1658,6 +1671,28 @@ fn parse_effect(s: &str) -> Result<FxEffectId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn set(effect: &str, value: i8) -> Result<Command> {
+        to_ipc_command(Sub::Set {
+            effect: effect.into(),
+            value,
+        })
+    }
+
+    #[test]
+    fn set_takes_a_negative_amount_only_for_the_effects_that_have_one() {
+        assert!(matches!(
+            set("bass", -50),
+            Ok(Command::SetEffectIntensity { value, .. }) if value.to_bits() == (-0.5f64).to_bits()
+        ));
+        assert!(set("fidelity", -50).is_err());
+        assert!(set("bass", 101).is_err());
+        let parsed = Cli::try_parse_from(["resonance", "set", "surround", "-30"]);
+        assert!(matches!(
+            parsed.map(|cli| cli.cmd),
+            Ok(Some(Sub::Set { value: -30, .. }))
+        ));
+    }
     use resonance_preset::metadata::PresetMeta;
     use std::path::PathBuf;
 
