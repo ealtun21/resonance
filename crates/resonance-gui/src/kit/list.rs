@@ -262,7 +262,9 @@ pub(crate) struct SliderRow {
     value: Option<SharedString>,
     trailing: Vec<AnyElement>,
     note: Option<SharedString>,
+    body: Option<AnyElement>,
     muted: bool,
+    idle: bool,
     current: bool,
     compact: bool,
     short_name: bool,
@@ -283,7 +285,9 @@ impl SliderRow {
             value: None,
             trailing: Vec::new(),
             note: None,
+            body: None,
             muted: false,
+            idle: false,
             current: false,
             compact: false,
             short_name: false,
@@ -347,6 +351,22 @@ impl SliderRow {
         self
     }
 
+    /// What opens under the row, from the name's left edge and inside the row's line: the
+    /// picture of an effect.
+    #[must_use]
+    pub(crate) fn body(mut self, element: impl IntoElement) -> Self {
+        self.body = Some(element.into_any_element());
+        self
+    }
+
+    /// A quieter name: the thing is listed but does nothing now, like an application that
+    /// plays no sound.
+    #[must_use]
+    pub(crate) const fn idle(mut self) -> Self {
+        self.idle = true;
+        self
+    }
+
     /// Greyed name, icon and value: the thing is muted or switched off.
     #[must_use]
     pub(crate) const fn muted(mut self) -> Self {
@@ -393,6 +413,8 @@ impl RenderOnce for SliderRow {
         };
         let (name_color, quiet) = if self.muted {
             (t.text_muted, t.text_muted)
+        } else if self.idle {
+            (t.text_secondary, t.text_secondary)
         } else {
             (t.text, t.text_secondary)
         };
@@ -538,7 +560,8 @@ impl RenderOnce for SliderRow {
                     .flex_1()
                     .min_w_0()
                     .child(line)
-                    .children(note),
+                    .children(note)
+                    .children(self.body),
             )
     }
 }

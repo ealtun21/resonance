@@ -321,19 +321,15 @@ impl Effects {
         view: View,
         cx: &App,
     ) -> AnyElement {
-        let t = cx.theme();
         let wrap = div().debug_selector(move || selector);
         if view.shown() != Some(detail) {
             return wrap.child(row).into_any_element();
         }
         match view {
             View::Beside(_) => wrap.child(row.current()),
-            View::Rack(_) => wrap
-                // The line goes under the picture, which belongs to the row.
-                .border_b(t.size.border)
-                .border_color(t.border)
-                .child(row.last())
-                .child(under_row(self.parts(detail, state, view, cx), cx)),
+            View::Rack(_) => {
+                wrap.child(row.body(under_row(self.parts(detail, state, view, cx), cx)))
+            }
         }
         .into_any_element()
     }
@@ -543,17 +539,13 @@ fn in_slider_place(control: impl IntoElement) -> Div {
     div().flex().child(control)
 }
 
-/// The opened picture of a row, from the left edge of the name like the row's note.
+/// The opened picture of a row.
 fn under_row(parts: Vec<AnyElement>, cx: &App) -> Div {
     let t = cx.theme();
-    // What `SliderRow` has before a name: its padding, the switch, the icon and two gaps.
-    let indent = t.space.s12 * 3.0 + t.size.toggle_w + t.size.icon_nav;
     div()
         .flex()
         .flex_col()
         .gap(t.space.s6)
-        .pl(indent)
-        .pr(t.space.s12)
         .pb(t.space.s16)
         .children(parts)
 }

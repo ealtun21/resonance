@@ -463,7 +463,7 @@ impl Mixer {
             if app.active || app.muted {
                 row
             } else {
-                row.name_slot(idle_name(&app.display_name, cx))
+                row.idle()
             }
         });
         list(cx).children(last_without_line(rows))
@@ -782,23 +782,6 @@ fn last_without_line(
     let last = rows.len().saturating_sub(1);
     rows.enumerate()
         .map(move |(index, row)| row.when(index == last, SliderRow::last))
-}
-
-/// The name of an application that is listed but plays nothing: quieter than one that
-/// plays. `SliderRow` has no tone for it.
-fn idle_name(name: &str, cx: &App) -> impl IntoElement + use<> {
-    let t = cx.theme();
-    let name = SharedString::from(name.to_owned());
-    kit::with_tooltip(
-        div()
-            .id("name")
-            .truncate()
-            .text_spec(t.role(TextRole::RowTitle))
-            .text_color(t.text_secondary)
-            .child(name.clone()),
-        Some(name),
-        cx,
-    )
 }
 
 /// A row that switches one thing: its name, a quiet note after it on the same line, and
