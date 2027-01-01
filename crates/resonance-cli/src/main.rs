@@ -57,7 +57,7 @@ enum Sub {
         #[arg(allow_negative_numbers = true)]
         value: i8,
     },
-    /// Toggle or set daemon power
+    /// Switch the sound processing on or off
     Power {
         /// on | off
         state: String,
@@ -214,9 +214,10 @@ enum Sub {
         /// Slot: a | b
         slot: String,
     },
-    /// Import a preset file (.fac / APO .txt) as a saved profile (does not load it)
+    /// Import a preset file (.fac / APO .txt) or an exported profile (.toml) as a saved profile
+    /// (does not load it)
     Import {
-        /// Path to preset file
+        /// Path to the preset or profile file
         path: String,
         /// Profile name (defaults to the file name)
         name: Option<String>,
@@ -324,7 +325,7 @@ enum DaemonAction {
     Install,
     /// Remove the user service unit (systemd unit or launchd plist)
     Uninstall,
-    /// Show service install/active/enabled status (default)
+    /// Show service install/active/enabled status
     Status,
 }
 
@@ -344,7 +345,7 @@ enum TrayAction {
     Install,
     /// Remove the autostart entry
     Uninstall,
-    /// Show running/autostart status (default)
+    /// Show running/autostart status
     Status,
     /// Get or set a config value: left-click | poll | quit-stops-daemon | recent
     Config {
@@ -1454,7 +1455,7 @@ fn print_devices(p: &Paint, s: &resonance_ipc::DaemonState) {
             String::new()
         };
         let label = s.sink_label(sink);
-        // Friendly name first; keep the node.name dimmed so it's still usable in `set-output`.
+        // Friendly name first; keep the node.name dimmed so it's still usable in `resonance output`.
         let id = if label == *sink {
             String::new()
         } else {
