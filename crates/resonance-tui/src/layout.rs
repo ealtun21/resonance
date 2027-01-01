@@ -82,10 +82,28 @@ pub(crate) const fn block_inner(area: Rect) -> Rect {
     )
 }
 
-/// Evenly-distributed row rectangles for the vertical effects column.
-pub(crate) fn effect_rows(inner: Rect, n: usize) -> Rc<[Rect]> {
-    let constraints = vec![Constraint::Ratio(1, n as u32); n];
-    Layout::vertical(constraints).split(inner)
+/// One rectangle per effect in the effects column: the effect's line first, then the gap below
+/// it. Every effect gets the same height and the group sits in the middle of the panel. A panel
+/// with fewer lines than effects scrolls to keep the one at `cursor` in view; an effect out of
+/// view gets an empty rectangle.
+pub(crate) fn effect_rows(inner: Rect, n: usize, cursor: usize) -> Vec<Rect> {
+    let visible = n.min(inner.height as usize);
+    if visible == 0 {
+        return vec![Rect::default(); n];
+    }
+    let each = inner.height / visible as u16;
+    // The last effect needs its line only, not the gap below it.
+    let used = each * (visible as u16 - 1) + 1;
+    let top = inner.y + (inner.height - used) / 2;
+    let first = band_scroll_offset(cursor, n, visible);
+    (0..n)
+        .map(|i| match i.checked_sub(first) {
+            Some(row) if row < visible => {
+                Rect::new(inner.x, top + each * row as u16, inner.width, each).intersection(inner)
+            }
+            _ => Rect::default(),
+        })
+        .collect()
 }
 
 /// Whether the band table is wide enough to show full filter-type names.

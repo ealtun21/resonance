@@ -1047,13 +1047,13 @@ fn render_effects(app: &App, frame: &mut Frame, area: Rect) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    // All effects stacked vertically, filling the column.
-    let rows = crate::layout::effect_rows(inner, EFFECT_NAMES.len());
-    for (idx, block_rect) in rows.iter().enumerate() {
-        // Vertically centre the single content line within its block.
-        let y = block_rect.y + block_rect.height / 2;
-        let line = Rect::new(block_rect.x, y, block_rect.width, 1);
-        render_effect_row(app, frame, idx, line, focused);
+    // Each effect on the first line of its rectangle; one scrolled out of view has none.
+    let rows = crate::layout::effect_rows(inner, EFFECT_NAMES.len(), app.effect_cursor);
+    for (idx, row) in rows.iter().enumerate() {
+        if row.height > 0 {
+            let line = Rect { height: 1, ..*row };
+            render_effect_row(app, frame, idx, line, focused);
+        }
     }
 }
 
@@ -1092,10 +1092,11 @@ fn render_effect_row(app: &App, frame: &mut Frame, idx: usize, area: Rect, panel
     // the gauge colour and the signed label (bipolar effects), not a half-full bar.
     let ratio = intensity.abs().clamp(0.0, 1.0);
 
-    // Layout: name (10) + gauge (remaining) + " NNNN% " (6) + gap (1) + enable (1)
+    // Layout: name (10) + gauge (remaining) + " NNNN% " (6) + gap (1) + enable (1). The gauge
+    // is what shrinks in a narrow panel, so the names stay whole and the bars start in one column.
     let [name_area, gauge_area, pct_area, _gap, enable_area] = Layout::horizontal([
         Constraint::Length(10),
-        Constraint::Min(6),
+        Constraint::Min(0),
         Constraint::Length(6),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -3267,6 +3268,51 @@ mod tests {
         assert!(cut.contains("│ Headpho… │"), "{cut}");
         assert!(cut.ends_with("│ out Living Room Spea…"), "{cut}");
         assert_eq!(cut.chars().count() as u16, fit - 18 - 12 - 3);
+    }
+
+    #[test]
+    fn effect_rows_are_evenly_spaced_and_never_share_a_line() {
+        let lines = |height: u16, cursor: usize| -> Vec<Option<u16>> {
+            crate::layout::effect_rows(Rect::new(0, 0, 20, height), 6, cursor)
+                .iter()
+                .map(|row| (row.height > 0).then_some(row.y))
+                .collect()
+        };
+        // Room to spare: the same gap between all of them, the group in the middle.
+        assert_eq!(lines(12, 0), [0, 2, 4, 6, 8, 10].map(Some));
+        assert_eq!(lines(13, 0), [1, 3, 5, 7, 9, 11].map(Some));
+        assert_eq!(lines(8, 0), [1, 2, 3, 4, 5, 6].map(Some));
+        // Fewer lines than effects: a line each, scrolled to the cursor.
+        assert_eq!(
+            lines(4, 0),
+            [Some(0), Some(1), Some(2), Some(3), None, None]
+        );
+        assert_eq!(
+            lines(4, 5),
+            [None, None, Some(0), Some(1), Some(2), Some(3)]
+        );
+        assert_eq!(lines(0, 0), [None; 6]);
+    }
+
+    #[test]
+    fn short_effects_panel_scrolls_to_the_selected_effect() {
+        let mut app = App::new();
+        app.prefs.show_spectrum = true;
+        app.state = Some(fixture(2));
+        app.effect_cursor = EFFECT_NAMES.len() - 1;
+        let (w, h) = (80, 33);
+        let effects = crate::layout::panes(Rect::new(0, 0, w, h), true, false, false).effects;
+        let inner = crate::layout::block_inner(effects);
+        assert!(
+            inner.height < 6,
+            "the panel must be too short for this test"
+        );
+        let text = render_to_text(&app, w, h);
+        // The last effects are shown whole, each on its own line; the first is scrolled away.
+        assert!(text.contains("Crossfeed "), "{text}");
+        assert!(text.contains("Dyn Boost "), "{text}");
+        assert!(text.contains("Bass "), "{text}");
+        assert!(!text.contains("Fideli"), "{text}");
     }
 
     #[test]
