@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 /// Backends round volumes, so an exact match may never come.
 const TOLERANCE: f64 = 0.005;
 /// After this the daemon's own value wins.
-const TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Pending {

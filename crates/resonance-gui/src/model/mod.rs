@@ -211,6 +211,9 @@ pub(crate) struct Model {
     /// The profile an own save or load just finished with. The next snapshot may name it, which
     /// is no news. An older daemon goes on naming the one it loaded last.
     just_named: Option<String>,
+    /// The profiles the daemon was told to load only so that it names them, each with the
+    /// moment until which a snapshot that names it is no news.
+    asked: Vec<(String, Instant)>,
     /// Profile or preset file the chain came from, also after a save or rename.
     current: Option<String>,
     /// The load the chain came from, and how many there were.
@@ -313,6 +316,7 @@ impl Model {
             mappings: Vec::new(),
             seen_preset: SeenPreset::NotYet,
             just_named: None,
+            asked: Vec::new(),
             current: None,
             load: 0,
             loads: 0,
@@ -475,6 +479,15 @@ impl Model {
                 match &command {
                     Command::SetConvolutionIr { path } => {
                         self.say_error(library::file_failure(path, "load", &error));
+                    }
+                    Command::LoadProfile { name } if self.was_asked(name) => {
+                        // The name stays behind, the sound must not: the load was to bring
+                        // part of it.
+                        if let Some(sound) = self.shown() {
+                            self.overlay.clear_chain();
+                            self.refresh_view();
+                            self.play(sound);
+                        }
                     }
                     _ => self.fail("Daemon", &error),
                 }
@@ -893,9 +906,14 @@ impl Model {
 
     fn apply_snapshot(&mut self, target: Snapshot) {
         self.touch();
+        let other_load = target.origin.load != self.load;
         self.return_to(&target.origin);
         self.edit_in(target.slot);
-        self.play(target);
+        // The daemon hears of the way back at once: it may outlive this program.
+        match self.file_to_name().filter(|_| other_load) {
+            Some((name, file)) => self.load_to_name(name, file, target),
+            None => self.play(target),
+        }
     }
 
     /// Make a chain audible without counting it as an edit.
@@ -968,34 +986,66 @@ impl Model {
     }
 
     /// Before the program exits: have the daemon name the profile the sound belongs to, which
-    /// it did not hear of when undo or a slot led to another one. The next run of the GUI has
-    /// only its word.
+    /// it did not hear of when a slot led to another one. The next run of the GUI has only its
+    /// word.
     pub(super) fn name_profile_to_daemon(&mut self) {
+        if let (Some((name, file)), Some(shown)) = (self.file_to_name(), self.shown()) {
+            self.load_to_name(name, file, shown);
+        }
+    }
+
+    /// The profile the sound belongs to and its file, if the daemon names another one and can
+    /// be told.
+    fn file_to_name(&self) -> Option<(String, ProfileSummary)> {
+        let named = match self.asked.last() {
+            Some((name, _)) => SeenPreset::Seen(Some(name.clone())),
+            None => self.seen_preset.clone(),
+        };
         if !matches!(self.hold, Hold::Free)
             || !self.connection.is_connected()
             || !self.trusts_profile()
-            || self.seen_preset == SeenPreset::Seen(self.current.clone())
+            || named == SeenPreset::Seen(self.current.clone())
         {
-            return;
+            return None;
         }
-        let Some(name) = self.current.clone() else {
-            return;
-        };
-        let (Some(SavedProfile::Ready(file)), Some(shown)) =
-            (self.saved.get(&name).cloned(), self.shown())
-        else {
-            return;
-        };
+        let name = self.current.clone()?;
+        match self.saved.get(&name)? {
+            SavedProfile::Ready(file) => Some((name, file.clone())),
+            SavedProfile::Unreadable { .. } => None,
+        }
+    }
+
+    /// Have the daemon name `name` and play `sound`. It names a profile only when it loads
+    /// one, so the file comes first and what `sound` has otherwise right after.
+    fn load_to_name(&mut self, name: String, file: ProfileSummary, sound: Snapshot) {
+        let until = self.now() + pending::TIMEOUT;
+        self.asked.push((name.clone(), until));
         self.send(Command::LoadProfile { name });
-        if file != ProfileSummary::from(shown.clone()) {
+        self.expect([
+            Pending::Preamp(sound.preamp_db),
+            Pending::Power(sound.enabled),
+            Pending::Bands(sound.bands.clone()),
+            Pending::Effects(sound.effects.clone()),
+            Pending::Dither(sound.dither_bits),
+            Pending::Phase(sound.phase),
+            Pending::Convolution(sound.convolution.clone()),
+        ]);
+        if file != ProfileSummary::from(sound.clone()) {
             let loaded = Snapshot {
                 dither_bits: file.dither_bits,
                 phase: file.phase,
                 convolution: file.convolution,
-                ..shown.clone()
+                ..sound.clone()
             };
-            self.play_over(shown, loaded);
+            self.play_over(sound, loaded);
         }
+    }
+
+    /// Whether the failed load of `name` was one of [`Self::load_to_name`], which is forgotten.
+    fn was_asked(&mut self, name: &str) -> bool {
+        let before = self.asked.len();
+        self.asked.retain(|(asked, _)| asked != name);
+        self.asked.len() != before
     }
 
     /// From now on the edits belong to `slot`.

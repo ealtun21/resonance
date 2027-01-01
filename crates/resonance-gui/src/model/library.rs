@@ -895,7 +895,19 @@ impl Model {
         }
         let first = self.seen_preset == SeenPreset::NotYet;
         self.seen_preset = seen;
-        if self.current == preset || (preset.is_some() && just_named == preset.as_deref()) {
+        // A load that was only to make the daemon name the sound is no news. Whatever was
+        // asked before it is done by then too, and another name means that nothing is left.
+        let now = self.now();
+        let asked = self
+            .asked
+            .iter()
+            .position(|(name, until)| now < *until && Some(name) == preset.as_ref());
+        self.asked
+            .drain(..asked.map_or(self.asked.len(), |at| at + 1));
+        if self.current == preset
+            || asked.is_some()
+            || (preset.is_some() && just_named == preset.as_deref())
+        {
             return;
         }
         self.changes |= Changes::PROFILES;

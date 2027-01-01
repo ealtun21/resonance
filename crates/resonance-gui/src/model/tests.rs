@@ -1464,7 +1464,7 @@ fn a_save_names_the_sound_it_was_asked_for() {
     assert_eq!(rig.model.current_profile(), Some("Evening"));
 }
 
-/// The daemon hears of the way back only when the GUI quits.
+/// The daemon hears of the way back at once: the GUI may be killed before it can quit.
 #[test]
 fn the_next_run_knows_the_profile_that_undo_led_to() {
     for edit in [None, Some(-3.0)] {
@@ -1482,14 +1482,15 @@ fn the_next_run_knows_the_profile_that_undo_led_to() {
         assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
         rig.serve();
         rig.model.undo();
+        // Shown before the daemon has done any of it.
+        assert_eq!(ProfileSummary::from(rig.model.state().unwrap()), sound);
         rig.serve();
-        assert_eq!(rig.daemon.current_preset.as_deref(), Some("Late Night"));
-
-        rig.model.name_profile_to_daemon();
-        rig.serve();
+        assert_eq!(rig.daemon.current_preset.as_deref(), Some("Reference"));
         assert_eq!(ProfileSummary::from(&rig.daemon), sound);
         assert_eq!(belongs(&rig), (Some("Reference"), edit.is_some()));
-        // Nothing left to say.
+        // The name is its own doing, not a load made elsewhere, which would end the redo.
+        assert!(rig.model.can_redo());
+        // Nothing left to say when it quits.
         rig.model.name_profile_to_daemon();
         assert!(rig.requests().is_empty());
         rig.restart_gui();
@@ -1497,16 +1498,90 @@ fn the_next_run_knows_the_profile_that_undo_led_to() {
     }
 }
 
-/// Killed, the GUI could not name it: the question stays.
 #[test]
-fn a_profile_only_the_daemon_names_is_not_saved_over_without_a_question() {
+fn a_redo_before_the_daemon_names_the_way_back_stands() {
     let mut rig = Rig::new();
-    rig.model.set_preamp(-3.0);
-    rig.serve();
     assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
     rig.serve();
     rig.model.undo();
+    for command in rig.commands() {
+        rig.obey(command);
+    }
+    rig.model.redo();
+    // This snapshot names the way back, which is no load made elsewhere.
+    rig.poll();
+    assert_eq!(belongs(&rig), (Some("Late Night"), false));
+    assert!(rig.model.can_undo() && !rig.model.can_redo());
     rig.serve();
+    assert_eq!(rig.daemon.current_preset.as_deref(), Some("Late Night"));
+    assert!(near(rig.preamp(), -9.0));
+    assert_eq!(belongs(&rig), (Some("Late Night"), false));
+    // Only its own loads are excused.
+    rig.loaded_elsewhere("Reference");
+    assert_eq!(rig.model.current_profile(), Some("Reference"));
+}
+
+#[test]
+fn a_way_back_the_daemon_cannot_name_still_brings_the_sound() {
+    let mut rig = Rig::new();
+    rig.model.set_phase(Phase::Linear);
+    rig.serve();
+    rig.file_of("Reference");
+    rig.poll();
+    let sound = ProfileSummary::from(&rig.daemon);
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+    rig.serve();
+    rig.daemon.phase_mode_linear = false;
+    rig.file_of("Late Night");
+    rig.poll();
+    rig.model.undo();
+    // The file holds the whole sound, so loading it is all that is asked.
+    let load = Command::LoadProfile {
+        name: "Reference".into(),
+    };
+    assert_eq!(rig.commands(), std::slice::from_ref(&load));
+    rig.daemon(DaemonEvent::CommandFailed {
+        command: load,
+        error: CommandError::Daemon("gone".into()),
+    });
+    rig.serve();
+    assert_eq!(ProfileSummary::from(&rig.daemon), sound);
+    assert_eq!(rig.model.current_profile(), Some("Reference"));
+    assert!(rig.text().starts_with("Undone"), "{}", rig.text());
+}
+
+/// The daemon names "Late Night" and plays the sound of "Reference" from the other slot. It
+/// hears of that only when the GUI quits.
+fn other_slot_plays() -> Rig {
+    let mut rig = Rig::new();
+    assert_eq!(rig.model.store_in_other_slot(), Action::Started);
+    rig.serve();
+    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
+    rig.serve();
+    assert_eq!(rig.model.switch_slot(AbSlot::B), Action::Started);
+    rig.serve();
+    assert_eq!(belongs(&rig), (Some("Reference"), false));
+    assert_eq!(rig.daemon.current_preset.as_deref(), Some("Late Night"));
+    rig
+}
+
+#[test]
+fn a_gui_that_quits_names_the_profile_of_the_other_slot() {
+    let mut rig = other_slot_plays();
+    assert!(rig.requests().is_empty());
+    let sound = ProfileSummary::from(&rig.daemon);
+    rig.model.name_profile_to_daemon();
+    rig.serve();
+    assert_eq!(rig.daemon.current_preset.as_deref(), Some("Reference"));
+    assert_eq!(ProfileSummary::from(&rig.daemon), sound);
+    rig.restart_gui();
+    assert_eq!(belongs(&rig), (Some("Reference"), false));
+}
+
+/// Killed, the GUI could not name it: the question stays.
+#[test]
+fn a_profile_only_the_daemon_names_is_not_saved_over_without_a_question() {
+    let mut rig = other_slot_plays();
     rig.restart_gui();
     assert_eq!(belongs(&rig), (Some("Late Night"), true));
     assert!(!rig.model.trusts_profile());
@@ -1533,12 +1608,7 @@ fn an_undo_before_the_daemon_names_a_load_or_save_stands() {
 
 #[test]
 fn a_device_switch_is_a_load_even_if_the_daemon_names_that_profile_already() {
-    let mut rig = Rig::new();
-    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
-    rig.serve();
-    rig.model.undo();
-    rig.serve();
-    assert_eq!(rig.model.current_profile(), Some("Reference"));
+    let mut rig = other_slot_plays();
     rig.daemon.active_output = Some("bluez.hd660s".into());
     rig.daemon.mapped_profile = Some("Late Night".into());
     rig.daemon.preamp_db = -9.0;
@@ -1550,22 +1620,14 @@ fn a_device_switch_is_a_load_even_if_the_daemon_names_that_profile_already() {
 #[test]
 fn a_restarted_daemon_says_what_it_loaded() {
     for event in [DaemonEvent::Reconnecting, DaemonEvent::Disconnected] {
-        let mut rig = Rig::new();
-        assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
-        rig.serve();
-        rig.model.undo();
-        rig.serve();
+        let mut rig = other_slot_plays();
         rig.daemon(event);
         rig.daemon.preamp_db = -9.0;
         rig.poll();
         assert_eq!(rig.model.current_profile(), Some("Late Night"));
     }
     // After a stall it still plays the sound that was brought back.
-    let mut rig = Rig::new();
-    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
-    rig.serve();
-    rig.model.undo();
-    rig.serve();
+    let mut rig = other_slot_plays();
     rig.daemon(DaemonEvent::Reconnecting);
     rig.poll();
     assert_eq!(rig.model.current_profile(), Some("Reference"));
