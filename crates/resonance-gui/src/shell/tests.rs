@@ -168,6 +168,51 @@ fn without_a_daemon_only_setup_is_shown(cx: &mut TestAppContext) {
     assert!(page_has_focus(&shell, Page::Equalize, cx));
 }
 
+/// A first run in `mode` that is up before the daemon: nothing of the GUI's own may reach the
+/// daemon's state without the user doing something to it.
+fn starts_without_a_word(cx: &mut TestAppContext, mode: UiMode) {
+    let mut session = Session::offline();
+    session.set_mode(mode);
+    let (app, _shell, cx) = shell(cx, session);
+    let feed = |cx: &mut VisualTestContext, event: DaemonEvent| {
+        cx.update(|_, cx| app.update(cx, |session| session.apply_event(AppEvent::Daemon(event))));
+        cx.run_until_parked();
+    };
+    feed(cx, DaemonEvent::Disconnected);
+    feed(cx, DaemonEvent::State(Box::new(demo::state())));
+    let profiles = DaemonEvent::Profiles {
+        names: demo::profiles(),
+        saved: Some(demo::saved()),
+    };
+    feed(cx, profiles);
+    feed(cx, DaemonEvent::Mappings(demo::mappings()));
+    assert!(shown(cx, "page-equalize"));
+    for page in ["rail-effects", "rail-mixer", "rail-presets", "rail-setup"] {
+        click(cx, page);
+    }
+    cx.update(|_, cx| {
+        app.update(cx, |session| {
+            session.tick();
+            assert_eq!(session.model.current_profile(), Some("Reference"));
+            assert!(!session.model.is_dirty());
+            assert!(session.asked_nothing());
+            // The probe does see what a user action sends.
+            session.model.set_preamp(-1.0);
+            assert!(!session.asked_nothing());
+        });
+    });
+}
+
+#[gpui::test]
+fn a_first_run_in_simple_mode_asks_nothing_of_the_daemon(cx: &mut TestAppContext) {
+    starts_without_a_word(cx, UiMode::Simple);
+}
+
+#[gpui::test]
+fn a_first_run_in_advanced_mode_asks_nothing_of_the_daemon(cx: &mut TestAppContext) {
+    starts_without_a_word(cx, UiMode::Advanced);
+}
+
 #[gpui::test]
 fn the_start_card_starts_the_daemon_and_says_why_it_did_not_come(cx: &mut TestAppContext) {
     let (app, _shell, cx) = shell(cx, Session::offline());

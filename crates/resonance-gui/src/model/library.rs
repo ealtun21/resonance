@@ -432,6 +432,7 @@ impl Model {
                 self.touch();
                 if let Some(origin) = self.slots.origin(slot).cloned() {
                     self.return_to(&origin);
+                    self.name_due = true;
                 } else {
                     // Whoever stored it, it may be the sound of any profile.
                     self.loads += 1;
@@ -710,9 +711,12 @@ impl Model {
                         .recent_changes()
                         .is_some_and(|changes| changes.is_empty());
                 self.replace_name(&from, Some(&to));
-                // The daemon learns the new name only by loading it.
+                // The daemon learns the new name only by loading it. Over an edited sound that
+                // waits for the file to be read under its new name.
                 if untouched {
                     self.send(Command::LoadProfile { name: to.clone() });
+                } else {
+                    self.name_due |= self.current.as_ref() == Some(&to);
                 }
                 self.say(format!("Renamed to '{to}'"));
                 self.emit(ProfileEvent::Renamed { from, to });

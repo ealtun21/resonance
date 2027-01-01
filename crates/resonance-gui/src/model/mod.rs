@@ -214,6 +214,10 @@ pub(crate) struct Model {
     /// The profiles the daemon was told to load only so that it names them, each with the
     /// moment until which a snapshot that names it is no news.
     asked: Vec<(String, Instant)>,
+    /// A switch to the other slot led to another profile, or the profile got another name. The
+    /// daemon is told once it reports the sound of the slot and the file is known: until then
+    /// nobody here knows what to load, or what to play over it.
+    name_due: bool,
     /// Profile or preset file the chain came from, also after a save or rename.
     current: Option<String>,
     /// The load the chain came from, and how many there were.
@@ -317,6 +321,7 @@ impl Model {
             seen_preset: SeenPreset::NotYet,
             just_named: None,
             asked: Vec::new(),
+            name_due: false,
             current: None,
             load: 0,
             loads: 0,
@@ -558,6 +563,10 @@ impl Model {
             }
         }
         self.refresh_view();
+        if self.name_due {
+            self.name_profile_to_daemon();
+            self.name_due = !self.is_named();
+        }
     }
 
     /// Rebuild the shown state from the last snapshot and the pending edits.
@@ -985,9 +994,9 @@ impl Model {
         self.expect([Pending::Convolution(target)]);
     }
 
-    /// Before the program exits: have the daemon name the profile the sound belongs to, which
-    /// it did not hear of when a slot led to another one. The next run of the GUI has only its
-    /// word.
+    /// Have the daemon name the profile the sound belongs to, after a slot led to another one
+    /// and before the program exits. The next run of the GUI has only its word, and the daemon
+    /// keeps it when it starts again.
     pub(super) fn name_profile_to_daemon(&mut self) {
         if let (Some((name, file)), Some(shown)) = (self.file_to_name(), self.shown()) {
             self.load_to_name(name, file, shown);
@@ -997,14 +1006,10 @@ impl Model {
     /// The profile the sound belongs to and its file, if the daemon names another one and can
     /// be told.
     fn file_to_name(&self) -> Option<(String, ProfileSummary)> {
-        let named = match self.asked.last() {
-            Some((name, _)) => SeenPreset::Seen(Some(name.clone())),
-            None => self.seen_preset.clone(),
-        };
         if !matches!(self.hold, Hold::Free)
             || !self.connection.is_connected()
             || !self.trusts_profile()
-            || named == SeenPreset::Seen(self.current.clone())
+            || self.is_named()
         {
             return None;
         }
@@ -1013,6 +1018,16 @@ impl Model {
             SavedProfile::Ready(file) => Some((name, file.clone())),
             SavedProfile::Unreadable { .. } => None,
         }
+    }
+
+    /// Whether the daemon names the profile the sound belongs to, or will once it has done
+    /// what it was asked.
+    fn is_named(&self) -> bool {
+        let named = match self.asked.last() {
+            Some((name, _)) => SeenPreset::Seen(Some(name.clone())),
+            None => self.seen_preset.clone(),
+        };
+        named == SeenPreset::Seen(self.current.clone())
     }
 
     /// Have the daemon name `name` and play `sound`. It names a profile only when it loads

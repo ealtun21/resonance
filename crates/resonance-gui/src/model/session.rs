@@ -924,6 +924,14 @@ impl Session {
             .collect()
     }
 
+    /// Whether the daemon was asked to do anything since the last call, beyond reporting.
+    pub(crate) fn asked_nothing(&mut self) -> bool {
+        use super::worker::Request;
+        let workers = self.workers.iter();
+        let mut requests = workers.flat_map(|workers| workers.requests.try_iter());
+        !requests.any(|request| matches!(request, Request::Send(_) | Request::Run { .. }))
+    }
+
     /// The saves sent to the daemon since the last call, each with its revision.
     pub(crate) fn sent_saves(&mut self) -> Vec<(super::worker::Op, u64)> {
         use super::worker::{Op, Request};
