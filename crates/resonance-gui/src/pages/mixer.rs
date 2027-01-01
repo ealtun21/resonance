@@ -294,7 +294,7 @@ impl Mixer {
                 .child("This output has no volume control"),
         };
         // The narrowest page area that holds everything in one row.
-        let one_row = window.viewport_size().width - t.height.rail >= t.size.card_min_w * 2.5;
+        let one_row = window.viewport_size().width - t.height.rail >= t.size.column_min_w * 2.5;
         Card::new().child(
             div()
                 .flex()
@@ -475,7 +475,7 @@ impl Mixer {
                 } else if app.active {
                     t.text
                 } else {
-                    t.neutral.s400
+                    t.text_secondary
                 },
                 volume: app.volume,
                 muted: app.muted,
@@ -559,7 +559,7 @@ impl Mixer {
             let app = self.app.clone();
             div().debug_selector(|| "clear-routing".into()).child(
                 Button::new("clear-routing", "Clear routing")
-                    .size(ControlSize::H26)
+                    .size(ControlSize::H28)
                     .icon(Icon::X)
                     .tooltip("Remove channel routing (straight passthrough)")
                     .on_click(move |_, _, cx| {
@@ -721,7 +721,7 @@ impl RenderOnce for LegendEye {
         let focus = kit::focus_handle(&id, window, cx);
         let t = cx.theme();
         let (glyph, tint, text, verb) = match shown {
-            Switch::On => (Icon::EyeFill, color, t.neutral.s200, "Hide"),
+            Switch::On => (Icon::EyeFill, color, t.text, "Hide"),
             Switch::Off => (Icon::EyeSlash, t.neutral.s600, t.text_muted, "Show"),
         };
         let (radius, lit) = (t.radius.small, t.text);
@@ -776,7 +776,7 @@ fn percent(volume: f64, mute: Switch, cx: &App) -> Div {
         } else if volume > FULL {
             t.boost
         } else {
-            t.neutral.s400
+            t.text_secondary
         })
         // Padded so that the slider beside it keeps its length.
         .child(format!("{:>4}", format::volume(volume)))

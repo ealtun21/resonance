@@ -357,7 +357,7 @@ impl FileBrowser {
         let t = cx.theme();
         let field = TextInput::new(&self.path)
             .w_full()
-            .size(ControlSize::H28)
+            .size(ControlSize::H32)
             .label("Folder path")
             .placeholder("type a path and press Enter")
             .select_on_focus()
@@ -390,7 +390,7 @@ impl FileBrowser {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis_start()
-                        .text_spec(t.role(TextRole::ControlLarge))
+                        .text_spec(t.role(TextRole::Control))
                         .text_color(t.text)
                         .child(path.text()),
                 )
@@ -468,7 +468,7 @@ impl FileBrowser {
                 SearchBox::new(&self.search)
                     .flex_1()
                     .min_w_0()
-                    .size(ControlSize::H28)
+                    .size(ControlSize::H32)
                     .placeholder("filter by name")
                     .on_change(cx.listener(|this, text: &SharedString, _, cx| {
                         this.filter(text, cx);
@@ -545,8 +545,8 @@ impl FileBrowser {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_spec(t.role(TextRole::ControlLarge))
-                    .text_color(if current { t.text } else { t.neutral.s200 })
+                    .text_spec(t.role(TextRole::Control))
+                    .text_color(t.text)
                     .child(item.name),
             )
             .children(hint.map(|hint| {
@@ -797,14 +797,14 @@ impl FileBrowser {
             )
             .child(
                 Button::new("cancel", "Cancel")
-                    .size(ControlSize::H30)
+                    .size(ControlSize::H32)
                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
             )
             .child(
                 div().debug_selector(|| "file-accept".into()).child(
                     Button::new("accept", label)
                         .style(style)
-                        .size(ControlSize::H30)
+                        .size(ControlSize::H32)
                         .when(*choice == Choice::Nothing, Button::disabled)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.accept(Accept::Button, window, cx);

@@ -330,7 +330,7 @@ impl ManageTargets {
                     let (this, item) = (on_add.clone(), item.clone());
                     let add = Button::new(("add", index), "Add")
                         .icon(Icon::Plus)
-                        .size(ControlSize::H26)
+                        .size(ControlSize::H28)
                         .tooltip(tooltip)
                         .on_click(move |_, _, cx| {
                             // Fails only when the dialog has closed meanwhile.

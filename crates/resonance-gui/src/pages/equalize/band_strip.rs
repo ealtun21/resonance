@@ -177,7 +177,7 @@ impl Render for BandStrip {
         });
         // The scroll area clips: it reaches into the margins around it so that focus rings
         // and the scrollbar have room, and the chips still line up with the card.
-        let (room, below) = (t.space.s5, t.space.s10);
+        let (room, below) = (t.space.s4, t.space.s10);
         let clear = (!bands.is_empty()).then(|| {
             let app = self.app.clone();
             div()

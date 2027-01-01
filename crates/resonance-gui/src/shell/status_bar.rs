@@ -171,7 +171,7 @@ impl Render for StatusBar {
             div()
                 .flex()
                 .flex_none()
-                .gap(t.space.s5)
+                .gap(t.space.s4)
                 .child(label)
                 .child(value(text, color))
         };
@@ -183,22 +183,18 @@ impl Render for StatusBar {
                     "· {}",
                     format::rate_short(state.capture_rate, state.sample_rate)
                 ),
-                t.neutral.s200,
+                t.text,
             ),
             None => div().flex_none().child(labels::backend_label()),
         }];
         let readout = &self.shown;
         if let (Some(state), UiMode::Advanced) = (state, session.mode()) {
             let [input, output, load] = readout.levels.clone();
-            let level = if readout.clipping {
-                t.cut
-            } else {
-                t.neutral.s200
-            };
+            let level = if readout.clipping { t.cut } else { t.text };
             let load_color = match readout.load {
                 Load::TooHigh => t.cut,
                 Load::High => t.warn,
-                Load::Fine => t.neutral.s200,
+                Load::Fine => t.text,
             };
             left.push(div().flex_none().child(labels::channel_count_label(
                 state.channels.max(1),
@@ -242,7 +238,7 @@ impl Render for StatusBar {
                 // One line of room: the rest of a long error was in the toast.
                 status.text.lines().next().unwrap_or_default().to_owned(),
                 match status.kind {
-                    StatusKind::Info => t.neutral.s200,
+                    StatusKind::Info => t.text,
                     StatusKind::Error => t.cut,
                 },
             )),
@@ -268,7 +264,7 @@ impl Render for StatusBar {
                 .flex()
                 .min_w_0()
                 .items_center()
-                .gap(t.space.s5)
+                .gap(t.space.s4)
                 .child(
                     div()
                         .min_w_0()
@@ -286,7 +282,7 @@ impl Render for StatusBar {
                                 format!("Set preamp to {}", format::gain(risk.preamp_db)),
                             )
                             .ghost()
-                            .size(ControlSize::H26)
+                            .size(ControlSize::H28)
                             .tooltip(CLIP_HINT_HELP)
                             .on_click(move |_, _, cx| app.update(cx, Session::fit_preamp)),
                         ),

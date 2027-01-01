@@ -290,7 +290,7 @@ impl Presets {
                         div().debug_selector(|| "save-current".into()).child(
                             Button::new("save-current", "Save current…")
                                 .primary()
-                                .size(ControlSize::H30)
+                                .size(ControlSize::H32)
                                 .icon(Icon::FloppyDisk)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_save_field(window, cx);
@@ -360,7 +360,7 @@ impl Presets {
                     .child(
                         Button::new("save", "Save")
                             .primary()
-                            .size(ControlSize::H30)
+                            .size(ControlSize::H32)
                             .tooltip("Save the current sound as a profile with this name")
                             .when(name.is_none(), Button::disabled)
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
@@ -412,13 +412,13 @@ impl Presets {
                     .min_w_0()
                     .truncate()
                     .text_spec(t.role(TextRole::Help))
-                    .text_color(if dirty { t.neutral.s200 } else { t.text_muted })
+                    .text_color(if dirty { t.text } else { t.text_muted })
                     .child(text),
             )
             .child(
                 Button::new("save-edits", "Save")
                     .ghost()
-                    .size(ControlSize::H26)
+                    .size(ControlSize::H28)
                     .trailing_icon(Icon::ArrowRight)
                     .tooltip("Save the current sound as a profile")
                     .when(!dirty, Button::disabled)
@@ -585,7 +585,7 @@ impl Presets {
             .flex_col()
             .flex_none()
             .gap(t.space.s4)
-            .px(t.space.s14)
+            .px(t.space.s12)
             .py(t.space.s8)
             .bg(t.accent_tint(Tint::Hover))
             .when(!last, |row| {
@@ -767,7 +767,7 @@ impl Presets {
                         div()
                             .flex()
                             .flex_wrap()
-                            .gap_x(t.space.s14)
+                            .gap_x(t.space.s16)
                             .gap_y(t.space.s4)
                             .text_spec(t.role(TextRole::Help))
                             .children(facts.into_iter().flatten())
@@ -982,7 +982,7 @@ impl Presets {
             .items_center()
             .gap(t.space.s10)
             .px(t.space.card_x)
-            .py(t.space.s9)
+            .py(t.space.s8)
             .when(!last, |row| {
                 row.border_b(t.size.border).border_color(t.border)
             })
@@ -1075,7 +1075,7 @@ pub(super) fn slot_controls(
     let switch = {
         let (app, focus) = (app.clone(), focus.cloned());
         Segmented::new("slots", slot_index(model.playing_slot()))
-            .size(ControlSize::H30)
+            .size(ControlSize::H32)
             .label("Slot that plays")
             .option("A")
             .option("B")
@@ -1209,7 +1209,7 @@ fn change_row(change: Change, last: bool, t: &Tokens) -> impl IntoElement + use<
         .items_center()
         .gap(t.space.s8)
         .px(t.space.card_x)
-        .py(t.space.s7)
+        .py(t.space.s8)
         .when(!last, |row| {
             row.border_b(t.size.border).border_color(t.border)
         })

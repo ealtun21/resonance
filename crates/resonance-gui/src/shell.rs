@@ -545,7 +545,7 @@ impl Shell {
             .flex_none()
             .items_center()
             .justify_center()
-            .gap(t.space.s3)
+            .gap(t.space.s4)
             .size(t.height.rail_item)
             .rounded(radius)
             .text_spec(t.role(TextRole::RailLabel))

@@ -175,7 +175,7 @@ impl Equalize {
         let anchor = |part| tour::anchor(&self.tour, Anchor::Part(part));
         let kicker = Kicker::new("Equalizer");
         // The reference controls need the room of the note when there is little.
-        let narrow = window.viewport_size().width < t.size.card_min_w * 2.5;
+        let narrow = window.viewport_size().width < t.size.column_min_w * 2.5;
         let card = Card::new()
             .kicker(if narrow {
                 kicker

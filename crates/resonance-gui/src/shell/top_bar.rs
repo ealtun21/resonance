@@ -13,7 +13,7 @@ use crate::dialogs::confirm;
 use crate::icons::{Icon, icon};
 use crate::kit::{
     self, Align, Divider, Fill, IconButton, Menu, MenuItem, NumberField, Segmented, Select, Slider,
-    SliderStyle, ValueRange, chrome,
+    ValueRange, chrome,
 };
 use crate::model::actions::{PREAMP_DB, Switch};
 use crate::model::format;
@@ -236,7 +236,7 @@ impl Shell {
             .flex()
             .flex_none()
             .items_center()
-            .gap(t.space.s9)
+            .gap(t.space.s8)
             .text_spec(t.role(TextRole::Wordmark))
             .child(icon(Icon::BrandWave).size(t.size.icon_nav).color(t.accent))
             .children(squeeze.keeps(Squeeze::Wordmark).then_some("Resonance"))
@@ -276,7 +276,7 @@ impl Shell {
             .items_center()
             .gap(t.space.s8)
             .h(t.scaled(POWER_H))
-            .px(t.space.s14)
+            .px(t.space.s12)
             .rounded(t.radius.control)
             .border(t.size.border)
             .border_color(Tint::Outline.of(color))
@@ -335,7 +335,6 @@ impl Shell {
         };
         let slider = squeeze.slider_width().map(|width| {
             Slider::new("preamp", db, range)
-                .kind(SliderStyle::Glow)
                 .fill(Fill::FromZero)
                 .default_value(0.0)
                 .label("Preamp")
@@ -361,7 +360,7 @@ impl Shell {
             .children(squeeze.keeps(Squeeze::PreampLabel).then(|| {
                 div()
                     .text_spec(t.role(TextRole::Control))
-                    .text_color(t.neutral.s300)
+                    .text_color(t.text_secondary)
                     .child("Preamp")
             }))
             .children(slider)
@@ -527,7 +526,7 @@ impl Shell {
             .items_center()
             .gap(t.space.s8)
             .h(t.height.input)
-            .px(t.space.s11)
+            .px(t.space.s12)
             .rounded(t.radius.control)
             .border(t.size.border)
             .border_color(t.border)
@@ -536,7 +535,7 @@ impl Shell {
             })
             .text_spec(t.role(TextRole::Control))
             .text_color(if current.is_some() {
-                t.neutral.s200
+                t.text
             } else {
                 t.text_muted
             })
@@ -611,7 +610,7 @@ impl Shell {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(t.space.s14)
+                .gap(t.space.s12)
                 .children(divider())
                 .child(self.history(cx))
         });
@@ -625,7 +624,7 @@ impl Shell {
             .flex_none()
             .items_center()
             .gap(if squeeze.keeps(Squeeze::Dividers) {
-                t.space.s14
+                t.space.s12
             } else {
                 t.space.s8
             })

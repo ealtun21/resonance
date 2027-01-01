@@ -119,6 +119,8 @@ struct Gesture {
 }
 
 const PERCENT: ValueRange = ValueRange::new(0.0, 100.0, 1.0);
+/// A slider this wide has a 240 px track: the knob is 14 px and stays inside it.
+const SLIDER_W: f32 = 254.0;
 
 #[gpui::test]
 fn slider_takes_its_value_from_the_press_and_the_total_travel(cx: &mut TestAppContext) {
@@ -129,12 +131,12 @@ fn slider_takes_its_value_from_the_press_and_the_total_travel(cx: &mut TestAppCo
             ..Gesture::default()
         },
         |state, _, cx| {
-            // A 12 px knob on a 252 px slider leaves a 240 px track: 2.4 px per unit.
+            // 240 px of track: 2.4 px per unit.
             div()
                 .absolute()
                 .left(px(100.0))
                 .top(px(100.0))
-                .w(px(252.0))
+                .w(px(SLIDER_W))
                 .child(marked(
                     "slider",
                     Slider::new("slider", state.value, PERCENT)
@@ -158,8 +160,8 @@ fn slider_takes_its_value_from_the_press_and_the_total_travel(cx: &mut TestAppCo
         },
     );
     let track = bounds(cx, "slider");
-    assert_eq!(track.size.width, px(252.0));
-    let at = |value: f32| point(px(106.0 + 2.4 * value), track.center().y);
+    assert_eq!(track.size.width, px(SLIDER_W));
+    let at = |value: f32| point(px(107.0 + 2.4 * value), track.center().y);
     let value = |cx: &mut VisualTestContext| host.read_with(cx, |host, _| host.state.value);
 
     // A press on the track jumps there and goes on as a drag.
@@ -750,12 +752,12 @@ fn select_opens_chooses_and_gives_focus_back(cx: &mut TestAppContext) {
     cx.simulate_click(point(px(900.0), px(700.0)), Modifiers::none());
     cx.simulate_keystrokes("end enter escape");
     assert_eq!(chosen(cx), vec![1, 3, 0]);
-    // A click on a row chooses it: the rows are 30 high, under a 4 px gap and padding.
+    // A click on a row chooses it: the rows are 32 high, under a 4 px gap and padding.
     click(cx, "select");
     let trigger = bounds(cx, "select");
     let third = point(
         trigger.center().x,
-        trigger.bottom() + px(4.0 + 1.0 + 4.0 + 2.5 * 30.0),
+        trigger.bottom() + px(4.0 + 1.0 + 4.0 + 2.5 * LIST_ROW),
     );
     cx.simulate_mouse_move(third, None, Modifiers::none());
     cx.simulate_click(third, Modifiers::none());
@@ -1217,7 +1219,7 @@ fn searchable_select_filters_and_chooses(cx: &mut TestAppContext) {
     let trigger = bounds(cx, "select");
     let row = point(
         trigger.center().x,
-        trigger.bottom() + px(4.0 + 1.0 + 30.0 + 4.0 + 15.0),
+        trigger.bottom() + px(4.0 + 1.0 + LIST_ROW + 4.0 + 15.0),
     );
     cx.simulate_mouse_move(row, None, Modifiers::none());
     cx.simulate_click(row, Modifiers::none());
@@ -1805,7 +1807,7 @@ fn pair(
                 .absolute()
                 .left(px(100.0))
                 .top(px(100.0))
-                .w(px(252.0))
+                .w(px(SLIDER_W))
                 .flex()
                 .flex_col()
                 .gap(px(40.0))
@@ -2465,14 +2467,14 @@ fn tab_scrolls_to_the_list_row_it_lands_on(cx: &mut TestAppContext) {
     );
 }
 
-/// The tallest a floating list gets, and the height of its rows.
-const LIST_HEIGHT: f32 = 288.0;
-const LIST_ROW: f32 = 30.0;
+/// The height of the rows of a floating list.
+const LIST_ROW: f32 = 32.0;
 
 /// Clicks the row `up` rows above the lowest one a long list shows under its trigger.
 fn click_from_the_bottom(cx: &mut VisualTestContext, trigger: &'static str, up: f32) {
     let trigger = bounds(cx, trigger);
-    let bottom = trigger.bottom() + px(4.0 + 1.0 + LIST_HEIGHT);
+    // The bar is inset by 2 px from the part that scrolls.
+    let bottom = bounds(cx, "scrollbar").bottom() + px(2.0);
     let at = point(
         trigger.left() + px(20.0),
         bottom - px(LIST_ROW * (up + 0.5)),

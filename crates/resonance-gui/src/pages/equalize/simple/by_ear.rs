@@ -75,7 +75,7 @@ impl Simple {
             .map(|(index, point)| {
                 let on = current == Some(point);
                 let pill = Pill::new(("start", index), point.label(), on)
-                    .size(ControlSize::H26)
+                    .size(ControlSize::H28)
                     .when(locked, Pill::disabled)
                     .on_change(cx.listener(move |this, _: &bool, _, cx| {
                         this.app
@@ -105,10 +105,10 @@ impl Simple {
                     .flex()
                     .flex_1()
                     .gap(t.space.s4)
-                    .px(t.space.s14)
+                    .px(t.space.s16)
                     // Low, the page fits the smallest window without scrolling.
-                    .pt(if low { t.space.s12 } else { t.space.s18 })
-                    .pb(t.space.s14)
+                    .pt(if low { t.space.s12 } else { t.space.s16 })
+                    .pb(t.space.s16)
                     .children(columns),
             )
             .child(
@@ -218,7 +218,7 @@ impl Simple {
             .min_w_0()
             .items_center()
             .justify_center()
-            .gap(t.space.s7)
+            .gap(t.space.s8)
             .child(
                 div()
                     .text_spec(t.role(TextRole::MonoMeter))
@@ -252,7 +252,7 @@ impl Simple {
                 div()
                     .debug_selector(move || format!("tone-name-{index}"))
                     .text_spec(t.role(TextRole::Control))
-                    .text_color(t.neutral.s200)
+                    .text_color(t.text)
                     .child(name),
             )
             .child(

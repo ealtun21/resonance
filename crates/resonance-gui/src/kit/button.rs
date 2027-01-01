@@ -40,16 +40,16 @@ impl ButtonStyle {
         match self {
             Self::Primary => Paint {
                 border: t.accent,
-                text: t.accent,
+                text: t.accent_ink,
                 fill: clear,
                 hover_border: t.accent,
-                hover_text: t.accent,
+                hover_text: t.accent_ink,
                 hover_fill: t.accent_tint(Tint::Active),
                 pressed_fill: t.accent_tint(Tint::Halo),
             },
             Self::Secondary => Paint {
                 border: t.border,
-                text: t.neutral.s200,
+                text: t.text,
                 fill: clear,
                 hover_border: t.accent_ramp.s700,
                 hover_text: t.accent_ramp.s200,
@@ -58,7 +58,7 @@ impl ButtonStyle {
             },
             Self::Ghost => Paint {
                 border: clear,
-                text: t.neutral.s300,
+                text: t.text_secondary,
                 fill: clear,
                 hover_border: clear,
                 hover_text: t.text,
@@ -213,7 +213,7 @@ impl RenderOnce for Button {
         let radius = if self.pill {
             self.size.height(t) / 2.0
         } else {
-            self.size.radius(&t.radius)
+            t.radius.control
         };
         // A value button stands next to selects: same caret.
         let glyph_size = if self.mono.is_some() {
@@ -243,7 +243,7 @@ impl RenderOnce for Button {
             .text_spec(t.role(if self.mono.is_some() {
                 TextRole::MonoControl
             } else {
-                self.size.text()
+                TextRole::Control
             }))
             .text_color(self.mono.unwrap_or(paint.text))
             .whitespace_nowrap()
@@ -338,7 +338,7 @@ impl IconButton {
         self
     }
 
-    /// The 24 px stepper size.
+    /// The 28 px size, for the inside of a row.
     #[must_use]
     pub(crate) const fn small(mut self) -> Self {
         self.small = true;
@@ -408,7 +408,7 @@ impl RenderOnce for IconButton {
         } else if self.alert {
             (frame, t.cut, clear)
         } else {
-            (frame, t.neutral.s300, clear)
+            (frame, t.text_secondary, clear)
         };
         let (hover_border, hover_text, hover_fill) = match (self.danger, self.style) {
             (true, IconButtonStyle::Ghost) => (clear, t.cut, Tint::Active.of(t.cut)),
@@ -422,7 +422,7 @@ impl RenderOnce for IconButton {
         let radius = if self.round {
             side / 2.0
         } else {
-            t.radius.field
+            t.radius.control
         };
         let control = div()
             .id(self.id)
@@ -498,7 +498,7 @@ impl RenderOnce for Link {
             .flex_none()
             .track_focus(&focus)
             .cursor_pointer()
-            .text_color(t.accent)
+            .text_color(t.accent_ink)
             .hover(|s| s.text_color(hover))
             .role(Role::Link)
             .aria_label(self.label.clone())

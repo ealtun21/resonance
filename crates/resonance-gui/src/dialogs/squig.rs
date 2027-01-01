@@ -175,8 +175,8 @@ fn row(index: usize, item: &Item, marked: bool, cx: &App) -> gpui::Stateful<gpui
         .items_center()
         .gap(t.space.s10)
         .pl(t.space.s10)
-        .pr(t.space.s14)
-        .rounded(t.radius.readout)
+        .pr(t.space.s12)
+        .rounded(t.radius.control)
         .cursor_pointer()
         .map(|row| {
             if marked {
@@ -380,7 +380,7 @@ pub(super) fn sources_footer(
         let app = app.clone();
         Button::new(id, id)
             .ghost()
-            .size(ControlSize::H26)
+            .size(ControlSize::H28)
             .tooltip(tooltip)
             .on_click(move |_, _, cx| {
                 report(&app, cx, |reference| reference.select_sources(selection));
@@ -394,7 +394,7 @@ pub(super) fn sources_footer(
             source.name.clone()
         };
         Pill::new(SharedString::from(source.id.clone()), label, source.enabled)
-            .size(ControlSize::H26)
+            .size(ControlSize::H28)
             .tooltip("Toggle this squig.link source on/off")
             .on_change(move |_, _, cx| {
                 report(&app, cx, |reference| reference.toggle_source(&id));
@@ -405,7 +405,7 @@ pub(super) fn sources_footer(
     let title = if low {
         let toggle = Button::new("sources-toggle", format!("Sources ({count})"))
             .ghost()
-            .size(ControlSize::H26)
+            .size(ControlSize::H28)
             .icon(if open { Icon::CaretUp } else { Icon::CaretDown })
             .tooltip("Show or hide the squig.link sources")
             .on_click(move |_, _, cx| {

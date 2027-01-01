@@ -134,11 +134,7 @@ impl RenderOnce for ListRow {
         let fill = t.accent_tint(Tint::Hover);
         let clickable = self.on_click.is_some();
         let revealed = focus.is_focused(window) || actions_focus.contains_focused(window, cx);
-        let title_color = match (self.muted, self.active) {
-            (true, _) => t.text_muted,
-            (false, true) => t.text,
-            (false, false) => t.neutral.s200,
-        };
+        let title_color = if self.muted { t.text_muted } else { t.text };
         let actions = (!self.actions.is_empty()).then(|| {
             div()
                 .track_focus(&actions_focus)
@@ -162,10 +158,10 @@ impl RenderOnce for ListRow {
             .flex()
             .flex_none()
             .items_center()
-            .gap(t.space.s11)
-            .pl(t.space.s14 - t.size.border)
+            .gap(t.space.s12)
+            .pl(t.space.s12)
             .pr(t.space.s16)
-            .py(t.space.s9)
+            .py(t.space.s8)
             .when(!self.last, |row| {
                 row.border_b(t.size.border).border_color(t.border)
             })

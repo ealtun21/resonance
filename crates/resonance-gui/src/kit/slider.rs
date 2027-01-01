@@ -632,15 +632,13 @@ fn slider_root(
         })
 }
 
-/// The three horizontal slider looks of the mockup.
+/// The two horizontal slider looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum SliderStyle {
-    /// 3 px track, 11 px glowing knob: the top-bar preamp.
-    Glow,
-    /// 4 px track, 12 px knob: mixer rows.
+    /// 4 px track, 14 px knob.
     #[default]
     Standard,
-    /// 4 px track, 14 px knob: effect amounts.
+    /// 6 px track, 18 px knob: the one slider a Simple panel is about.
     Large,
 }
 
@@ -765,9 +763,8 @@ impl RenderOnce for Slider {
         state.update(cx, |state, _| state.wheel.drawn());
         let t = cx.theme();
         let (track, knob) = match self.style {
-            SliderStyle::Glow => (t.size.track_thin, t.size.knob_small),
             SliderStyle::Standard => (t.size.track, t.size.knob),
-            SliderStyle::Large => (t.size.track, t.size.knob_large),
+            SliderStyle::Large => (t.size.track_large, t.size.knob_large),
         };
         let height = t.size.slider_box;
         let at = self.range.fraction(self.value);
@@ -810,10 +807,7 @@ impl RenderOnce for Slider {
                     .top((height - knob) / 2.0)
                     .size(knob)
                     .rounded(knob)
-                    .bg(knob_tone)
-                    .when(self.style == SliderStyle::Glow && !self.muted, |knob| {
-                        knob.shadow(t.shadow_glow())
-                    }),
+                    .bg(knob_tone),
             );
         let root = self
             .base

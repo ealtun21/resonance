@@ -186,7 +186,7 @@ impl Effects {
                 .flex_col()
                 .gap(t.space.s10)
                 .w(t.size.toast_w)
-                .p(t.space.s14)
+                .p(t.space.s16)
                 .child(
                     div()
                         .flex()
@@ -270,7 +270,7 @@ impl Effects {
         let t = cx.theme();
         let percent = div()
             .text_spec(t.role(TextRole::MonoControl))
-            .text_color(if on { t.neutral.s400 } else { t.text_muted })
+            .text_color(if on { t.text_secondary } else { t.text_muted })
             .child(format::effect_amount(effect, amount));
         let accordion = Accordion::new("detail", format!("{} details", effect.label()), open)
             .head(help(description(effect), cx).flex_1().min_w_0())
@@ -319,7 +319,7 @@ impl Effects {
                 .debug_selector(move || format!("dither-{label}"))
                 .child(
                     Pill::new(label, label, state.dither_bits == bits)
-                        .size(ControlSize::H26)
+                        .size(ControlSize::H28)
                         .tooltip("Output dither depth")
                         .on_change(move |_, _, cx| app.update(cx, |s| s.model.set_dither(bits))),
                 )
@@ -371,18 +371,14 @@ impl Effects {
         let remove = {
             let app = self.app.clone();
             Button::new("ir-remove", "Remove")
-                .size(ControlSize::H26)
+                .size(ControlSize::H28)
                 .on_click(move |_, _, cx| app.update(cx, |s| s.model.clear_convolution()))
         };
         let file = div()
             .id("ir-name")
             .truncate()
             .text_spec(t.role(TextRole::Control))
-            .text_color(if ir.enabled {
-                t.neutral.s200
-            } else {
-                t.text_muted
-            })
+            .text_color(if ir.enabled { t.text } else { t.text_muted })
             .child(ir.name.clone());
         let facts = open.then(|| {
             let facts = ir_facts(ir, state.sample_rate)
@@ -426,7 +422,7 @@ impl Effects {
     fn picker(&self, label: &'static str) -> Button {
         let app = self.app.clone();
         Button::new("ir-pick", label)
-            .size(ControlSize::H26)
+            .size(ControlSize::H28)
             .on_click(move |_, window, cx| {
                 dialogs::file_browser::open(&app, Purpose::LoadIr, window, cx);
             })
@@ -517,7 +513,7 @@ fn plot_detail(plot: Plot, effect: FxEffectId, power: Switch, cx: &App) -> Div {
         .child(
             div()
                 .relative()
-                .h(t.space.s14)
+                .h(t.space.s16)
                 .text_spec(t.role(TextRole::MonoAxis))
                 .children(marks),
         )

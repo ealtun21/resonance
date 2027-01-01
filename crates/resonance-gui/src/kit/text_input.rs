@@ -939,9 +939,9 @@ impl TextInput {
             label: None,
             leading: None,
             trailing: Vec::new(),
-            size: ControlSize::H30,
+            size: ControlSize::H32,
             frame: Frame::default(),
-            role: TextRole::ControlLarge,
+            role: TextRole::Control,
             align: TextAlign::Left,
             select_on_focus: false,
             disabled: false,
@@ -975,7 +975,7 @@ impl TextInput {
         self
     }
 
-    /// 30 by default; 34 for the hero search box.
+    /// 32 by default; 36 for the search box of a Simple panel.
     #[must_use]
     pub(crate) const fn size(mut self, size: ControlSize) -> Self {
         self.size = size;
@@ -1171,7 +1171,7 @@ impl SearchBox {
             base: div(),
             state: state.clone(),
             placeholder: "Search".into(),
-            size: ControlSize::H30,
+            size: ControlSize::H32,
             on_change: None,
             on_submit: None,
         }
@@ -1183,7 +1183,7 @@ impl SearchBox {
         self
     }
 
-    /// 30 by default; 34 for the hero search box.
+    /// 32 by default; 36 for the search box of a Simple panel.
     #[must_use]
     pub(crate) const fn size(mut self, size: ControlSize) -> Self {
         self.size = size;

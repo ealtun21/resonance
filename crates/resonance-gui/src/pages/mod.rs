@@ -18,6 +18,6 @@ use crate::theme::ActiveTheme;
 pub(crate) fn card_columns(window: &Window, cx: &App) -> u16 {
     let t = cx.theme();
     let page = window.viewport_size().width - t.height.rail - t.space.page * 2.0;
-    let fit = (page + t.space.card_gap) / (t.size.card_min_w + t.space.card_gap);
+    let fit = (page + t.space.card_gap) / (t.size.column_min_w + t.space.card_gap);
     fit.max(1.0) as u16
 }

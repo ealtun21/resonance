@@ -415,7 +415,7 @@ impl RenderOnce for NumberField {
             Sign::Always => t.sign_color(value),
             Sign::Negative => t.text,
         };
-        let radius = t.radius.field;
+        let radius = t.radius.control;
         let field = div()
             .id(self.id)
             .relative()

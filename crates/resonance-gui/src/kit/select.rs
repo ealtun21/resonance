@@ -162,7 +162,7 @@ pub(super) fn list_row(
         .gap(t.space.s8)
         .min_h(t.height.menu_row)
         .px(t.space.s8)
-        .rounded(t.radius.readout)
+        .rounded(t.radius.control)
         .cursor_pointer()
         .when(highlighted, |row| row.bg(tint))
 }
@@ -234,7 +234,7 @@ impl Entry {
             Self::Header(_) => t.space.s8 + t.space.s4 + line(TextRole::Caption),
             Self::Item(_, item) if item.meta.is_some() => {
                 let lines = line(TextRole::Control) + line(TextRole::RowMeta);
-                t.height.menu_row.max(lines + t.space.s5 * 2.0)
+                t.height.menu_row.max(lines + t.space.s4 * 2.0)
             }
             Self::Item(..) => t.height.menu_row,
         }
@@ -414,7 +414,7 @@ fn trigger(
             t.space.s10,
             TextRole::Control,
             t.border,
-            t.neutral.s200,
+            t.text,
             t.size.icon_xs + t.size.border,
         ),
         SelectStyle::Pill => (
@@ -422,12 +422,12 @@ fn trigger(
             t.space.s10,
             TextRole::Control,
             t.border,
-            t.neutral.s200,
+            t.text,
             t.size.icon_xs,
         ),
         SelectStyle::Mono => (
             t.size.icon_button,
-            t.space.s9,
+            t.space.s8,
             TextRole::MonoControl,
             t.accent_ramp.s800,
             t.accent_ramp.s200,
@@ -435,10 +435,10 @@ fn trigger(
         ),
         SelectStyle::MonoQuiet => (
             t.size.icon_button,
-            t.space.s9,
+            t.space.s8,
             TextRole::MonoControl,
             t.border,
-            t.neutral.s200,
+            t.text,
             t.size.icon_xs,
         ),
     };
@@ -457,7 +457,7 @@ fn trigger(
         .text_spec(t.role(role))
         .text_color(if chosen { color } else { t.text_muted })
         .when(!open, |trigger| trigger.hover(|s| s.border_color(hover)))
-        .children(leading.map(|glyph| icon(glyph).size(t.size.icon_md).color(t.neutral.s400)))
+        .children(leading.map(|glyph| icon(glyph).size(t.size.icon_md).color(t.text_secondary)))
         .children(text.map(|text| div().flex_1().min_w_0().truncate().child(text)))
         .child(
             icon(if open { Icon::CaretUp } else { Icon::CaretDown })
@@ -499,9 +499,8 @@ impl RenderOnce for Select {
         let scroll = state.read(cx).nav.scroll.clone();
         let t = cx.theme();
         let radius = match self.style {
-            SelectStyle::Field => t.radius.control,
             SelectStyle::Pill => t.size.icon_button / 2.0,
-            SelectStyle::Mono | SelectStyle::MonoQuiet => t.radius.field,
+            SelectStyle::Field | SelectStyle::Mono | SelectStyle::MonoQuiet => t.radius.control,
         };
         let current = self.entries.iter().find_map(|entry| match entry {
             Entry::Item(index, item) if Some(*index) == selected => Some(item.label.clone()),
@@ -650,7 +649,7 @@ impl RenderOnce for Select {
                                 .aria_label(item.label.clone())
                                 .aria_selected(on)
                                 .children(item.icon.map(|glyph| {
-                                    icon(glyph).size(t.size.icon_md).color(t.neutral.s400)
+                                    icon(glyph).size(t.size.icon_md).color(t.text_secondary)
                                 }))
                                 .child(
                                     div()
@@ -658,16 +657,9 @@ impl RenderOnce for Select {
                                         .flex_col()
                                         .flex_1()
                                         .min_w_0()
-                                        .when(item.meta.is_some(), |text| text.py(t.space.s5))
+                                        .when(item.meta.is_some(), |text| text.py(t.space.s4))
                                         .child(
-                                            div()
-                                                .truncate()
-                                                .text_color(if on {
-                                                    t.text
-                                                } else {
-                                                    t.neutral.s200
-                                                })
-                                                .child(item.label),
+                                            div().truncate().text_color(t.text).child(item.label),
                                         )
                                         .children(item.meta.map(|meta| {
                                             div()

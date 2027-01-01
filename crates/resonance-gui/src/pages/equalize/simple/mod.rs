@@ -355,7 +355,7 @@ impl Simple {
                             .min_w_0()
                             .truncate()
                             .text_spec(t.role(TextRole::Control))
-                            .text_color(t.neutral.s400)
+                            .text_color(t.text_secondary)
                             .child(sounding),
                     )
                     .when(model.is_dirty(), |row| {
@@ -365,7 +365,7 @@ impl Simple {
             .child(
                 Button::new("to-effects", "Effects")
                     .icon(Icon::SlidersHorizontal)
-                    .size(ControlSize::H30)
+                    .size(ControlSize::H32)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.app.update(cx, |session| session.go_to(Page::Effects));
                     })),
@@ -407,7 +407,7 @@ impl Simple {
                 .items_center()
                 .gap(t.space.s10)
                 .px(t.space.card_x)
-                .py(t.space.s9)
+                .py(t.space.s8)
                 .rounded(t.radius.card)
                 .border(t.size.border)
                 .border_color(t.border)
@@ -459,7 +459,7 @@ fn card_head(glyph: Icon, color: Hsla, title: &'static str, note: Option<Div>, t
         .flex()
         .flex_none()
         .items_center()
-        .gap(t.space.s9)
+        .gap(t.space.s8)
         .child(icon(glyph).size(t.size.icon_lg).color(color))
         .child(
             div()

@@ -863,7 +863,7 @@ impl Focusable for Setup {
 impl Render for Setup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.theme();
-        let (page, gap, min) = (t.space.page, t.space.card_gap, t.size.setup_card_min_w);
+        let (page, gap, min) = (t.space.page, t.space.card_gap, t.size.column_min_w);
         let width = window.viewport_size().width - t.height.rail - page * 2.0;
         let columns: u16 = match ((width + gap) / (min + gap)) as u32 {
             0 | 1 => 1,

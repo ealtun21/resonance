@@ -216,7 +216,7 @@ fn spotlight(hole: Bounds<Pixels>, t: &Tokens) -> [Div; 6] {
             .left(halo.left())
             .w(halo.size.width)
             .h(halo.size.height)
-            .rounded(t.radius.readout + t.space.s4)
+            .rounded(t.radius.control + t.space.s4)
             .border(t.space.s4)
             .border_color(t.accent_tint(Tint::Halo)),
         div()
@@ -227,7 +227,7 @@ fn spotlight(hole: Bounds<Pixels>, t: &Tokens) -> [Div; 6] {
             .w(ring.size.width)
             .h(ring.size.height)
             // No rounder than this, or the square hole shows outside the ring's corners.
-            .rounded(t.radius.readout)
+            .rounded(t.radius.control)
             .border(t.size.focus_ring)
             .border_color(t.accent),
     ]
@@ -430,7 +430,7 @@ impl Tour {
             .flex_col()
             .gap(t.space.s10)
             .px(t.space.s16)
-            .py(t.space.s14)
+            .py(t.space.s16)
             .bg(t.popover)
             .border(t.size.border)
             .border_color(t.accent_ramp.s800)

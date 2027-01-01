@@ -226,14 +226,14 @@ impl Render for TooltipView {
             .debug_selector(|| "tooltip".into())
             .max_w(t.size.tooltip_max_w)
             .px(t.space.s8)
-            .py(t.space.s5)
+            .py(t.space.s4)
             .bg(t.popover)
             .border(t.size.border)
             .border_color(t.border_strong)
-            .rounded(t.radius.readout)
+            .rounded(t.radius.control)
             .shadow(t.shadow_popover())
             .text_spec(t.role(TextRole::Help))
-            .text_color(t.neutral.s200)
+            .text_color(t.text)
             .child(self.0.clone())
     }
 }

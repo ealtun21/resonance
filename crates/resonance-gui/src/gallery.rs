@@ -124,12 +124,10 @@ const IN_EAR: [&str; 8] = [
     "Apple AirPods Pro 2",
 ];
 
-const SIZES: [(ControlSize, &str); 5] = [
-    (ControlSize::H26, "Replace…"),
+const SIZES: [(ControlSize, &str); 3] = [
     (ControlSize::H28, "Add band"),
-    (ControlSize::H30, "Save current…"),
-    (ControlSize::H32, "Use it"),
-    (ControlSize::H34, "Start the test"),
+    (ControlSize::H32, "Save current…"),
+    (ControlSize::H36, "Start the test"),
 ];
 
 /// Parses `WxH`, as given in `RESONANCE_WINDOW_SIZE`.
@@ -406,6 +404,7 @@ impl Gallery {
     fn type_roles(cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
         let roles: [(TextRole, &str, &str); 21] = [
+            (TextRole::Heading, "Heading", "Levels and A/B"),
             (TextRole::Wordmark, "Wordmark", "Resonance"),
             (TextRole::Power, "Power", "ON"),
             (TextRole::Caption, "Caption", "10 bands · minimum phase"),
@@ -422,7 +421,6 @@ impl Gallery {
                 "10 bands · −6.9 dB preamp · measurement bundled",
             ),
             (TextRole::Control, "Control", "Reference"),
-            (TextRole::ControlLarge, "ControlLarge", "Tune for me"),
             (
                 TextRole::Help,
                 "Help",
@@ -445,8 +443,11 @@ impl Gallery {
             (TextRole::Badge, "Badge", "6"),
         ];
         Self::card("Type", "one role per row of the type table", t)
-            .body_gap(t.space.s7)
-            .child(Demo::new("Kicker").child(Kicker::new("Equalizer").note("the Kicker widget")))
+            .body_gap(t.space.s8)
+            .child(
+                Demo::new("Kicker")
+                    .child(Kicker::new("Equalizer").note("a section name and its note")),
+            )
             .children(roles.map(|(role, name, sample)| {
                 // The badge role is dark text for an accent fill: shown on one.
                 if role == TextRole::Badge {
@@ -463,11 +464,11 @@ impl Gallery {
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(t.space.s3)
+                .gap(t.space.s4)
                 .child(
                     div()
                         .w(t.size.toggle_w)
-                        .h(t.size.icon_md + t.space.s7)
+                        .h(t.size.icon_md + t.space.s8)
                         .rounded(t.radius.small)
                         .border(t.size.border)
                         .border_color(t.border)
@@ -591,7 +592,7 @@ impl Gallery {
                     .child(
                         Button::new("save", "Save current…")
                             .primary()
-                            .size(ControlSize::H30)
+                            .size(ControlSize::H32)
                             .icon(Icon::FloppyDisk)
                             .on_click(said("Save current")),
                     )
@@ -602,7 +603,7 @@ impl Gallery {
                     )
                     .child(
                         Button::new("effects", "Effects")
-                            .size(ControlSize::H30)
+                            .size(ControlSize::H32)
                             .icon(Icon::SlidersHorizontal)
                             .tooltip("Open the Effects page")
                             .on_click(said("Effects")),
@@ -622,7 +623,7 @@ impl Gallery {
                     div().flex_1().child(
                         Button::new("start", "Start the test")
                             .primary()
-                            .size(ControlSize::H34)
+                            .size(ControlSize::H36)
                             .icon(Icon::Play)
                             .full_width()
                             .on_click(said("Start the test")),
@@ -739,14 +740,14 @@ impl Gallery {
                 "dither",
                 &["Off", "16", "20", "24"],
                 self.dither,
-                ControlSize::H26,
+                ControlSize::H28,
                 |this, index| this.dither = index,
             )))
             .child(Demo::new("Large, 30").children(radio(
                 "listening",
                 &["Headphones", "Speakers"],
                 self.listening,
-                ControlSize::H30,
+                ControlSize::H32,
                 |this, index| this.listening = index,
             )))
             .child(
@@ -867,7 +868,7 @@ impl Gallery {
                     .flex_col()
                     .flex_1()
                     .items_center()
-                    .gap(t.space.s7)
+                    .gap(t.space.s8)
                     .child(
                         div()
                             .text_spec(t.role(TextRole::MonoMeter))
@@ -906,7 +907,7 @@ impl Gallery {
                     .child(
                         div()
                             .text_spec(t.role(TextRole::Control))
-                            .text_color(t.neutral.s200)
+                            .text_color(t.text)
                             .child(name),
                     )
                     .child(div().text_spec(t.role(TextRole::MonoAxis)).child(frequency))
@@ -917,7 +918,6 @@ impl Gallery {
                 Demo::new("Preamp")
                     .child(
                         Slider::new("preamp", self.preamp, PREAMP)
-                            .kind(SliderStyle::Glow)
                             .fill(Fill::FromZero)
                             .default_value(0.0)
                             .label("Preamp")
@@ -1020,7 +1020,7 @@ impl Gallery {
                             .flex_col()
                             .flex_1()
                             .items_center()
-                            .gap(t.space.s7)
+                            .gap(t.space.s8)
                             .child(VSlider::new("tone-off", -3.0, TONE).disabled())
                             .child(div().text_spec(t.role(TextRole::Caption)).child("Disabled")),
                     ),
@@ -1228,7 +1228,7 @@ impl Gallery {
             .child(
                 Demo::new("Large, 34").child(
                     TextInput::new(&self.model)
-                        .size(ControlSize::H34)
+                        .size(ControlSize::H36)
                         .leading_icon(Icon::MagnifyingGlass)
                         .placeholder("Type your headphone model")
                         .label("Headphone model")
@@ -1240,7 +1240,7 @@ impl Gallery {
             .child(
                 Demo::new("Search, 34").child(
                     SearchBox::new(&self.search)
-                        .size(ControlSize::H34)
+                        .size(ControlSize::H36)
                         .placeholder("Search measurements")
                         .on_submit(cx.listener(|this, text, _, cx| {
                             this.log(format!("Search submit “{text}”"), cx);
@@ -1715,7 +1715,7 @@ impl Gallery {
                     .child(
                         Button::new("save-current", "Save current…")
                             .primary()
-                            .size(ControlSize::H30)
+                            .size(ControlSize::H32)
                             .icon(Icon::FloppyDisk)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.save_dialog(window, cx);
@@ -1751,7 +1751,7 @@ impl Gallery {
                     .child(
                         div()
                             .text_spec(t.role(TextRole::MonoControl))
-                            .text_color(t.neutral.s400)
+                            .text_color(t.text_secondary)
                             .child(percent_text(self.fidelity)),
                     )
                     .child(
@@ -1802,7 +1802,7 @@ impl Gallery {
             .title("Measurements")
             .head_right(
                 Button::new("jump", "Jump to #250")
-                    .size(ControlSize::H26)
+                    .size(ControlSize::H28)
                     .on_click(move |_, window, _| {
                         handle.scroll_to_item(250, ScrollStrategy::Center);
                         window.refresh();
@@ -2128,7 +2128,7 @@ impl Render for Gallery {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(t.space.s9)
+                .gap(t.space.s8)
                 .h(t.height.top_bar)
                 .px(t.space.card_x)
                 .border_b(t.size.border)

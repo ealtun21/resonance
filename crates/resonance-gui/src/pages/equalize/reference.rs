@@ -486,7 +486,7 @@ impl ReferenceBar {
                             .min_h_0()
                             .gap(t.space.s8)
                             .w(t.size.dialog_w)
-                            .p(t.space.s14)
+                            .p(t.space.s16)
                             .child(Kicker::new("Customize target"))
                             .child(customizer)
                     })
@@ -730,7 +730,7 @@ impl Render for CaptureName {
             TextInput::new(&self.0)
                 .placeholder("target name…")
                 .label("Target name")
-                .size(ControlSize::H30)
+                .size(ControlSize::H32)
                 .w_full(),
         )
     }

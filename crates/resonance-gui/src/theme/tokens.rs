@@ -112,19 +112,13 @@ length_table! {
 /// Corner radii by role.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Radii {
-    /// 2: slider tracks, list rails.
+    /// 2: slider tracks, list rails, meters and progress bars.
     pub(crate) track: Pixels,
-    /// 3: meters and progress bars.
-    pub(crate) meter: Pixels,
     /// 4: checkbox, scrollbar thumb, vertical slider track.
     pub(crate) small: Pixels,
-    /// 6: the preamp readout, tooltips.
-    pub(crate) readout: Pixels,
-    /// 7: number fields, small buttons, icon buttons, badge.
-    pub(crate) field: Pixels,
-    /// 8: buttons, segmented control, chips, inputs, drop zones, wells, menus.
+    /// 8: every button, field and input, the segmented control, chips, menus, tooltips.
     pub(crate) control: Pixels,
-    /// 10: cards, nav items, toggle, tags.
+    /// 10: cards, plots, nav items, toggle, tags.
     pub(crate) card: Pixels,
     /// 12: dialogs and the tour card.
     pub(crate) dialog: Pixels,
@@ -132,29 +126,31 @@ pub(crate) struct Radii {
 }
 
 length_table! {
-/// The gaps and paddings the mockup uses, by their pixel value.
+/// Gaps and paddings by their pixel value. Layout uses 4, 8, 12, 16, 24, 32 and 48;
+/// 2, 6 and 10 are for the inside of a control.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Space {
     pub(crate) s2: Pixels,
-    pub(crate) s3: Pixels,
     pub(crate) s4: Pixels,
-    pub(crate) s5: Pixels,
     pub(crate) s6: Pixels,
-    pub(crate) s7: Pixels,
     pub(crate) s8: Pixels,
-    pub(crate) s9: Pixels,
     pub(crate) s10: Pixels,
-    pub(crate) s11: Pixels,
     pub(crate) s12: Pixels,
-    pub(crate) s14: Pixels,
     pub(crate) s16: Pixels,
-    pub(crate) s18: Pixels,
-    /// Card body padding: 14 vertical, 16 horizontal (12 vertical in list bodies).
+    pub(crate) s24: Pixels,
+    pub(crate) s32: Pixels,
+    pub(crate) s48: Pixels,
+    /// Padding inside a box: 16 on every side (12 vertical in list bodies).
     pub(crate) card_x: Pixels,
     pub(crate) card_y: Pixels,
     pub(crate) list_y: Pixels,
-    /// Page padding (18) and the gap between cards (12).
+    /// Page edge: 24, or 16 in a Compact window.
     pub(crate) page: Pixels,
+    pub(crate) page_compact: Pixels,
+    /// Between two columns (24) and between two sections of one column (32).
+    pub(crate) gutter: Pixels,
+    pub(crate) section: Pixels,
+    /// Between two cards of the old card grids.
     pub(crate) card_gap: Pixels,
 }
 }
@@ -163,20 +159,23 @@ length_table! {
 /// Heights of controls and fixed chrome.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Heights {
-    /// Card head: 42, or 44 on the graph card.
+    /// Head of a card or floating layer.
     pub(crate) head: Pixels,
-    pub(crate) head_tall: Pixels,
     pub(crate) top_bar: Pixels,
     pub(crate) rail: Pixels,
     pub(crate) rail_item: Pixels,
     pub(crate) status: Pixels,
-    /// Text inputs: 30, or 34 for the hero search box.
+    /// Text inputs: 32, or 36 for the search box of a Simple panel.
     pub(crate) input: Pixels,
     pub(crate) input_large: Pixels,
-    /// List and menu rows.
+    /// Menu rows.
     pub(crate) menu_row: Pixels,
     pub(crate) menu_row_two_line: Pixels,
-    /// Tallest a dropdown or menu grows before it scrolls.
+    /// List rows: one line with a control (44), dense (32), title and meta (52).
+    pub(crate) row: Pixels,
+    pub(crate) row_compact: Pixels,
+    pub(crate) row_two_line: Pixels,
+    /// Tallest a dropdown or menu grows before it scrolls: nine rows and its padding.
     pub(crate) menu_max: Pixels,
 }
 }
@@ -186,33 +185,35 @@ length_table! {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Sizes {
     pub(crate) icon_button: Pixels,
-    /// The 24 px stepper variant of the icon button.
+    /// The 28 px variant of the icon button, for the inside of a row.
     pub(crate) icon_button_small: Pixels,
     pub(crate) badge: Pixels,
     pub(crate) checkbox: Pixels,
     pub(crate) toggle_w: Pixels,
     pub(crate) toggle_h: Pixels,
     pub(crate) toggle_knob: Pixels,
-    /// Slider tracks (3 in the top bar, 4 elsewhere) and knobs (11 / 12 / 14).
-    pub(crate) track_thin: Pixels,
+    /// Slider tracks (4, large 6) and knobs (14, large 18).
     pub(crate) track: Pixels,
-    pub(crate) knob_small: Pixels,
+    pub(crate) track_large: Pixels,
     pub(crate) knob: Pixels,
     pub(crate) knob_large: Pixels,
     /// Height of the box a horizontal slider occupies (its hit area).
     pub(crate) slider_box: Pixels,
+    /// Longest and shortest a horizontal value slider gets.
+    pub(crate) slider_max_w: Pixels,
+    pub(crate) slider_min_w: Pixels,
+    /// The readout column at the end of a slider row ("100%", "+18%").
+    pub(crate) value_w: Pixels,
     /// The vertical tone slider: 8 x 120 track, 18 knob.
     pub(crate) vtrack_w: Pixels,
     pub(crate) vtrack_h: Pixels,
     pub(crate) vknob: Pixels,
     /// Tallest the tone slider's track gets when it grows with its column.
     pub(crate) vtrack_max_h: Pixels,
-    /// Simple mode: the hero and tone curve wells, an A / B answer card, and the width
-    /// below which the two cards under the hero stack.
+    /// Simple mode: the hero and tone curve wells and an A / B answer card.
     pub(crate) simple_hero_plot: Pixels,
     pub(crate) simple_tone_plot: Pixels,
     pub(crate) simple_answer_card: Pixels,
-    pub(crate) simple_card_min_w: Pixels,
     pub(crate) meter: Pixels,
     pub(crate) progress: Pixels,
     pub(crate) scrollbar: Pixels,
@@ -246,8 +247,21 @@ pub(crate) struct Sizes {
     pub(crate) tooltip_max_w: Pixels,
     /// Narrowest a menu or dropdown list gets.
     pub(crate) menu_min_w: Pixels,
-    /// Narrowest a card gets before its grid drops a column.
-    pub(crate) card_min_w: Pixels,
+    /// Narrowest block that may stand beside another.
+    pub(crate) column_min_w: Pixels,
+    /// Widest a list or rack row, a column of label-and-control rows, and running text get.
+    pub(crate) row_max_w: Pixels,
+    pub(crate) form_max_w: Pixels,
+    pub(crate) prose_max_w: Pixels,
+    /// The panel beside the graph or curve on Equalize, and the widest block of columns
+    /// on the other pages.
+    pub(crate) panel_w: Pixels,
+    pub(crate) page_max_w: Pixels,
+    /// Least height of the Advanced graph, and in a Low window.
+    pub(crate) graph_min_h: Pixels,
+    pub(crate) graph_low_h: Pixels,
+    /// Window height from which the Levels and A/B block stands under the band table.
+    pub(crate) dock_min_h: Pixels,
     /// Heights of the read-only plots inside cards.
     pub(crate) mini_curve: Pixels,
     pub(crate) channel_plot: Pixels,
@@ -260,8 +274,7 @@ pub(crate) struct Sizes {
     pub(crate) curve: Pixels,
     pub(crate) curve_thin: Pixels,
     pub(crate) curve_dash: [Pixels; 2],
-    /// Narrowest a Setup card gets before the grid drops a column, and the help dialog.
-    pub(crate) setup_card_min_w: Pixels,
+    /// The help dialog.
     pub(crate) help_w: Pixels,
 }
 }
@@ -282,61 +295,32 @@ pub(crate) struct Motion {
     pub(crate) ease: fn(f32) -> f32,
 }
 
-/// The five control heights of the mockup, at 100 % zoom: 26, 28 (the default), 30, 32 and 34.
+/// The three control heights, at 100 % zoom: 28 inside a row, 32 (the default), and 36
+/// for the one main action of a Simple panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum ControlSize {
-    H26,
-    #[default]
     H28,
-    H30,
+    #[default]
     H32,
-    H34,
+    H36,
 }
 
 impl ControlSize {
     pub(crate) fn height(self, t: &Tokens) -> Pixels {
         t.scaled(match self {
-            Self::H26 => px(26.0),
             Self::H28 => px(28.0),
-            Self::H30 => px(30.0),
             Self::H32 => px(32.0),
-            Self::H34 => px(34.0),
+            Self::H36 => px(36.0),
         })
     }
 
-    /// Horizontal padding of a text button of this height.
+    /// Horizontal padding of a text button or pill of this height.
     pub(crate) fn pad_x(self, t: &Tokens) -> Pixels {
         t.scaled(match self {
-            Self::H26 => px(11.0),
-            Self::H28 | Self::H30 => px(12.0),
-            Self::H32 => px(14.0),
-            Self::H34 => px(16.0),
+            Self::H28 => px(10.0),
+            Self::H32 => px(12.0),
+            Self::H36 => px(16.0),
         })
-    }
-
-    /// 7 up to 28 high, 8 above.
-    pub(crate) const fn radius(self, radii: &Radii) -> Pixels {
-        match self {
-            Self::H26 | Self::H28 => radii.field,
-            Self::H30 | Self::H32 | Self::H34 => radii.control,
-        }
-    }
-
-    /// Horizontal padding of a pill of this height.
-    pub(crate) fn pill_pad_x(self, t: &Tokens) -> Pixels {
-        t.scaled(match self {
-            Self::H28 => px(11.0),
-            Self::H26 => px(12.0),
-            Self::H30 | Self::H32 | Self::H34 => px(13.0),
-        })
-    }
-
-    /// 12 px text, 12.5 on the two tall sizes.
-    pub(crate) const fn text(self) -> TextRole {
-        match self {
-            Self::H26 | Self::H28 | Self::H30 => TextRole::Control,
-            Self::H32 | Self::H34 => TextRole::ControlLarge,
-        }
     }
 }
 
@@ -363,9 +347,9 @@ pub(crate) enum TextRole {
     Wordmark,
     /// Power ON / OFF.
     Power,
-    /// Uppercase section label; tracked 1.4 px (see the `Kicker` widget).
-    Kicker,
-    /// Kicker side note, small field labels, status strip.
+    /// Section, panel and card headings (see the `SectionHead` widget).
+    Heading,
+    /// The note beside a heading, small field labels, status strip.
     Caption,
     /// Effect name, "Listening test".
     CardTitle,
@@ -375,10 +359,8 @@ pub(crate) enum TextRole {
     RowTitle,
     /// Row meta line under a title.
     RowMeta,
-    /// Segments, pills, small buttons, menu items.
+    /// Segments, pills, buttons, inputs, menu items.
     Control,
-    /// Tune tabs, "Start the test", inputs.
-    ControlLarge,
     /// Help and description text.
     Help,
     /// Longer explanatory text in dialogs and the tour.
@@ -413,8 +395,6 @@ pub(crate) struct TextSpec {
     pub(crate) weight: FontWeight,
     /// Line height as a multiple of the size.
     pub(crate) line_height: f32,
-    /// Extra space between letters; gpui cannot apply it, `Kicker` emulates it.
-    pub(crate) tracking: Pixels,
     pub(crate) color: Hsla,
 }
 
@@ -449,8 +429,11 @@ pub(crate) struct Tokens {
     pub(crate) popover: Hsla,
     /// Behind a modal dialog.
     pub(crate) scrim: Hsla,
+    /// Titles and values.
     pub(crate) text: Hsla,
-    /// Help, captions and other quiet text: neutral-500, one step stronger on light.
+    /// Control labels and body text.
+    pub(crate) text_secondary: Hsla,
+    /// Help, meta, captions.
     pub(crate) text_muted: Hsla,
     /// The 1 px line around cards and controls, and between rows.
     pub(crate) border: Hsla,
@@ -459,7 +442,10 @@ pub(crate) struct Tokens {
     /// The table's fading-rule colour (16 % of a text-like tone).
     pub(crate) divider: Hsla,
     pub(crate) neutral: Ramp<Hsla>,
+    /// Fills, borders and icons in the accent.
     pub(crate) accent: Hsla,
+    /// The accent as text: primary button label, links, the hover readout.
+    pub(crate) accent_ink: Hsla,
     pub(crate) accent_ramp: Ramp<Hsla>,
     /// Positive gain, "on", success.
     pub(crate) boost: Hsla,
@@ -467,7 +453,7 @@ pub(crate) struct Tokens {
     pub(crate) cut: Hsla,
     /// The orange result colour.
     pub(crate) highlight: Hsla,
-    /// The unsaved-changes dot and warning tags.
+    /// The unsaved-changes dot and the warning icon. Never the only sign of a warning.
     pub(crate) warn: Hsla,
     pub(crate) focus_ring: Hsla,
     /// Text and glyphs on a solid accent fill.
@@ -487,10 +473,7 @@ pub(crate) struct Tokens {
 
 const RADII: Radii = Radii {
     track: px(2.0),
-    meter: px(3.0),
     small: px(4.0),
-    readout: px(6.0),
-    field: px(7.0),
     control: px(8.0),
     card: px(10.0),
     dialog: px(12.0),
@@ -498,54 +481,57 @@ const RADII: Radii = Radii {
 
 const SPACE: Space = Space {
     s2: px(2.0),
-    s3: px(3.0),
     s4: px(4.0),
-    s5: px(5.0),
     s6: px(6.0),
-    s7: px(7.0),
     s8: px(8.0),
-    s9: px(9.0),
     s10: px(10.0),
-    s11: px(11.0),
     s12: px(12.0),
-    s14: px(14.0),
     s16: px(16.0),
-    s18: px(18.0),
+    s24: px(24.0),
+    s32: px(32.0),
+    s48: px(48.0),
     card_x: px(16.0),
-    card_y: px(14.0),
+    card_y: px(16.0),
     list_y: px(12.0),
-    page: px(18.0),
+    page: px(24.0),
+    page_compact: px(16.0),
+    gutter: px(24.0),
+    section: px(32.0),
     card_gap: px(12.0),
 };
 
 const HEIGHTS: Heights = Heights {
-    head: px(42.0),
-    head_tall: px(44.0),
+    head: px(40.0),
     top_bar: px(52.0),
     rail: px(64.0),
     rail_item: px(52.0),
-    status: px(26.0),
-    input: px(30.0),
-    input_large: px(34.0),
-    menu_row: px(30.0),
-    menu_row_two_line: px(44.0),
-    menu_max: px(288.0),
+    status: px(28.0),
+    input: px(32.0),
+    input_large: px(36.0),
+    menu_row: px(32.0),
+    menu_row_two_line: px(48.0),
+    menu_max: px(296.0),
+    row: px(44.0),
+    row_compact: px(32.0),
+    row_two_line: px(52.0),
 };
 
 const SIZES: Sizes = Sizes {
-    icon_button: px(28.0),
-    icon_button_small: px(24.0),
+    icon_button: px(32.0),
+    icon_button_small: px(28.0),
     badge: px(26.0),
-    checkbox: px(15.0),
-    toggle_w: px(34.0),
-    toggle_h: px(19.0),
-    toggle_knob: px(14.0),
-    track_thin: px(3.0),
+    checkbox: px(16.0),
+    toggle_w: px(36.0),
+    toggle_h: px(20.0),
+    toggle_knob: px(16.0),
     track: px(4.0),
-    knob_small: px(11.0),
-    knob: px(12.0),
-    knob_large: px(14.0),
-    slider_box: px(24.0),
+    track_large: px(6.0),
+    knob: px(14.0),
+    knob_large: px(18.0),
+    slider_box: px(28.0),
+    slider_max_w: px(360.0),
+    slider_min_w: px(160.0),
+    value_w: px(52.0),
     vtrack_w: px(8.0),
     vtrack_h: px(120.0),
     vknob: px(18.0),
@@ -553,8 +539,7 @@ const SIZES: Sizes = Sizes {
     simple_hero_plot: px(150.0),
     simple_tone_plot: px(96.0),
     simple_answer_card: px(64.0),
-    simple_card_min_w: px(420.0),
-    meter: px(5.0),
+    meter: px(6.0),
     progress: px(4.0),
     scrollbar: px(8.0),
     rail_mark: px(3.0),
@@ -564,11 +549,11 @@ const SIZES: Sizes = Sizes {
     divider: px(24.0),
     focus_ring: px(2.0),
     focus_offset: px(2.0),
-    icon_xs: px(10.0),
-    icon_sm: px(13.0),
-    icon_md: px(15.0),
-    icon_lg: px(17.0),
-    icon_nav: px(19.0),
+    icon_xs: px(12.0),
+    icon_sm: px(14.0),
+    icon_md: px(16.0),
+    icon_lg: px(18.0),
+    icon_nav: px(20.0),
     icon_empty: px(28.0),
     dialog_w: px(420.0),
     dialog_wide_w: px(640.0),
@@ -581,7 +566,15 @@ const SIZES: Sizes = Sizes {
     toast_w: px(320.0),
     tooltip_max_w: px(280.0),
     menu_min_w: px(168.0),
-    card_min_w: px(320.0),
+    column_min_w: px(360.0),
+    row_max_w: px(760.0),
+    form_max_w: px(560.0),
+    prose_max_w: px(520.0),
+    panel_w: px(432.0),
+    page_max_w: px(1568.0),
+    graph_min_h: px(240.0),
+    graph_low_h: px(160.0),
+    dock_min_h: px(740.0),
     mini_curve: px(64.0),
     channel_plot: px(120.0),
     caret: px(1.5),
@@ -590,7 +583,6 @@ const SIZES: Sizes = Sizes {
     curve: px(2.0),
     curve_thin: px(1.6),
     curve_dash: [px(5.0), px(4.0)],
-    setup_card_min_w: px(360.0),
     help_w: px(780.0),
 };
 
@@ -607,12 +599,13 @@ const MOTION: Motion = Motion {
 
 /// The unsaved-changes dot; fixed in the mockup, kept readable on light surfaces here.
 const WARN: Srgb = Srgb::hex(0x00c9_a15c);
-/// Contrast a semantic text colour must reach before it is adjusted, and the target.
-const READABLE_FLOOR: f64 = 3.0;
-const READABLE_TARGET: f64 = 4.5;
+/// Contrast every colour used for text reaches on a card and on the page, or is moved to.
+const READABLE_FLOOR: f64 = 4.5;
+/// What a curve needs against the card: it is a line, not text.
+const SERIES_FLOOR: f64 = 3.0;
 const WHITE: Srgb = Srgb::new(255, 255, 255);
 /// The switch knob is white; an accent paler than this contrast gets a dark one.
-const KNOB_FLOOR: f64 = 2.0;
+const KNOB_FLOOR: f64 = 2.5;
 
 /// Eight colours that can be told apart: the accent, the highlight, then each time the hue
 /// and lightness farthest from all before it. The semantic colours of a theme can be too
@@ -627,7 +620,7 @@ fn channel_colors(scheme: Scheme, accent: Srgb, highlight: Srgb, card: Srgb) -> 
         .into_iter()
         .flat_map(|l| (0..12).map(move |hue| Oklch::new(l, CHROMA, f64::from(hue) * 30.0)))
         .map(Oklch::to_srgb)
-        .filter(|color| color.contrast(card) >= READABLE_FLOOR)
+        .filter(|color| color.contrast(card) >= SERIES_FLOOR)
         .collect();
     let mut out = [
         accent, highlight, accent, accent, accent, accent, accent, accent,
@@ -652,7 +645,8 @@ fn channel_colors(scheme: Scheme, accent: Srgb, highlight: Srgb, card: Srgb) -> 
 impl Tokens {
     /// Resolves a raw palette. Two things differ from the tables on purpose:
     /// light schemes get a white card on a slightly deeper background with a visible
-    /// border, and a semantic colour too dim to read on a card is lightened.
+    /// border, and a text colour too dim to read on a card or on the page is moved away
+    /// from them.
     pub(crate) fn resolve(palette: &Palette) -> Self {
         let n = palette.neutral;
         let (bg, card, well, border, border_strong) = match palette.scheme {
@@ -664,12 +658,15 @@ impl Tokens {
                 (bg, palette.surface, palette.bg, n.s700, n.s600)
             }
         };
+        // Text stands on cards and on the page: the second step keeps what the first reached.
         let readable = |color: Srgb| {
-            if color.contrast(card) < READABLE_FLOOR {
-                color.readable_on(card, READABLE_TARGET)
-            } else {
-                color
-            }
+            color
+                .readable_on(card, READABLE_FLOOR)
+                .readable_on(bg, READABLE_FLOOR)
+        };
+        let (secondary, muted) = match palette.scheme {
+            Scheme::Dark => (n.s300, n.s500),
+            Scheme::Light => (n.s200, n.s300),
         };
         let accent: Hsla = palette.accent.into();
         let scrim = match palette.scheme {
@@ -686,16 +683,14 @@ impl Tokens {
             popover: card.into(),
             scrim,
             text: palette.text.into(),
-            text_muted: match palette.scheme {
-                Scheme::Dark => n.s500,
-                Scheme::Light => n.s400,
-            }
-            .into(),
+            text_secondary: readable(secondary).into(),
+            text_muted: readable(muted).into(),
             border: border.into(),
             border_strong: border_strong.into(),
             divider: palette.divider.alpha(0.16),
             neutral: n.map(Hsla::from),
             accent,
+            accent_ink: readable(palette.accent).into(),
             accent_ramp: palette.accent_ramp.map(Hsla::from),
             boost: readable(palette.boost).into(),
             cut: readable(palette.cut).into(),
@@ -772,15 +767,13 @@ impl Tokens {
         self.channels.get(index).copied().unwrap_or(first)
     }
 
-    /// The style of a text role.
+    /// The style of a text role. Five sizes: 16, 14, 13, 12 and 11.
     pub(crate) fn role(&self, role: TextRole) -> TextSpec {
-        let n = &self.neutral;
         let ui = |size: f32, weight: FontWeight, line_height: f32, color: Hsla| TextSpec {
             family: Family::Ui,
             size: self.scaled(px(size)),
             weight,
             line_height,
-            tracking: px(0.0),
             color,
         };
         let mono = |size: f32, color: Hsla| TextSpec {
@@ -788,34 +781,28 @@ impl Tokens {
             size: self.scaled(px(size)),
             weight: FontWeight::NORMAL,
             line_height: NORMAL_LINE,
-            tracking: px(0.0),
             color,
         };
+        let heading = ui(14.0, FontWeight::MEDIUM, LINE_14, self.text);
         match role {
             TextRole::Wordmark => ui(14.0, FontWeight::MEDIUM, 1.55, self.text),
             TextRole::Power => ui(13.0, FontWeight::SEMIBOLD, NORMAL_LINE, self.boost),
-            TextRole::Kicker => TextSpec {
-                tracking: self.scaled(px(1.4)),
-                ..ui(11.0, FontWeight::NORMAL, 1.55, n.s400)
-            },
-            TextRole::Caption => ui(11.0, FontWeight::NORMAL, 1.55, self.text_muted),
-            TextRole::CardTitle => ui(13.5, FontWeight::NORMAL, 1.55, self.text),
-            TextRole::DialogTitle => ui(13.5, FontWeight::MEDIUM, 1.55, self.text),
-            TextRole::RowTitle => ui(12.5, FontWeight::NORMAL, 1.55, self.text),
-            TextRole::RowMeta => ui(11.0, FontWeight::NORMAL, 1.45, self.text_muted),
-            TextRole::Control => ui(12.0, FontWeight::NORMAL, NORMAL_LINE, n.s300),
-            TextRole::ControlLarge => ui(12.5, FontWeight::NORMAL, NORMAL_LINE, n.s300),
-            TextRole::Help => ui(11.5, FontWeight::NORMAL, 1.5, self.text_muted),
-            TextRole::Body => ui(12.0, FontWeight::NORMAL, 1.55, n.s300),
-            TextRole::Tag => ui(10.5, FontWeight::NORMAL, 1.55, self.text_muted),
-            TextRole::RailLabel => ui(9.5, FontWeight::NORMAL, NORMAL_LINE, n.s400),
-            TextRole::AbLetter => ui(16.0, FontWeight::MEDIUM, NORMAL_LINE, n.s200),
-            TextRole::MonoValue => mono(12.5, self.text),
-            TextRole::MonoControl => mono(12.0, n.s300),
-            TextRole::MonoSmall => mono(11.5, n.s400),
-            TextRole::MonoMeter => mono(11.0, n.s400),
-            TextRole::MonoAxis => mono(10.0, self.text_muted),
-            TextRole::Legend => ui(11.0, FontWeight::NORMAL, NORMAL_LINE, n.s400),
+            TextRole::Heading | TextRole::CardTitle | TextRole::DialogTitle => heading,
+            TextRole::Caption | TextRole::RowMeta => {
+                ui(12.0, FontWeight::NORMAL, LINE_12, self.text_muted)
+            }
+            TextRole::RowTitle => ui(13.0, FontWeight::NORMAL, LINE_13, self.text),
+            TextRole::Control => ui(13.0, FontWeight::NORMAL, NORMAL_LINE, self.text_secondary),
+            TextRole::Help => ui(13.0, FontWeight::NORMAL, LINE_13, self.text_muted),
+            TextRole::Body => ui(13.0, FontWeight::NORMAL, LINE_13, self.text_secondary),
+            TextRole::Tag => ui(11.0, FontWeight::NORMAL, LINE_11, self.text_muted),
+            TextRole::RailLabel => ui(11.0, FontWeight::NORMAL, NORMAL_LINE, self.text_secondary),
+            TextRole::AbLetter => ui(16.0, FontWeight::MEDIUM, NORMAL_LINE, self.text),
+            TextRole::MonoValue => mono(13.0, self.text),
+            TextRole::MonoControl => mono(13.0, self.text_secondary),
+            TextRole::MonoSmall | TextRole::MonoMeter => mono(12.0, self.text_secondary),
+            TextRole::MonoAxis => mono(11.0, self.text_muted),
+            TextRole::Legend => ui(12.0, FontWeight::NORMAL, NORMAL_LINE, self.text_secondary),
             // The embedded mono face stops at Medium; the mockup asked for 600.
             TextRole::Badge => TextSpec {
                 weight: FontWeight::MEDIUM,
@@ -839,11 +826,6 @@ impl Tokens {
         self.shadow(2.0, 8.0, self.shade(0.45, 0.18))
     }
 
-    /// The accent glow around the top-bar slider knob.
-    pub(crate) fn shadow_glow(&self) -> Vec<BoxShadow> {
-        self.shadow(0.0, 8.0, self.accent_tint(Tint::Outline))
-    }
-
     fn shadow(&self, drop: f32, blur: f32, color: Hsla) -> Vec<BoxShadow> {
         let (drop, blur) = (self.scaled(px(drop)), self.scaled(px(blur)));
         vec![BoxShadow::new(px(0.0), drop, color).blur_radius(blur)]
@@ -857,8 +839,13 @@ impl Tokens {
     }
 }
 
-/// CSS `line-height: normal` for the embedded faces.
+/// CSS `line-height: normal` for the embedded faces: text inside a control.
 const NORMAL_LINE: f32 = 1.2;
+/// Line boxes of text that is read: 20 px for 14 and 13 px text, 18 for 12, 16 for 11.
+const LINE_14: f32 = 20.0 / 14.0;
+const LINE_13: f32 = 20.0 / 13.0;
+const LINE_12: f32 = 18.0 / 12.0;
+const LINE_11: f32 = 16.0 / 11.0;
 
 impl Default for Tokens {
     fn default() -> Self {
@@ -923,15 +910,13 @@ mod tests {
             let wanted: Vec<_> = before.iter().map(|length| *length * factor).collect();
             assert_eq!(after, wanted, "{name}");
         }
-        for role in [TextRole::Kicker, TextRole::Body, TextRole::MonoAxis] {
+        for role in ROLES {
             let (before, after) = (plain.role(role), zoomed.role(role));
             assert_eq!(after.size, before.size * 1.5, "{role:?}");
-            assert_eq!(after.tracking, before.tracking * 1.5, "{role:?}");
         }
-        for size in [ControlSize::H26, ControlSize::H34] {
+        for size in [ControlSize::H28, ControlSize::H32, ControlSize::H36] {
             assert_eq!(size.height(&zoomed), size.height(&plain) * 1.5);
             assert_eq!(size.pad_x(&zoomed), size.pad_x(&plain) * 1.5);
-            assert_eq!(size.pill_pad_x(&zoomed), size.pill_pad_x(&plain) * 1.5);
         }
         let blur = |t: &Tokens| t.shadow_dialog().first().map(|shadow| shadow.blur_radius);
         assert_eq!(blur(&zoomed), Some(px(60.0)));
@@ -966,22 +951,40 @@ mod tests {
         }
     }
 
+    /// Text stands on cards and on the page itself, so both count.
     #[test]
-    fn semantic_colours_are_readable_on_cards_in_every_theme() {
+    fn every_text_colour_is_readable_on_the_card_and_on_the_page_in_every_theme() {
         for (name, palette) in ALL {
             let t = Tokens::resolve(&palette);
-            let card = srgb(t.card);
             for (what, color) in [
+                ("text", t.text),
+                ("secondary text", t.text_secondary),
+                ("muted text", t.text_muted),
+                ("accent as text", t.accent_ink),
                 ("boost", t.boost),
                 ("cut", t.cut),
                 ("highlight", t.highlight),
                 ("warn", t.warn),
             ] {
-                let ratio = srgb(color).contrast(card);
-                assert!(ratio >= READABLE_FLOOR, "{name} {what}: {ratio:.2}");
+                for (on, surface) in [("card", t.card), ("page", t.bg)] {
+                    let ratio = srgb(color).contrast(srgb(surface));
+                    assert!(
+                        ratio >= READABLE_FLOOR,
+                        "{name} {what} on the {on}: {ratio:.2}"
+                    );
+                }
             }
-            assert!(srgb(t.text).contrast(card) > 9.0, "{name} text");
-            assert!(srgb(t.text_muted).contrast(card) > 3.0, "{name} muted text");
+            assert!(srgb(t.text).contrast(srgb(t.card)) > 9.0, "{name} text");
+        }
+    }
+
+    #[test]
+    fn the_three_text_colours_step_down_in_contrast() {
+        for (name, palette) in ALL {
+            let t = Tokens::resolve(&palette);
+            let on_card = |color: Hsla| srgb(color).contrast(srgb(t.card));
+            assert!(on_card(t.text) > on_card(t.text_secondary), "{name}");
+            assert!(on_card(t.text_secondary) > on_card(t.text_muted), "{name}");
         }
     }
 
@@ -989,8 +992,8 @@ mod tests {
     fn matrix_negative_gain_is_readable_and_still_not_the_boost_green() {
         let t = Tokens::resolve(&MATRIX);
         let (cut, boost) = (srgb(t.cut), srgb(t.boost));
-        assert!(cut.contrast(srgb(t.card)) >= READABLE_TARGET);
-        assert!(cut.contrast(srgb(t.bg)) >= READABLE_TARGET);
+        assert!(cut.contrast(srgb(t.card)) >= READABLE_FLOOR);
+        assert!(cut.contrast(srgb(t.bg)) >= READABLE_FLOOR);
         assert!(
             boost.to_oklab().l - cut.to_oklab().l > 0.08,
             "boost stays brighter"
@@ -1033,8 +1036,14 @@ mod tests {
         }
         let t = with_accent(Srgb::new(48, 0, 0));
         assert!(srgb(t.focus_ring).contrast(srgb(t.card)) >= READABLE_FLOOR);
-        // An accent that shows is not touched.
-        assert_eq!(Tokens::default().focus_ring, Tokens::default().accent);
+        // An accent that shows is not touched, as ring or as text.
+        let t = with_accent(Srgb::hex(0x00d8_a35c));
+        assert_eq!((t.focus_ring, t.accent_ink), (t.accent, t.accent));
+        // One that is too dim for text keeps its colour for fills and gets a lighter ink.
+        let t = Tokens::resolve(&NOCTURNE);
+        assert!(srgb(t.accent).contrast(srgb(t.card)) < READABLE_FLOOR);
+        assert_eq!(srgb(t.accent), NOCTURNE.accent);
+        assert_ne!(t.accent_ink, t.accent);
     }
 
     #[test]
@@ -1043,10 +1052,10 @@ mod tests {
         for (name, palette) in ALL {
             assert_eq!(srgb(Tokens::resolve(&palette).knob_on), white, "{name}");
         }
-        for pale in [0x00ff_d0dc, 0x00cb_beff, 0x00ee_eeee] {
+        for pale in [0x00ff_d0dc, 0x00cb_beff, 0x00ee_eeee, 0x00d8_a35c] {
             let t = with_accent(Srgb::hex(pale));
             let ratio = srgb(t.knob_on).contrast(srgb(t.accent));
-            assert!(ratio >= READABLE_TARGET, "{pale:06x}: {ratio:.2}");
+            assert!(ratio >= READABLE_FLOOR, "{pale:06x}: {ratio:.2}");
         }
     }
 
@@ -1076,17 +1085,96 @@ mod tests {
         }
     }
 
+    const ROLES: [TextRole; 20] = [
+        TextRole::Wordmark,
+        TextRole::Power,
+        TextRole::Heading,
+        TextRole::Caption,
+        TextRole::CardTitle,
+        TextRole::DialogTitle,
+        TextRole::RowTitle,
+        TextRole::RowMeta,
+        TextRole::Control,
+        TextRole::Help,
+        TextRole::Body,
+        TextRole::Tag,
+        TextRole::RailLabel,
+        TextRole::AbLetter,
+        TextRole::MonoValue,
+        TextRole::MonoControl,
+        TextRole::MonoSmall,
+        TextRole::MonoMeter,
+        TextRole::MonoAxis,
+        TextRole::Legend,
+    ];
+
     #[test]
     fn roles_match_the_type_table() {
         let t = Tokens::default();
-        let kicker = t.role(TextRole::Kicker);
-        assert_eq!((kicker.size, kicker.tracking), (px(11.0), px(1.4)));
-        assert_eq!(kicker.color, t.neutral.s400);
-        let value = t.role(TextRole::MonoValue);
-        assert_eq!((value.family, value.size), (Family::Mono, px(12.5)));
-        assert_eq!(t.role(TextRole::Power).weight, FontWeight::SEMIBOLD);
+        // One scale of five sizes, nothing under 11 px.
+        let scale = [11.0, 12.0, 13.0, 14.0, 16.0].map(px);
+        for role in ROLES.into_iter().chain([TextRole::Badge]) {
+            let size = t.role(role).size;
+            assert!(scale.contains(&size), "{role:?}: {size:?}");
+        }
+        // Every heading is the same 14 px Medium in the text colour.
+        let heading = t.role(TextRole::Heading);
+        assert_eq!(
+            (heading.size, heading.weight, heading.color),
+            (px(14.0), FontWeight::MEDIUM, t.text)
+        );
+        assert_eq!(t.role(TextRole::CardTitle), heading);
+        assert_eq!(t.role(TextRole::DialogTitle), heading);
+        // What is read or operated is 13 px.
+        for role in [
+            TextRole::RowTitle,
+            TextRole::Control,
+            TextRole::Body,
+            TextRole::Help,
+            TextRole::MonoValue,
+            TextRole::MonoControl,
+        ] {
+            assert_eq!(t.role(role).size, px(13.0), "{role:?}");
+        }
+        for role in [TextRole::Tag, TextRole::RailLabel, TextRole::MonoAxis] {
+            assert_eq!(t.role(role).size, px(11.0), "{role:?}");
+        }
+        assert_eq!(t.role(TextRole::MonoValue).family, Family::Mono);
+        assert_eq!(t.role(TextRole::Body).color, t.text_secondary);
+        assert_eq!(t.role(TextRole::Help).color, t.text_muted);
+        // Semibold only in the power switch.
+        for role in ROLES {
+            let semibold = t.role(role).weight == FontWeight::SEMIBOLD;
+            assert_eq!(semibold, role == TextRole::Power, "{role:?}");
+        }
         assert_eq!(t.role(TextRole::Wordmark).weight, FontWeight::MEDIUM);
-        assert_eq!(t.role(TextRole::Tag).size, px(10.5));
-        assert_eq!(t.role(TextRole::RailLabel).size, px(9.5));
+        // A line of body text is 20 px high, one of meta 18.
+        let line = |role| {
+            let spec = t.role(role);
+            spec.size * spec.line_height
+        };
+        assert_eq!(line(TextRole::Body), px(20.0));
+        assert_eq!(line(TextRole::RowMeta), px(18.0));
+    }
+
+    #[test]
+    fn the_scale_has_three_control_heights_and_one_slider_cap() {
+        let t = Tokens::default();
+        let heights = [ControlSize::H28, ControlSize::H32, ControlSize::H36].map(|s| s.height(&t));
+        assert_eq!(heights, [28.0, 32.0, 36.0].map(px));
+        assert_eq!(ControlSize::default(), ControlSize::H32);
+        assert_eq!(t.height.input, ControlSize::H32.height(&t));
+        assert_eq!(t.height.input_large, ControlSize::H36.height(&t));
+        assert_eq!(t.size.icon_button, ControlSize::H32.height(&t));
+        assert_eq!(t.size.icon_button_small, ControlSize::H28.height(&t));
+        // Two columns at the row limit and the gutter between them.
+        assert_eq!(
+            t.size.page_max_w,
+            t.size.row_max_w * 2.0 + t.space.gutter * 2.0
+        );
+        assert!(t.size.slider_min_w < t.size.slider_max_w);
+        assert!(t.size.slider_max_w < t.size.row_max_w);
+        // A section reads as a block: twice the space around it as inside it.
+        assert!(t.space.section >= t.space.s12 * 2.0);
     }
 }
