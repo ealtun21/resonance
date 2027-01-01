@@ -430,7 +430,7 @@ impl Render for Simple {
         let sound = self.sound(cx);
         let body = match self.app.model(cx).prefs().tune_tab {
             TuneTab::ForMe => self.for_me(sound, window, cx).into_any_element(),
-            TuneTab::ByEar => self.by_ear(sound, cx).into_any_element(),
+            TuneTab::ByEar => self.by_ear(sound, window, cx).into_any_element(),
         };
         let t = cx.theme();
         div()

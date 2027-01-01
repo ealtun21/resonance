@@ -236,3 +236,43 @@ fn it_starts_by_itself_once(cx: &mut TestAppContext) {
     arm(cx);
     assert_eq!(step(&tour, cx), None);
 }
+
+#[gpui::test]
+fn started_from_simple_mode_it_ends_there(cx: &mut TestAppContext) {
+    let mut session = Session::sample();
+    session.set_mode(UiMode::Simple);
+    let (app, page, cx) = testing::open(cx, session, Equalize::new);
+    let tour = page.read_with(cx, |page, _| page.tour.clone());
+    let mode = |cx: &VisualTestContext| cx.read(|cx| app.read(cx).mode());
+    let pick = |mode: UiMode, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| app.update(cx, |session| session.set_mode(mode)));
+        cx.run_until_parked();
+    };
+    let take_tour = |cx: &mut VisualTestContext| {
+        page.update_in(cx, |page, window, cx| page.take_tour(window, cx));
+        cx.run_until_parked();
+        assert!(shown(cx, "tour-card"));
+        assert_eq!(mode(cx), UiMode::Advanced);
+    };
+
+    take_tour(cx);
+    cx.simulate_keystrokes("escape");
+    assert_eq!((step(&tour, cx), mode(cx)), (None, UiMode::Simple));
+
+    // Walked to its end it goes back as well.
+    take_tour(cx);
+    for _ in Part::ALL {
+        click(cx, "tour-next");
+    }
+    assert_eq!((step(&tour, cx), mode(cx)), (None, UiMode::Simple));
+
+    // A mode picked in the top bar meanwhile ends the tour and is kept from then on.
+    take_tour(cx);
+    pick(UiMode::Simple, cx);
+    assert_eq!(step(&tour, cx), None);
+    pick(UiMode::Advanced, cx);
+    assert!(!shown(cx, "tour-card"));
+    click(cx, "graph-tour");
+    cx.simulate_keystrokes("escape");
+    assert_eq!((step(&tour, cx), mode(cx)), (None, UiMode::Advanced));
+}

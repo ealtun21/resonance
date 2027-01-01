@@ -1,6 +1,6 @@
 //! "Tune by ear": eight named tone sliders under the curve they shape.
 
-use gpui::{ClickEvent, Context, IntoElement, div, prelude::*};
+use gpui::{ClickEvent, Context, IntoElement, Window, div, prelude::*};
 
 use super::{Simple, Sound, curve, curve_x};
 use crate::icons::Icon;
@@ -53,8 +53,15 @@ pub(super) fn over_columns(x: f32) -> f32 {
 }
 
 impl Simple {
-    pub(super) fn by_ear(&self, sound: Sound, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn by_ear(
+        &self,
+        sound: Sound,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let t = cx.theme();
+        // A low window has no room for the curve: the names under the sliders come first.
+        let low = window.viewport_size().height < t.size.dialog_tall_h;
         let tone = self.app.read(cx).tone();
         let locked = sound != Sound::Ready;
         let columns = ToneSlot::ALL
@@ -83,7 +90,8 @@ impl Simple {
                     )
             });
         let (plot, layered) = self.tone_curve(sound, cx);
-        let caption = if layered {
+        let plot = (!low).then_some(plot);
+        let caption = if layered && !low {
             "changes apply live · dashed: your EQ without these sliders"
         } else {
             "changes apply live"
@@ -91,14 +99,15 @@ impl Simple {
         Card::new()
             .flush()
             .flex_1()
-            .child(plot)
+            .children(plot)
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .gap(t.space.s4)
                     .px(t.space.s14)
-                    .pt(t.space.s18)
+                    // Low, the page fits the smallest window without scrolling.
+                    .pt(if low { t.space.s12 } else { t.space.s18 })
                     .pb(t.space.s14)
                     .children(columns),
             )
@@ -241,6 +250,7 @@ impl Simple {
             )
             .child(
                 div()
+                    .debug_selector(move || format!("tone-name-{index}"))
                     .text_spec(t.role(TextRole::Control))
                     .text_color(t.neutral.s200)
                     .child(name),

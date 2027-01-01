@@ -414,6 +414,8 @@ pub(crate) struct Response {
     shaping: Vec<BiquadCoeffs>,
     /// Of the pass, notch and all-pass filters.
     filters: Vec<BiquadCoeffs>,
+    /// Where each band sits, in Hz.
+    centres: Vec<f64>,
     sample_rate: f64,
 }
 
@@ -458,6 +460,7 @@ impl Response {
                 &mut out.filters
             };
             sections.extend(filter.sections().copied());
+            out.centres.push(b.freq);
         }
         out
     }
@@ -480,6 +483,21 @@ impl Response {
         sections
             .map(|c| 10.0 * (power(c.b0, c.b1, c.b2) / power(1.0, c.a1, c.a2)).log10())
             .sum()
+    }
+
+    /// The highest gain in dB anywhere from 0 Hz to half the sample rate: all the output can
+    /// carry, which is more than the graph shows on both sides.
+    pub(crate) fn peak_db(&self) -> f64 {
+        // As fine as `trace` looks for a peak on the graph.
+        const PER_DECADE: f64 = 340.0;
+        let top = (self.sample_rate / 2.0).max(1.0).log10();
+        let steps = (top * PER_DECADE).ceil().max(1.0);
+        (0..=steps as usize)
+            .map(|i| 10f64.powf(top * i as f64 / steps))
+            .chain(self.centres.iter().copied())
+            .chain([0.0])
+            .map(|hz| self.db_at(hz))
+            .fold(f64::NEG_INFINITY, f64::max)
     }
 
     /// `n` log-spaced points over `view`, clamped to ±[`MAX_DB`]. A slope is drawn where it

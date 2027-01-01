@@ -3,13 +3,15 @@
 
 use gpui::{
     Animation, AnimationExt, App, Bounds, ClickEvent, Context, Div, Empty, Entity, FocusHandle,
-    IntoElement, KeyDownEvent, Pixels, Render, Role, Size, Window, canvas, div, point, prelude::*,
-    size,
+    IntoElement, KeyDownEvent, Pixels, Render, Role, Size, Subscription, Window, canvas, div,
+    point, prelude::*, size,
 };
 
 use crate::app::AppHandle;
 use crate::icons::{Icon, icon};
 use crate::kit::{self, Button, FocusNext, FocusPrev};
+use crate::model::event::Changes;
+use crate::model::prefs::UiMode;
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint, Tokens};
 
 /// The card is never wider than this share of the page.
@@ -257,10 +259,14 @@ pub(crate) struct Tour {
     auto: AutoStart,
     /// What had the keyboard before the tour took it.
     return_to: Option<FocusHandle>,
+    /// The mode the tour was started from and goes back to, when that is not Advanced.
+    back_to: Option<UiMode>,
+    _mode_watch: Subscription,
 }
 
 impl Tour {
-    pub(crate) fn new(app: AppHandle, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(app: AppHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mode_watch = app.subscribe_in(window, cx, Self::on_changes);
         Self {
             app,
             focus: cx.focus_handle(),
@@ -275,6 +281,8 @@ impl Tour {
                 AutoStart::Armed
             },
             return_to: None,
+            back_to: None,
+            _mode_watch: mode_watch,
         }
     }
 
@@ -282,9 +290,27 @@ impl Tour {
         self.step.is_some()
     }
 
+    /// The bars stay usable during the tour: a mode picked there ends it, and is kept.
+    fn on_changes(&mut self, changes: Changes, _: &mut Window, cx: &mut Context<Self>) {
+        if changes.contains(Changes::PREFS)
+            && self.is_open()
+            && self.app.read(cx).mode() != UiMode::Advanced
+        {
+            (self.step, self.back_to, self.return_to) = (None, None, None);
+            cx.notify();
+        }
+    }
+
+    /// Start the tour. It shows the page in Advanced mode, whatever mode it is started from.
     pub(crate) fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_open() {
             return;
+        }
+        let mode = self.app.read(cx).mode();
+        if mode != UiMode::Advanced {
+            self.back_to = Some(mode);
+            self.app
+                .update(cx, |session| session.set_mode(UiMode::Advanced));
         }
         self.return_to = window.focused(cx);
         (self.step, self.from) = (Some(Part::Graph), Part::Graph);
@@ -294,6 +320,9 @@ impl Tour {
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.step = None;
+        if let Some(mode) = self.back_to.take() {
+            self.app.update(cx, |session| session.set_mode(mode));
+        }
         if let Some(focus) = self.return_to.take() {
             window.focus(&focus, cx);
         }

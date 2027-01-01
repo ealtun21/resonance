@@ -326,6 +326,7 @@ fn the_help_starts_the_tour_or_says_what_is_in_the_way(cx: &mut TestAppContext) 
     cx.simulate_keystrokes("escape");
     assert!(!shown(cx, "tour-card"));
     assert!(page_has_focus(&shell, Page::Equalize, cx));
+    assert_eq!(cx.read(|cx| app.read(cx).mode()), UiMode::Simple);
 }
 
 #[gpui::test]
@@ -526,6 +527,22 @@ fn the_lamp_and_the_levels_go_with_the_connection(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("down enter");
     cx.run_until_parked();
     assert!(!shown(cx, "profile-name"));
+}
+
+#[gpui::test]
+fn a_sound_that_can_clip_gets_a_hint_with_the_way_out(cx: &mut TestAppContext) {
+    let (app, _, cx) = shell(cx, Session::sample());
+    for mode in [UiMode::Advanced, UiMode::Simple] {
+        cx.update(|_, cx| app.update(cx, |session| session.set_mode(mode)));
+        cx.run_until_parked();
+        assert!(!shown(cx, "clip-hint"));
+        cx.update(|_, cx| app.update(cx, |session| session.model.set_preamp(6.0)));
+        cx.run_until_parked();
+        assert!(shown(cx, "clip-hint") && shown(cx, "lamp"));
+        click(cx, "fit-preamp");
+        assert!(!shown(cx, "clip-hint"));
+        assert!(cx.read(|cx| app.model(cx).state().unwrap().preamp_db) < 0.0);
+    }
 }
 
 #[gpui::test]

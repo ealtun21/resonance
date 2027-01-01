@@ -26,6 +26,8 @@ use crate::model::event::Changes;
 use crate::model::format;
 use crate::model::labels::AdvancedFeature;
 use crate::model::library::{other_slot, slot_name};
+use crate::model::prefs::UiMode;
+use crate::model::session::Session;
 use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint};
 
 const AMOUNT_STEP: f64 = 0.01;
@@ -134,7 +136,7 @@ impl Effects {
             .pill()
             .tooltip("Turn every effect off and back to 0%")
             .when(state.effects == EffectsState::default(), Button::disabled)
-            .on_click(move |_, _, cx| app.update(cx, |session| session.model.reset_effects()));
+            .on_click(move |_, _, cx| app.update(cx, Session::reset_effects));
         div()
             .flex()
             .flex_none()
@@ -146,9 +148,7 @@ impl Effects {
                     .flex_1()
                     .min_w_0()
                     .text_spec(t.role(TextRole::Help))
-                    .child(
-                        "FxSound-matched processing: imported .fac presets translate faithfully",
-                    ),
+                    .child(about(self.app.read(cx).mode())),
             )
             .child(self.compare(cx))
             .child(div().debug_selector(|| "reset-effects".into()).child(reset))
@@ -237,7 +237,7 @@ impl Effects {
         let app = self.app.clone();
         let toggle = Toggle::new("on", effect.label(), on).on_change(move |on, _, cx| {
             let switch = Switch::from(*on);
-            app.update(cx, |s| s.model.set_effect_enabled(effect, switch));
+            app.update(cx, |s| s.set_effect_enabled(effect, switch));
         });
         let slider = Slider::new(
             "amount",
@@ -260,12 +260,12 @@ impl Effects {
         .on_change({
             let app = self.app.clone();
             move |amount, _, cx| {
-                app.update(cx, |s| s.model.set_effect_intensity(effect, *amount));
+                app.update(cx, |s| s.set_effect_intensity(effect, *amount));
             }
         })
         .on_end({
             let app = self.app.clone();
-            move |_, _, cx| app.update(cx, |s| s.model.end_gesture())
+            move |_, _, cx| app.update(cx, Session::end_effect_gesture)
         });
         let t = cx.theme();
         let percent = div()
@@ -658,13 +658,24 @@ impl Render for Effects {
     }
 }
 
+/// What the page says about itself next to its name: in plain words, or in the exact terms.
+const fn about(mode: UiMode) -> &'static str {
+    match mode {
+        UiMode::Simple => {
+            "These work like the effects in FxSound, so its presets sound the same here"
+        }
+        UiMode::Advanced => {
+            "FxSound-matched processing: imported .fac presets translate faithfully"
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
     use resonance_ipc::DaemonState;
 
     use super::*;
-    use crate::model::prefs::UiMode;
     use crate::model::session::Session;
     use crate::testing::{self, click, press, shown};
 
@@ -705,6 +716,26 @@ mod tests {
         // The click and the key step come within the merge window: one undo step.
         cx.update(|_, cx| app.update(cx, |session| session.model.undo()));
         assert!((state(&app, cx).effects.bass_intensity - before).abs() < 1e-6);
+    }
+
+    #[gpui::test]
+    fn in_simple_mode_an_effect_makes_room_for_itself(cx: &mut TestAppContext) {
+        let (app, _, cx) = open(cx, UiMode::Simple);
+        let before = state(&app, cx);
+        // The right end of the slider: full strength.
+        let slider = testing::bounds(cx, "fx-bass-amount");
+        let end = gpui::point(slider.right() - px(1.0), slider.center().y);
+        cx.simulate_click(end, gpui::Modifiers::none());
+        let after = state(&app, cx);
+        assert!(after.effects.bass_intensity > 0.95, "{:?}", after.effects);
+        assert!(after.preamp_db < before.preamp_db - 1.0);
+        let said = cx.update(|_, cx| app.model(cx).status().map(|status| status.text.clone()));
+        assert!(said.is_some_and(|text| text.starts_with("Preamp lowered to")));
+        // The boost and its room are one undo step.
+        cx.update(|_, cx| app.update(cx, |session| session.model.undo()));
+        let undone = state(&app, cx);
+        assert!((undone.preamp_db - before.preamp_db).abs() < 1e-9);
+        assert_eq!(undone.effects, before.effects);
     }
 
     #[gpui::test]
@@ -750,5 +781,12 @@ mod tests {
         assert_eq!(state(&app, cx).dither_bits, None);
         set(cx, false);
         assert!(!shown(cx, "dither-16") && shown(cx, "ir-load"));
+    }
+
+    #[test]
+    fn simple_mode_says_what_the_page_is_without_file_types() {
+        assert!(!about(UiMode::Simple).contains(".fac"));
+        assert!(!about(UiMode::Simple).contains("processing"));
+        assert!(about(UiMode::Advanced).contains(".fac"));
     }
 }

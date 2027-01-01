@@ -2,29 +2,45 @@
 //! them. The UI owns one [`Session`], feeds it every [`AppEvent`] and a tick, makes its
 //! changes through it, and redraws what [`Session::settle`] reports afterwards.
 
+use super::actions::{self, Switch};
 use super::browser::Purpose;
 use super::event::{AppEvent, Changes};
 use super::format;
+use super::labels::MODIFIER;
 use super::library::{Action, ProfileEvent};
 use super::pending::Pending;
 use super::prefs::{Page, UiMode, ZoomStep};
 use super::profiles::{ProfileName, with_causes};
-use super::reference::{DemoView, RefError, RefEvent, RefUpdate, ReferenceModel};
+use super::reference::{DemoView, RefError, RefEvent, RefUpdate, ReferenceModel, TuneStage};
 use super::startup::RunMode;
 use super::tone::{
     self, Choice, EditPhase, ListeningTest, StartingPoint, TestProgress, ToneSlot, ToneValues,
     Variant,
 };
 use super::undo::{Dial, Edit, Label, Snapshot};
+use super::worker::DaemonEvent;
 use super::{Connection, Hold, Model};
 use async_channel::Sender as EventSender;
-use resonance_ipc::{BandState, Command, DaemonState};
+use resonance_ipc::{BandState, Command, DaemonState, EffectsState, FxEffectId};
 use resonance_reference::reference::MeasurementBundle;
 use serde::de::DeserializeOwned;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
+
+/// Two preamps this close are the same one: the guard works in steps of 0.1 dB.
+const SAME_PREAMP_DB: f64 = 0.005;
+
+/// A sound that can clip, as computed from its equalizer and effects. The lamp in the status
+/// bar tells what the daemon measured; this tells what the settings allow.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ClipRisk {
+    /// How far over full scale the loudest tone it can make of a full-scale signal is.
+    pub(crate) over_db: f64,
+    /// The preamp that brings that tone down to full scale.
+    pub(crate) preamp_db: f64,
+}
 
 const MODE_ENV: &str = "RESONANCE_MODE";
 const PAGE_ENV: &str = "RESONANCE_PAGE";
@@ -117,6 +133,8 @@ pub(crate) struct Session {
     /// The chain from before a test the connection was lost in. The daemon may still play
     /// the variant, or bring it back when it restarts.
     put_back: Option<Snapshot>,
+    /// A load asked for here whose sound the daemon has not reported yet.
+    opened: Option<u64>,
     /// The load whose measurement is on screen, and those of the loads undo can go back to.
     measured_load: u64,
     left_measurements: HashMap<u64, Option<MeasurementBundle>>,
@@ -175,6 +193,7 @@ impl Session {
             pending: Changes::NONE,
             test: None,
             put_back: None,
+            opened: None,
             measured_load: 0,
             left_measurements: HashMap::new(),
             profile_baseline: false,
@@ -250,6 +269,22 @@ impl Session {
 
     /// Take in one background event. [`Self::settle`] says what to re-render.
     pub(crate) fn apply_event(&mut self, event: AppEvent) {
+        let opened = matches!(
+            &event,
+            AppEvent::Daemon(DaemonEvent::OpDone { op, result: Ok(_), .. }) if op.loads_profile()
+        );
+        let heard = matches!(&event, AppEvent::Daemon(DaemonEvent::State(_)));
+        self.apply(event);
+        if opened {
+            self.opened = Some(self.model.load);
+        } else if heard && self.opened.take() == Some(self.model.load) {
+            // The first state after the load is its sound.
+            self.make_room_after_load();
+            self.absorb(Changes::NONE);
+        }
+    }
+
+    fn apply(&mut self, event: AppEvent) {
         let fresh = match event {
             AppEvent::Reference(event) => {
                 self.on_reference(event);
@@ -384,6 +419,8 @@ impl Session {
         // While reconnecting the state is still shown, but takes no edits.
         let connection = self.model.connection();
         let daemon = connection.state().filter(|_| connection.is_connected());
+        let tuning = matches!(self.reference.tune_stage(), TuneStage::Fitting { .. });
+        let replaced = daemon.is_some_and(|state| !state.bands.is_empty());
         match self.reference.handle(event, daemon) {
             None | Some(RefUpdate::Changed) => {}
             Some(RefUpdate::MeasurementLoaded { name }) => {
@@ -394,12 +431,43 @@ impl Session {
                 self.model.say(format!("added target: {name}"));
             }
             Some(RefUpdate::Fitted { command, bands }) => {
+                let command = self.with_headroom(command);
                 if self.replace_chain("Auto-EQ".into(), command) == Action::Started {
-                    self.model.say(format!("Auto-EQ: fitted {bands} bands"));
+                    self.model.say(match self.reference.tune_stage() {
+                        TuneStage::Done { model } if tuning => tuned_note(model, replaced),
+                        _ => format!("Auto-EQ: fitted {bands} bands"),
+                    });
                 }
             }
             Some(RefUpdate::NothingToCorrect) => self.model.say("Auto-EQ: nothing to correct"),
             Some(RefUpdate::Failed(e)) => self.model.say_error(failure_text(&e)),
+        }
+    }
+
+    /// A whole-chain command with its preamp low enough for all it plays. The fit leaves room
+    /// for what the graph shows, and a shelf goes on rising beyond that.
+    fn with_headroom(&mut self, command: Command) -> Command {
+        match (command, self.model.state()) {
+            (
+                Command::ApplyState {
+                    preamp_db,
+                    enabled,
+                    bands,
+                    effects,
+                },
+                Some(state),
+            ) => {
+                let (rate, channels) = (state.sample_rate, state.channels);
+                let fitting = tone::clear_of_clipping(preamp_db, &bands, &effects, rate, channels);
+                self.model.room_from = Some((preamp_db, self.model.load));
+                Command::ApplyState {
+                    preamp_db: fitting,
+                    enabled,
+                    bands,
+                    effects,
+                }
+            }
+            (other, _) => other,
         }
     }
 
@@ -542,33 +610,50 @@ impl Session {
         if !self.model.check_editable() {
             return;
         }
-        let Some(state) = self.model.state() else {
+        let (Some(state), Some(own_db)) = (self.model.state(), self.own_preamp()) else {
             return;
         };
-        // Within a gesture the preamp follows the slider back up, but not beyond its start.
+        // What there is to say at the end of a drag is measured from its start.
         let start = self
             .model
             .history
             .gesture_start()
             .map_or(state.preamp_db, |before| before.preamp_db);
         if let Some(command) = tone::set_slot(state, slot, db, phase) {
-            self.send_tone(slot, command, start);
+            self.send_tone(slot, command, own_db);
+            self.model.room_from = Some((own_db, self.model.load));
         }
         if phase == EditPhase::Commit
-            && let Some(note) = self.lowered_from(start)
+            && let Some(note) = self.preamp_note(start)
         {
             self.model.say(note);
         }
     }
 
+    /// The preamp the clip guard works down from: the one it found before it took any, for as
+    /// long as the preamp shown is the one it left there. Otherwise the one shown, so a preamp
+    /// that was set by hand, came with a profile or changed elsewhere is never raised.
+    fn own_preamp(&self) -> Option<f64> {
+        let state = self.model.state()?;
+        let lent = self.model.room_from.filter(|&(own_db, load)| {
+            let (rate, channels) = (state.sample_rate, state.channels);
+            let left =
+                tone::clear_of_clipping(own_db, &state.bands, &state.effects, rate, channels);
+            load == self.model.load && (left - state.preamp_db).abs() < SAME_PREAMP_DB
+        });
+        Some(lent.map_or(state.preamp_db, |(own_db, _)| own_db))
+    }
+
     /// Send a slider edit with the preamp that keeps it from clipping: `preamp_db` or less.
+    /// The quieter of the two goes first.
     fn send_tone(&mut self, slot: ToneSlot, command: Command, preamp_db: f64) {
         let Some(state) = self.model.state() else {
             return;
         };
         let current = state.preamp_db;
         let fitting = |bands: &[BandState]| {
-            tone::clear_of_clipping(preamp_db, bands, state.sample_rate, state.channels)
+            let (rate, channels) = (state.sample_rate, state.channels);
+            tone::clear_of_clipping(preamp_db, bands, &state.effects, rate, channels)
         };
         let edit = Edit::Dial(Dial::Tone(slot));
         // Shown at once, so the next edit of a drag starts from this one.
@@ -617,24 +702,201 @@ impl Session {
         }
     }
 
-    /// What to say when the preamp is lower now than `before_db`.
-    fn lowered_from(&self, before_db: f64) -> Option<String> {
-        let db = self.model.state()?.preamp_db;
-        (db < before_db)
-            .then(|| format!("Preamp lowered to {} to avoid clipping", format::gain(db)))
+    /// What to say when the clip guard moved the preamp from `before_db`: where it is now, and
+    /// when it went down, which effects that are on it cannot answer for.
+    fn preamp_note(&self, before_db: f64) -> Option<String> {
+        let state = self.model.state()?;
+        let now = format::gain(state.preamp_db);
+        if (state.preamp_db - before_db).abs() < SAME_PREAMP_DB {
+            return None;
+        }
+        if state.preamp_db > before_db {
+            return Some(format!("Preamp back up to {now}: there is room again"));
+        }
+        let lowered = format!("Preamp lowered to {now} to avoid clipping");
+        let others: Vec<_> = tone::unpredictable(&state.effects)
+            .map(FxEffectId::label)
+            .collect();
+        Some(match others.as_slice() {
+            [] => lowered,
+            [rest @ .., last] if !rest.is_empty() => {
+                format!("{lowered}. {} and {last} can still clip", rest.join(", "))
+            }
+            only => format!("{lowered}. {} can still clip", only.concat()),
+        })
+    }
+
+    /// Whether the sound as shown can clip, while it plays: for the hint that is there in
+    /// both modes, whoever made the sound.
+    pub(crate) fn clip_risk(&self) -> Option<ClipRisk> {
+        let connection = self.model.connection();
+        let state = connection.state().filter(|state| state.enabled)?;
+        let (rate, channels) = (state.sample_rate, state.channels);
+        let peak = tone::peak_db(&state.bands, &state.effects, rate, channels);
+        let preamp_db = tone::under_peak(state.preamp_db, peak);
+        (connection.is_connected() && preamp_db < state.preamp_db).then_some(ClipRisk {
+            over_db: state.preamp_db + peak,
+            preamp_db,
+        })
+    }
+
+    /// Set the preamp to what [`Self::clip_risk`] asks for. The user chose it: it is their
+    /// own from here on, as if set by hand.
+    pub(crate) fn fit_preamp(&mut self) {
+        if let Some(ClipRisk { preamp_db: db, .. }) = self.clip_risk() {
+            self.model.room_from = None;
+            let expected = [Pending::Preamp(db)];
+            self.model.edit_with(
+                Edit::Dial(Dial::Preamp),
+                Command::SetPreamp { db },
+                expected,
+            );
+        }
+    }
+
+    /// Simple mode: a profile the user just opened is turned down at once if it could clip,
+    /// as the first move of a tone slider would do. Undoing the load takes it back as well.
+    // shortcut: only loads asked for here; one made elsewhere (another client, a device
+    // mapping) keeps its preamp and gets the hint in the status bar.
+    fn make_room_after_load(&mut self) {
+        let Some(state) = self.model.state() else {
+            return;
+        };
+        let (before_db, effects) = (state.preamp_db, state.effects.clone());
+        if let Some((db, Ordering::Less)) = self.room_for(&effects) {
+            self.model.touch();
+            self.model
+                .send_with(Command::SetPreamp { db }, [Pending::Preamp(db)]);
+            if let Some(note) = self.preamp_note(before_db) {
+                self.model.say(note);
+            }
+        }
+    }
+
+    // ── Effects ──────────────────────────────────────────────────────────────
+    // In Simple mode the preamp makes room for the effects whose gain is known, as it does for
+    // the tone sliders. In Advanced mode the preamp is the user's own.
+
+    /// Set how strong an effect is. Its slider wraps this in a gesture that ends with
+    /// [`Self::end_effect_gesture`].
+    pub(crate) fn set_effect_intensity(&mut self, effect: FxEffectId, value: f64) {
+        let after = self.effects_with(|effects| effects.set(effect, value, true));
+        let edit = Edit::Dial(Dial::Effect(effect));
+        self.with_room(edit, after, |model| {
+            model.set_effect_intensity(effect, value);
+        });
+    }
+
+    /// Turn every effect off and to zero, as one undo step.
+    pub(crate) fn reset_effects(&mut self) {
+        let off = EffectsState::default();
+        let Some((db, _)) = self.room_for(&off) else {
+            return self.model.reset_effects();
+        };
+        if let Some(current) = self.model.chain_snapshot() {
+            let before_db = current.preamp_db;
+            let reset = Snapshot {
+                effects: off,
+                preamp_db: db,
+                ..current
+            };
+            self.model.restore(actions::EFFECTS_RESET.into(), reset);
+            if let Some(note) = self.preamp_note(before_db) {
+                self.model.say(note);
+            }
+        }
+    }
+
+    /// End the drag of an effect slider and say what became of the preamp.
+    pub(crate) fn end_effect_gesture(&mut self) {
+        let start = self.model.history.gesture_start().map(|b| b.preamp_db);
+        self.model.end_gesture();
+        if let Some(note) = start.and_then(|db| self.preamp_note(db)) {
+            self.model.say(note);
+        }
+    }
+
+    /// Turn an effect on or off, as one undo step.
+    pub(crate) fn set_effect_enabled(&mut self, effect: FxEffectId, switch: Switch) {
+        let before_db = self.model.state().map(|state| state.preamp_db);
+        let after = self.effects_with(|effects| {
+            let (value, _) = effects.get(effect);
+            effects.set(effect, value, switch.is_on());
+        });
+        self.model.begin_gesture();
+        self.with_room(actions::effect_switch(effect), after, |model| {
+            model.set_effect_enabled(effect, switch);
+        });
+        self.model.end_gesture();
+        if let Some(note) = before_db.and_then(|db| self.preamp_note(db)) {
+            self.model.say(note);
+        }
+    }
+
+    /// The effects as shown, after `change`.
+    fn effects_with(&self, change: impl FnOnce(&mut EffectsState)) -> Option<EffectsState> {
+        let mut effects = self.model.state()?.effects.clone();
+        change(&mut effects);
+        Some(effects)
+    }
+
+    /// Run an edit that leads to the effects `after`. In Simple mode the preamp goes down
+    /// before it or back up after it, so the quieter of the two comes first; both are one undo
+    /// step.
+    fn with_room(
+        &mut self,
+        edit: Edit,
+        after: Option<EffectsState>,
+        change: impl FnOnce(&mut Model),
+    ) {
+        let preamp = |db| (Command::SetPreamp { db }, [Pending::Preamp(db)]);
+        match after.and_then(|after| self.room_for(&after)) {
+            Some((db, Ordering::Less)) => {
+                let (command, expected) = preamp(db);
+                self.model.edit_with(edit, command, expected);
+                change(&mut self.model);
+            }
+            Some((db, Ordering::Greater)) => {
+                change(&mut self.model);
+                let (command, expected) = preamp(db);
+                self.model.send_with(command, expected);
+            }
+            Some((_, Ordering::Equal)) | None => change(&mut self.model),
+        }
+    }
+
+    /// In Simple mode, while the chain takes edits: the preamp that keeps the sound as shown
+    /// from clipping once its effects are `after`, and how it compares to the one shown. From
+    /// here on the guard has set the preamp.
+    fn room_for(&mut self, after: &EffectsState) -> Option<(f64, Ordering)> {
+        let simple = self.model.prefs().ui_mode == UiMode::Simple;
+        let free = matches!(self.model.hold, Hold::Free) && self.model.connection().is_connected();
+        let (state, own_db) = self.model.state().zip(self.own_preamp())?;
+        let (rate, channels) = (state.sample_rate, state.channels);
+        let db = tone::clear_of_clipping(own_db, &state.bands, after, rate, channels);
+        let moved = db.total_cmp(&state.preamp_db);
+        (simple && free && db.is_finite()).then(|| {
+            self.model.room_from = Some((own_db, self.model.load));
+            (db, moved)
+        })
     }
 
     /// Set all eight sliders to a starting point, as one undo step.
     pub(crate) fn use_starting_point(&mut self, point: StartingPoint) {
-        let Some(state) = self.model.state() else {
+        let (Some(state), Some(own_db)) = (self.model.state(), self.own_preamp()) else {
             return;
         };
-        let (before_db, command) = (state.preamp_db, point.command(state));
+        let before_db = state.preamp_db;
+        let command = point.command(&DaemonState {
+            preamp_db: own_db,
+            ..state.clone()
+        });
         // The status line already reports a refusal.
-        if self.replace_chain(point.label().into(), command) == Action::Started
-            && let Some(note) = self.lowered_from(before_db)
-        {
-            self.model.say(note);
+        if self.replace_chain(point.label().into(), command) == Action::Started {
+            self.model.room_from = Some((own_db, self.model.load));
+            if let Some(note) = self.preamp_note(before_db) {
+                self.model.say(note);
+            }
         }
     }
 
@@ -663,14 +925,21 @@ impl Session {
         let Some(before) = self.model.chain_snapshot() else {
             return;
         };
-        // With the power off both variants sound the same.
-        let audible = self.model.state().map(|state| DaemonState {
-            enabled: true,
-            ..state.clone()
-        });
+        // With the power off both variants sound the same. The test works down from the
+        // preamp the clip guard does.
+        let audible = self
+            .model
+            .state()
+            .zip(self.own_preamp())
+            .map(|(state, own_db)| DaemonState {
+                enabled: true,
+                preamp_db: own_db,
+                ..state.clone()
+            });
         let Some(test) = audible.as_ref().map(ListeningTest::start) else {
             return;
         };
+        self.model.room_from = audible.map(|state| (state.preamp_db, self.model.load));
         let quieter = test.shared_preamp() < before.preamp_db;
         self.test = Some(TestRun {
             test,
@@ -741,7 +1010,7 @@ impl Session {
                 self.model.history.record_alone(run.before);
                 self.model.apply_snapshot(result);
                 let kept = "Your listening test result is now part of your sound";
-                self.model.say(match self.lowered_from(before_db) {
+                self.model.say(match self.preamp_note(before_db) {
                     Some(note) => format!("{kept}. {note}"),
                     None => kept.to_owned(),
                 });
@@ -792,11 +1061,20 @@ impl Session {
         }
         let before = self.model.shown();
         // With the power off the result could not be heard.
-        let state = self.model.state().filter(|state| state.enabled);
+        let state = self
+            .model
+            .state()
+            .filter(|state| state.enabled)
+            .zip(self.own_preamp())
+            .map(|(state, own_db)| DaemonState {
+                preamp_db: own_db,
+                ..state.clone()
+            });
         if let Some(run) = &mut self.test
             && let (Some(before), Some(state)) = (before, state)
         {
-            run.test.rebase(state);
+            self.model.room_from = Some((state.preamp_db, self.model.load));
+            run.test.rebase(&state);
             run.before = before;
             run.playing = Some(Variant::A);
             self.model.hold = Hold::Test;
@@ -843,6 +1121,17 @@ fn chain_of(command: Command, current: Snapshot) -> Result<Snapshot, Command> {
             ..current
         }),
         other => Err(other),
+    }
+}
+
+/// What "Tune for me" says when it has set the sound for `model`: also that the tuning from
+/// before is gone, whether it came from the listening test, the sliders or a profile, and how
+/// to get it back.
+fn tuned_note(model: &str, replaced: bool) -> String {
+    if replaced {
+        format!("Tuned for {model}. This replaced the tuning you had: {MODIFIER}+Z brings it back")
+    } else {
+        format!("Tuned for {model}")
     }
 }
 
