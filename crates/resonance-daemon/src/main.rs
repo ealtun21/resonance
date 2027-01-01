@@ -260,6 +260,10 @@ fn spawn_output_mapping_task(
                 inner.active_output = Some(output.clone());
                 inner.mapped_profile.clone_from(&mapped);
             }
+            if session::resumes_on(&output_state, &output) {
+                info!("same output as in the last session: keeping its state");
+                continue;
+            }
             if let Some(name) = mapped {
                 match apply_profile(&name, &output_state) {
                     Ok(()) => {
@@ -529,8 +533,8 @@ async fn main() -> Result<()> {
         init_windows_control_plane(&shared, output_tx);
     }
 
-    // Bring back the pre-crash/restart state before any client can connect (and
-    // before the output-mapping task can run: a mapped profile still wins).
+    // Bring back the pre-crash/restart state before any client can connect, and
+    // before the output-mapping task can run: it has to know the session's output.
     session::restore(&shared);
     session::spawn(&shared);
 

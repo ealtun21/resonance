@@ -156,6 +156,9 @@ pub(crate) struct Inner {
     pub active_output: Option<String>,
     /// Profile auto-loaded for the active output (if mapped).
     pub mapped_profile: Option<String>,
+    /// The output the restored session played on, until the backend reports its first
+    /// output (see `session::resumes_on`).
+    pub restored_output: Option<String>,
     pub audio_tx: Producer<AudioCommand>,
     /// Set when a command couldn't be pushed (ring full): the RT chain has
     /// fallen behind the authoritative shadow and must be resynced wholesale on
@@ -223,6 +226,7 @@ impl SharedState {
             current_preset: None,
             active_output: None,
             mapped_profile: None,
+            restored_output: None,
             audio_tx,
             needs_resync: false,
             spectrum: [0.0; SPECTRUM_BINS],
