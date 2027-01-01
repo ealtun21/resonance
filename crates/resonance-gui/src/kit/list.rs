@@ -247,9 +247,9 @@ impl RenderOnce for ListRow {
 /// the value, a trailing slot, and an optional quiet line under the name.
 ///
 /// The name gets its first 180 px, then the slider grows from 160 to 360, then the name
-/// takes the rest. The row is 44 high, 32 when [`compact`](Self::compact), and higher by
-/// its second line. Effects, volumes and levels are all rows of this kind, so their
-/// columns line up.
+/// takes the rest; a row too short for that takes from the slider first. The row is 44
+/// high, 32 when [`compact`](Self::compact), and higher by its second line. Effects,
+/// volumes and levels are all rows of this kind, so their columns line up.
 #[derive(IntoElement)]
 pub(crate) struct SliderRow {
     id: ElementId,
@@ -304,7 +304,8 @@ impl SliderRow {
         self
     }
 
-    /// Draws `element` in the name's place: the output picker of the master row.
+    /// Draws `element` in the name's place: the output picker of the master row. A tag
+    /// then follows the name's room and takes from the slider.
     #[must_use]
     pub(crate) fn name_slot(mut self, element: impl IntoElement) -> Self {
         self.name_slot = Some(element.into_any_element());
@@ -408,6 +409,13 @@ impl RenderOnce for SliderRow {
                         .map(|glyph| icon(glyph).size(t.size.icon_nav).color(quiet)),
                 )
         });
+        // The tag of a control in the name's place stands after the name's room: it takes
+        // from the slider and leaves the control its width.
+        let (tags, tags_after) = if self.name_slot.is_some() {
+            (Vec::new(), self.tags)
+        } else {
+            (self.tags, Vec::new())
+        };
         let name = match self.name_slot {
             Some(slot) => div().min_w_0().child(slot),
             None => div().min_w_0().child(
@@ -435,13 +443,24 @@ impl RenderOnce for SliderRow {
                     })
                     .min_w_0()
                     .child(name)
-                    .children(self.tags),
+                    .children(tags),
             )
+            .children((!tags_after.is_empty()).then(|| {
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(t.space.s8)
+                    .ml(t.space.s8)
+                    .children(tags_after)
+            }))
             .children(self.slider.map(|slider| {
                 div()
                     .ml(t.space.s16)
                     .flex_grow(1000.0)
-                    .flex_shrink(1.0)
+                    // In a row that is too short the slider gives first: the names of a
+                    // list keep their column.
+                    .flex_shrink(1000.0)
                     .flex_basis(t.size.slider_min_w)
                     .min_w_0()
                     .max_w(t.size.slider_max_w)

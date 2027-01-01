@@ -1066,10 +1066,14 @@ mod tests {
         sample.active_output = Some(sample.sinks[1].name.clone());
         let (app, _, cx) = open(cx, UiMode::Simple, sample.clone());
         assert!(cx.debug_bounds("master-muted").is_none());
+        // Two columns at their narrowest: the tag must not cut the name of the output.
+        resize(cx, 1240.0, 760.0);
+        let picker = bounds(cx, "output-picker").size.width;
         sample.sinks[1].muted = true;
         cx.update(|_, cx| app.update(cx, |session| session.connect(sample)));
         cx.run_until_parked();
         assert!(cx.debug_bounds("master-muted").is_some());
+        assert!((bounds(cx, "output-picker").size.width - picker).abs() < px(1.0));
     }
 
     #[gpui::test]

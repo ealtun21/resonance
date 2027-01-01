@@ -484,6 +484,7 @@ impl Effects {
         };
         let file = div()
             .id("ir-name")
+            .debug_selector(|| "ir-name".into())
             .truncate()
             .text_spec(t.role(TextRole::Control))
             .text_color(if ir.enabled { t.text } else { t.text_muted })
@@ -1065,6 +1066,10 @@ mod tests {
             }),
         );
         assert!(!shown(cx, "ir-load"));
+        // Beside the picture the row is short: the file gives, the names keep their column.
+        resize(cx, 1240.0, 1200.0);
+        let (file, slider) = (bounds(cx, "ir-name"), bounds(cx, "fx-bass-amount"));
+        assert!((file.left() - slider.left()).abs() < px(1.0), "{file:?}");
         for control in ["ir-on", "ir-remove", "ir-detail"] {
             let (row, control) = (bounds(cx, "fx-convolution"), bounds(cx, control));
             assert!(row.left() <= control.left() && control.right() <= row.right());
