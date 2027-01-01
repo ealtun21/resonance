@@ -2254,6 +2254,33 @@ fn a_list_row_has_one_of_three_heights(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_table_cell_ends_its_figure_at_the_right(cx: &mut TestAppContext) {
+    let (_host, cx) = host(
+        cx,
+        |_, _| (),
+        |(), _, _| {
+            div()
+                .flex()
+                .items_start()
+                .child(marked(
+                    "cell",
+                    NumberField::new("cell", 1.0, PERCENT)
+                        .quiet()
+                        .min_width(px(200.0)),
+                ))
+                .into_any_element()
+        },
+    );
+    let inset = cx.read(|cx| {
+        let t = cx.theme();
+        t.space.s8 + t.size.border
+    });
+    let (cell, text) = (bounds(cx, "cell"), bounds(cx, "number-text"));
+    assert_eq!(text.right(), cell.right() - inset);
+    assert!(text.left() > cell.left() + inset);
+}
+
+#[gpui::test]
 fn a_table_cell_is_lower_than_a_field_and_works_like_one(cx: &mut TestAppContext) {
     let (host, cx) = host(
         cx,

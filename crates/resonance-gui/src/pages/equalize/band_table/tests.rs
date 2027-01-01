@@ -141,9 +141,7 @@ fn solo_and_listen_have_their_own_icons() {
 }
 
 #[test]
-fn the_figures_of_a_column_end_at_its_right() {
-    assert_eq!(at_right("41 Hz", FREQ_CHARS), "    41 Hz");
-    assert_eq!(at_right("14.22 kHz", FREQ_CHARS), "14.22 kHz");
+fn every_figure_has_room_in_its_column() {
     assert_eq!(
         (q_text(0.71), q_text(12.5)),
         ("0.71".into(), "12.50".into())
@@ -374,7 +372,7 @@ fn the_frequency_is_tinted_by_its_pitch(cx: &mut TestAppContext) {
     for index in 0..count(&app, cx) {
         // A bypassed row is dimmed as a whole.
         let band = band(&app, index, cx);
-        let tint = freq_color(band.freq);
+        let tint = cx.read(|cx| cx.theme().pitch_color(band.freq));
         assert!(
             !band.enabled || drawn.iter().any(|line| line.color == tint),
             "{index}"

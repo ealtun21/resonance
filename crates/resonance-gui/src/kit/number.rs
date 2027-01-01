@@ -220,8 +220,8 @@ impl NumberField {
         self
     }
 
-    /// A cell of a table: 28 high, and without border or fill until it is hovered, focused
-    /// or typed into.
+    /// A cell of a table: 28 high, its figure at the right end, and without border or fill
+    /// until it is hovered, focused or typed into.
     #[must_use]
     pub(crate) const fn quiet(mut self) -> Self {
         self.frame = Frame::Quiet;
@@ -463,7 +463,11 @@ impl RenderOnce for NumberField {
             .flex()
             .flex_none()
             .items_center()
-            .justify_center()
+            .map(|field| match self.frame {
+                Frame::Field => field.justify_center(),
+                // The figures of a column line up at their last digit.
+                Frame::Quiet | Frame::QuietFramed => field.justify_end(),
+            })
             .h(height)
             .px(t.space.s8)
             .when_some(self.min_width, Styled::min_w)
@@ -613,7 +617,7 @@ impl RenderOnce for NumberField {
                     .jump(to, window, cx);
                 }
             })
-            .child(shown)
+            .child(div().debug_selector(|| "number-text".into()).child(shown))
             .children(focus_ring(&focus, radius, window, cx))
             .child(pointer_layer(range, speed, focus, state, gesture, number))
     }

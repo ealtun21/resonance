@@ -15,8 +15,8 @@ use crate::app::AppHandle;
 use crate::curve::uses_gain;
 use crate::icons::{Icon, icon};
 use crate::kit::{
-    self, Badge, Button, Checkbox, FormRow, NumberField, Popover, PopoverState, ScrollArea,
-    SectionHead, Select, SelectStyle, Tag, TagTone, Toggle, ValueRange, with_tooltip,
+    self, Badge, Button, ButtonStyle, Checkbox, FormRow, NumberField, Popover, PopoverState,
+    ScrollArea, SectionHead, Select, SelectStyle, Tag, TagTone, Toggle, ValueRange, with_tooltip,
 };
 use crate::model::Model;
 use crate::model::actions::{
@@ -26,7 +26,7 @@ use crate::model::event::Changes;
 use crate::model::format;
 use crate::model::labels::{AdvancedFeature, MODIFIER, channel_tag};
 use crate::pages::{HeightClass, WidthClass, WindowClass};
-use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint, Tokens, freq_color};
+use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint, Tokens};
 
 actions!(
     band_table,
@@ -112,12 +112,6 @@ fn q_text(q: f64) -> String {
     } else {
         text
     }
-}
-
-/// `text` at the right end of a cell of `chars` characters. The face is monospaced and the
-/// field centres what it shows, so the figures of a column line up at their last digit.
-fn at_right(text: &str, chars: u8) -> String {
-    format!("{text:>width$}", width = usize::from(chars))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -522,7 +516,7 @@ impl BandTable {
         let bands = self.app.model(cx).state()?.bands.len();
         let app = self.app.clone();
         let remove = Button::new("bands-remove-all", "Remove all bands")
-            .ghost()
+            .style(ButtonStyle::DangerGhost)
             .icon(Icon::Trash)
             .tooltip(format!("Remove all bands: {MODIFIER}+Z brings them back"))
             .on_click(move |_, _, cx| {
@@ -877,8 +871,8 @@ impl BandTable {
             freq_range(band.freq),
         ))
         .decimals(0)
-        .format(|hz| at_right(&format::freq(hz), FREQ_CHARS))
-        .color(freq_color(band.freq))
+        .format(format::freq)
+        .color(t.pitch_color(band.freq))
         .drag_speed(2.0)
         .min_width(columns.freq)
         .label("Frequency")
@@ -889,7 +883,7 @@ impl BandTable {
             stepped(&GAIN_DB, 0.1, 0.1),
         ))
         .signed()
-        .format(|db| at_right(&format::gain(db), GAIN_CHARS))
+        .format(format::gain)
         .min_width(columns.gain)
         .label("Gain");
         let gain = if uses_gain(band.band_type) {
@@ -908,7 +902,7 @@ impl BandTable {
         };
         let q = cell(NumberField::new(name("q"), band.q, q_range(band.q)))
             .decimals(2)
-            .format(|q| at_right(&q_text(q), Q_CHARS))
+            .format(q_text)
             .drag_speed(0.02)
             .min_width(columns.q)
             .label("Q");

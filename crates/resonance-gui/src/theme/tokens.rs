@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gpui::{BoxShadow, FontWeight, Hsla, Pixels, Styled, px, relative};
 
-use super::color::{Oklch, Srgb, contrast_color, gain_color};
+use super::color::{Oklch, Srgb, contrast_color, freq_color, gain_color};
 use super::fonts;
 use super::palette::{EMBER, Palette, Ramp, Scheme};
 
@@ -766,6 +766,15 @@ impl Tokens {
         } else {
             self.text_muted
         }
+    }
+
+    /// A frequency as a colour ([`freq_color`]), moved until it reads as text on a card and
+    /// on the page: the pale middle of the rainbow is lost on a light theme otherwise.
+    pub(crate) fn pitch_color(&self, hz: f64) -> Hsla {
+        Srgb::from(freq_color(hz))
+            .readable_on(self.card.into(), READABLE_FLOOR)
+            .readable_on(self.bg.into(), READABLE_FLOOR)
+            .into()
     }
 
     /// Graph colour for a gain in dB: accent near zero, toward boost or cut with size.
