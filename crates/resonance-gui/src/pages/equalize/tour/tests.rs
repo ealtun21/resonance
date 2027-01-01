@@ -144,8 +144,10 @@ fn the_last_step_frames_only_the_controls_that_are_there(cx: &mut TestAppContext
     cx.simulate_resize(size(px(1400.0), px(900.0)));
     let (off, on) = (framed(cx, false), framed(cx, true));
     let room = bounds(cx, "equalize-reference");
-    assert!(off.size.width < on.size.width && on.size.width < room.size.width);
-    assert_eq!((off.right(), on.right()), (room.right(), room.right()));
+    // The switch alone, or the bar from the switch to Auto-EQ at its end.
+    assert!(off.size.width < on.size.width);
+    assert_eq!((off.left(), on.left()), (room.left(), room.left()));
+    assert_eq!(on.right(), room.right());
 }
 
 #[gpui::test]
