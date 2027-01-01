@@ -276,6 +276,9 @@ pub(crate) fn attach_apo_endpoint(guid: &str) -> String {
     if apo_attach::is_attached(guid) {
         return apo_attach::already_attached(guid);
     }
+    if !apo_attach::is_elevated() {
+        return apo_attach::needs_administrator(guid);
+    }
     let script = std::env::current_exe()
         .ok()
         .and_then(|exe| apo_attach::installed_script(&exe))

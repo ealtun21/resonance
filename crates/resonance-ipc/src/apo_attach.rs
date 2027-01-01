@@ -58,6 +58,23 @@ pub fn already_attached(guid: &str) -> String {
     format!("attach-endpoint: already attached {guid}")
 }
 
+/// The line the script prints when it lacks administrator rights.
+#[must_use]
+pub fn needs_administrator(guid: &str) -> String {
+    format!("attach-endpoint: needs administrator rights {guid}")
+}
+
+/// Whether this process has the administrator rights the script needs. The daemon of a PC
+/// with UAC on has none and does not start the script at all: it could only fail, at every
+/// start, for every endpoint that is not attached.
+#[cfg(target_os = "windows")]
+#[must_use]
+#[expect(unsafe_code, reason = "the elevation query is Win32 FFI")]
+pub fn is_elevated() -> bool {
+    // SAFETY: the function takes no arguments and only reads this process's token.
+    unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
+}
+
 /// The script next to `exe`, where the installer puts it. `None` for a daemon that was not
 /// installed (a development build, the e2e harness).
 pub fn installed_script(exe: &Path) -> Option<PathBuf> {
@@ -183,6 +200,7 @@ mod tests {
             r#"if ($cur0 -and ($allSlots | Where-Object { $cur0."$fx,$_" -eq $clsid })) {"#
                 .to_owned(),
             format!("Write-Output \"{}\"; exit 0", already_attached("$g")),
+            format!("Write-Output \"{}\"; exit 2", needs_administrator("$g")),
         ] {
             assert!(script.contains(&line), "not in the script: {line}");
         }
