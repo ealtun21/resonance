@@ -860,8 +860,8 @@ impl Model {
         self.selected = changed.unwrap_or(self.selected);
     }
 
-    /// Replace the chain as one undo step of its own.
-    pub(crate) fn restore(&mut self, label: Label, target: Snapshot) {
+    /// Replace the chain as one undo step of its own. Returns whether there was one to make.
+    pub(crate) fn restore(&mut self, label: Label, target: Snapshot) -> bool {
         if self.check_editable()
             && let Some(current) = self.shown()
             && current != target
@@ -869,6 +869,9 @@ impl Model {
             self.history.announce(Some(label));
             self.history.record_alone(current);
             self.apply_snapshot(target);
+            true
+        } else {
+            false
         }
     }
 

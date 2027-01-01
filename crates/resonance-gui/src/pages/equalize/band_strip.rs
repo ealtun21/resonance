@@ -14,6 +14,7 @@ use crate::kit::{Chip, IconButton, ScrollArea};
 use crate::model::Model;
 use crate::model::event::Changes;
 use crate::model::format;
+use crate::model::labels::MODIFIER;
 use crate::theme::ActiveTheme;
 
 actions!(
@@ -34,7 +35,9 @@ const CONTEXT: &str = "BandStrip";
 fn remove_all_bands(model: &mut Model) {
     if let Some(mut chain) = model.chain_snapshot() {
         chain.bands.clear();
-        model.restore("removed all bands".into(), chain);
+        if model.restore("removed all bands".into(), chain) {
+            model.say(format!("Removed all bands: {MODIFIER}+Z brings them back"));
+        }
     }
 }
 
@@ -330,6 +333,9 @@ mod tests {
         assert!(after.0.is_empty());
         assert_eq!((after.1, &after.2), (before.1, &before.2));
         assert!(!shown(cx, "bands-remove-all"));
+        let said = cx.read(|cx| app.model(cx).status().map(|s| s.text.clone()));
+        let expected = format!("Removed all bands: {MODIFIER}+Z brings them back");
+        assert_eq!(said, Some(expected));
 
         cx.update(|_, cx| app.update(cx, |session| session.model.undo()));
         cx.run_until_parked();

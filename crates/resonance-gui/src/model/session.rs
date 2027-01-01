@@ -594,7 +594,9 @@ impl Session {
             return Action::Refused;
         };
         match chain_of(command, current) {
-            Ok(target) => self.model.restore(label, target),
+            Ok(target) => {
+                self.model.restore(label, target);
+            }
             Err(other) => {
                 self.model.begin_gesture();
                 self.model.edit(Edit::Whole(label), other);

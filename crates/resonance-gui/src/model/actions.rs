@@ -1,6 +1,6 @@
 //! User actions on the chain, the devices, the volumes and the services.
 
-use super::labels::{self, AdvancedFeature, DevicePresence};
+use super::labels::{self, AdvancedFeature, DevicePresence, MODIFIER};
 use super::pending::Pending;
 use super::prefs::UiMode;
 use super::profiles::{IrRef, Phase};
@@ -473,13 +473,15 @@ impl Model {
     /// Turn every effect off and to zero, as one undo step.
     pub(crate) fn reset_effects(&mut self) {
         if let Some(current) = self.chain_snapshot() {
-            self.restore(
-                "effects reset".into(),
-                Snapshot {
-                    effects: EffectsState::default(),
-                    ..current
-                },
-            );
+            let reset = Snapshot {
+                effects: EffectsState::default(),
+                ..current
+            };
+            if self.restore("effects reset".into(), reset) {
+                self.say(format!(
+                    "All effects are off and at zero, crossfeed too: {MODIFIER}+Z brings them back"
+                ));
+            }
         }
     }
 

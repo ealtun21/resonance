@@ -1,6 +1,6 @@
 use super::actions::{Axis, Switch};
 use super::browser::ExportSource;
-use super::labels::AdvancedFeature;
+use super::labels::{AdvancedFeature, MODIFIER};
 use super::library::{Accept, QuitDecision};
 use super::prefs::{Loaded, UiMode};
 use super::profiles::{Change, Phase, ProfileSummary};
@@ -930,7 +930,13 @@ fn resetting_effects_is_one_undo_step() {
     let mut rig = Rig::new();
     let before = rig.model.state().unwrap().effects.clone();
     rig.model.reset_effects();
+    let said =
+        format!("All effects are off and at zero, crossfeed too: {MODIFIER}+Z brings them back");
+    assert_eq!(rig.text(), said);
+    // Nothing is left to reset: nothing is said.
+    rig.model.say("");
     rig.model.reset_effects();
+    assert_eq!(rig.text(), "");
     assert_eq!(rig.commands().len(), 1);
     rig.model.undo();
     assert_eq!(rig.model.state().unwrap().effects, before);
