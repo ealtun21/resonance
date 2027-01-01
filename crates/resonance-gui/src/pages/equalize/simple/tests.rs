@@ -1,7 +1,8 @@
 //! The Simple page in a headless test window, on the sample session (no threads).
 
 use gpui::{
-    Entity, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
+    Entity, Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point,
+    px, size,
 };
 use resonance_ipc::Command;
 use resonance_reference::download::{Catalog, DlEvent, ModelEntry};
@@ -11,6 +12,7 @@ use super::for_me::{HeroNote, tune_error_text};
 use super::{Simple, Sound, chain_print, curve_x};
 use crate::app::AppHandle;
 use crate::model::actions::Switch;
+use crate::model::demo;
 use crate::model::event::AppEvent;
 use crate::model::prefs::{Page, TuneTab, Tuned, UiMode};
 use crate::model::reference::{OtherEntries, RefError, RefEvent, TuneError};
@@ -22,7 +24,7 @@ use crate::model::worker::DaemonEvent;
 use crate::pages::equalize::Equalize;
 use crate::shell::Shell;
 use crate::testing::{self, bounds, click, press, shown};
-use crate::theme::ActiveTheme;
+use crate::theme::{ActiveTheme, ControlSize, Tokens};
 
 fn sample(tab: TuneTab) -> Session {
     let mut session = Session::sample();
@@ -45,6 +47,36 @@ fn round(app: &AppHandle, cx: &mut VisualTestContext) -> Option<TestProgress> {
 fn hover(cx: &mut VisualTestContext, selector: &'static str) {
     let at = bounds(cx, selector).center();
     cx.simulate_mouse_move(at, None, Modifiers::none());
+}
+
+fn resize(cx: &mut VisualTestContext, width: f32, height: f32) {
+    cx.simulate_resize(size(px(width), px(height)));
+    cx.run_until_parked();
+}
+
+fn tokens(cx: &mut VisualTestContext) -> Tokens {
+    cx.read(|cx| cx.theme().clone())
+}
+
+fn show_tab(app: &AppHandle, tab: TuneTab, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        app.update(cx, |session| {
+            session.model.update_prefs(|prefs| prefs.tune_tab = tab);
+        });
+    });
+    cx.run_until_parked();
+}
+
+/// A click on one half of a switch of two.
+fn click_half(cx: &mut VisualTestContext, selector: &'static str, half: usize) {
+    let switch = bounds(cx, selector);
+    let part = (half as f32).mul_add(0.5, 0.25);
+    let at = point(switch.left() + switch.size.width * part, switch.center().y);
+    cx.simulate_click(at, Modifiers::none());
+}
+
+fn close(a: Pixels, b: Pixels) -> bool {
+    (a - b).abs() < px(0.51)
 }
 
 // ── Pure parts ───────────────────────────────────────────────────────────────
@@ -273,17 +305,211 @@ fn plus_and_minus_move_a_slider_by_whole_decibels(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_starting_point_looks_selected_while_the_values_match(cx: &mut TestAppContext) {
     let (app, _, cx) = open(cx, TuneTab::ByEar);
-    click(cx, "start-1");
-    let tone = cx.read(|cx| app.read(cx).tone());
-    assert_eq!(StartingPoint::matching(&tone), Some(StartingPoint::Warm));
-    let warm = bounds(cx, "start-1").center();
-    assert!(bounds(cx, "start-selected").contains(&warm));
+    // Rows of the panel beside the sliders, and chips under them in a narrow window.
+    for (width, height) in [(1240.0, 760.0), (900.0, 600.0)] {
+        resize(cx, width, height);
+        click(cx, "start-1");
+        let tone = cx.read(|cx| app.read(cx).tone());
+        assert_eq!(StartingPoint::matching(&tone), Some(StartingPoint::Warm));
+        let warm = bounds(cx, "start-1").center();
+        assert!(bounds(cx, "start-selected").contains(&warm));
 
-    click(cx, "tone-up-0");
-    assert!(!shown(cx, "start-selected"));
-    click(cx, "start-0");
-    let flat = bounds(cx, "start-0").center();
-    assert!(bounds(cx, "start-selected").contains(&flat));
+        click(cx, "tone-up-0");
+        assert!(!shown(cx, "start-selected"));
+        click(cx, "start-0");
+        let flat = bounds(cx, "start-0").center();
+        assert!(bounds(cx, "start-selected").contains(&flat));
+    }
+}
+
+#[gpui::test]
+fn the_starting_points_stand_beside_the_sliders_or_under_them(cx: &mut TestAppContext) {
+    let (_, _, cx) = open(cx, TuneTab::ByEar);
+    let t = tokens(cx);
+    resize(cx, 1240.0, 760.0);
+    let (panel, sliders) = (bounds(cx, "simple-panel"), bounds(cx, "tone-curve"));
+    assert_eq!(panel.size.width, t.size.panel_w);
+    assert_eq!(panel.left() - sliders.right(), t.space.gutter);
+    let rows =
+        [0, 1, 2, 3].map(|row| bounds(cx, ["start-0", "start-1", "start-2", "start-3"][row]));
+    for pair in rows.windows(2) {
+        assert_eq!(pair[0].left(), panel.left());
+        assert_eq!(pair[1].top(), pair[0].bottom(), "rows, one under the other");
+    }
+
+    resize(cx, 900.0, 600.0);
+    assert!(!shown(cx, "simple-panel"));
+    let names = bounds(cx, "tone-name-0");
+    let chips = [bounds(cx, "start-0"), bounds(cx, "start-3")];
+    assert!(chips[0].top() > names.bottom() && chips[0].right() < chips[1].left());
+    assert_eq!(chips[0].center().y, chips[1].center().y, "chips in one row");
+}
+
+#[gpui::test]
+fn every_slider_stands_under_its_part_of_the_curve_in_the_window(cx: &mut TestAppContext) {
+    let (_, _, cx) = open(cx, TuneTab::ByEar);
+    let t = tokens(cx);
+    for (width, height) in [(900.0, 600.0), (1240.0, 760.0), (1920.0, 1040.0)] {
+        resize(cx, width, height);
+        let curve = bounds(cx, "tone-curve");
+        let buttons = [
+            "tone-up-0",
+            "tone-up-1",
+            "tone-up-2",
+            "tone-up-3",
+            "tone-up-4",
+            "tone-up-5",
+            "tone-up-6",
+            "tone-up-7",
+        ];
+        for (index, button) in buttons.into_iter().enumerate() {
+            let middle = curve.left() + curve.size.width * ((index as f32 + 0.5) / 8.0);
+            let at = bounds(cx, button).center().x;
+            assert!(
+                close(at, middle),
+                "slider {index} at {width}: {at} for {middle}"
+            );
+        }
+    }
+    // The block stops growing, and stands in the middle together with the panel.
+    let (curve, panel) = (bounds(cx, "tone-curve"), bounds(cx, "simple-panel"));
+    assert!(curve.size.width < px(1920.0) - t.size.panel_w - t.space.gutter - t.space.page * 2.0);
+    assert!(close(curve.left(), px(1920.0) - panel.right()));
+}
+
+#[gpui::test]
+fn the_curve_waits_for_the_tracks_and_takes_what_they_leave(cx: &mut TestAppContext) {
+    let (_, _, cx) = open(cx, TuneTab::ByEar);
+    let t = tokens(cx);
+    let curve = |cx: &mut VisualTestContext| bounds(cx, "tone-curve").size.height;
+    // The slider between its two buttons, less the knob that reaches past both ends.
+    let track = |cx: &mut VisualTestContext| {
+        let between = bounds(cx, "tone-down-0").top() - bounds(cx, "tone-up-0").bottom();
+        between - t.space.s6 * 2.0 - t.size.vknob
+    };
+
+    // Short tracks: the curve keeps to its least.
+    resize(cx, 900.0, 580.0);
+    assert_eq!(curve(cx), t.size.simple_tone_plot);
+    assert!(track(cx) >= t.size.vtrack_h && track(cx) < px(200.0));
+
+    // More height goes to both, half and half.
+    resize(cx, 1240.0, 700.0);
+    let (curve_before, track_before) = (curve(cx), track(cx));
+    assert!(curve_before > t.size.simple_tone_plot && track_before > px(200.0));
+    resize(cx, 1240.0, 760.0);
+    assert!(close(curve(cx) - curve_before, px(30.0)) && close(track(cx) - track_before, px(30.0)));
+
+    // The tracks end at their longest; the rest is the curve's.
+    resize(cx, 1240.0, 1200.0);
+    let curve_before = curve(cx);
+    assert!(close(track(cx), t.size.vtrack_max_h));
+    resize(cx, 1240.0, 1300.0);
+    assert!(close(track(cx), t.size.vtrack_max_h) && close(curve(cx) - curve_before, px(100.0)));
+}
+
+#[gpui::test]
+fn headphones_or_speakers_is_one_switch(cx: &mut TestAppContext) {
+    let (_, _, cx) = open(cx, TuneTab::ForMe);
+    assert!(shown(cx, "headphone-search") && !shown(cx, "speakers-help"));
+    click_half(cx, "listening-on", 1);
+    assert!(shown(cx, "speakers-help") && !shown(cx, "headphone-search"));
+    // Speakers are tuned by the test, which stays where it was.
+    assert!(shown(cx, "test-start"));
+    click_half(cx, "listening-on", 0);
+    assert!(shown(cx, "headphone-search") && !shown(cx, "speakers-help"));
+}
+
+#[gpui::test]
+fn the_curve_and_the_panel_keep_their_places_between_tabs_and_modes(cx: &mut TestAppContext) {
+    let mut session = sample(TuneTab::ForMe);
+    session.set_mode(UiMode::Advanced);
+    let (app, _, cx) = testing::open(cx, session, Equalize::new);
+    let t = tokens(cx);
+    // (Wider still, the sliders stop growing and stand in the middle: another test.)
+    for (width, height) in [(1240.0, 760.0), (1440.0, 900.0)] {
+        cx.update(|_, cx| app.update(cx, |session| session.set_mode(UiMode::Advanced)));
+        resize(cx, width, height);
+        let graph = bounds(cx, "equalize-graph");
+        let panel = graph.right() + t.space.gutter;
+
+        cx.update(|_, cx| app.update(cx, |session| session.set_mode(UiMode::Simple)));
+        show_tab(&app, TuneTab::ForMe, cx);
+        let hero = bounds(cx, "hero-curve");
+        assert_eq!((hero.origin, hero.right()), (graph.origin, graph.right()));
+        assert_eq!(bounds(cx, "simple-panel").left(), panel);
+        assert_eq!(bounds(cx, "simple-panel").size.width, t.size.panel_w);
+
+        show_tab(&app, TuneTab::ByEar, cx);
+        let tone = bounds(cx, "tone-curve");
+        assert_eq!((tone.origin, tone.right()), (graph.origin, graph.right()));
+        assert_eq!(bounds(cx, "simple-panel").left(), panel);
+    }
+}
+
+#[gpui::test]
+fn the_top_row_is_one_line_and_cuts_a_long_name_before_the_button(cx: &mut TestAppContext) {
+    let (app, _, cx) = open(cx, TuneTab::ForMe);
+    cx.update(|_, cx| {
+        app.update(cx, |session| {
+            let long = "n".repeat(200);
+            session.apply_event(AppEvent::Daemon(DaemonEvent::Profiles {
+                names: vec![long.clone()],
+                saved: None,
+            }));
+            let mut state = demo::state();
+            state.current_preset = Some(long);
+            session.connect(state);
+        });
+    });
+    let t = tokens(cx);
+    for (width, height) in [(720.0, 480.0), (1240.0, 760.0)] {
+        resize(cx, width, height);
+        let (tabs, name, effects) = (
+            bounds(cx, "tune-tabs"),
+            bounds(cx, "sounding-like"),
+            bounds(cx, "to-effects"),
+        );
+        assert_eq!(tabs.size.height, ControlSize::H32.height(&t));
+        assert_eq!(
+            (tabs.top(), tabs.bottom()),
+            (effects.top(), effects.bottom())
+        );
+        assert!(name.left() > tabs.right() && name.right() < effects.left());
+        assert!(name.size.width > px(100.0));
+        assert!(
+            close(px(width) - effects.right(), tabs.left()),
+            "the same margin at both ends"
+        );
+    }
+}
+
+#[gpui::test]
+fn a_narrow_window_scrolls_until_the_whole_list_is_in_sight(cx: &mut TestAppContext) {
+    let (app, _, cx) = open(cx, TuneTab::ForMe);
+    let names: Vec<String> = (1..=9).map(|number| format!("Acme {number}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    hear_catalogue(&app, &names, cx);
+    click(cx, "headphone-search");
+    // Every letter typed after Escape opens the list again.
+    let sizes = [(720.0, 480.0), (900.0, 600.0), (1100.0, 480.0)];
+    for ((width, height), typed) in sizes.into_iter().zip(["ac", "m", "e"]) {
+        resize(cx, width, height);
+        cx.simulate_input(typed);
+        cx.run_until_parked();
+        let (page, list, field) = (
+            bounds(cx, "equalize-simple"),
+            bounds(cx, "suggestions"),
+            bounds(cx, "headphone-search"),
+        );
+        assert!(
+            list.bottom() <= page.bottom() && field.top() >= bounds(cx, "tune-tabs").bottom(),
+            "{width} x {height}: the list {list:?} in the page {page:?}"
+        );
+        assert!(shown(cx, "suggestion-5") && shown(cx, "more-suggestions"));
+        press(cx, "escape");
+        assert!(!shown(cx, "suggestions"));
+    }
 }
 
 #[gpui::test]
@@ -318,6 +544,10 @@ fn the_listening_test_runs_through_its_three_states(cx: &mut TestAppContext) {
     }
     assert_eq!(round(&app, cx), Some(TestProgress::Finished));
     assert!(shown(cx, "test-summary") && shown(cx, "test-use") && !shown(cx, "answer-a"));
+    // The main action first, on a line of its own; the other two under it.
+    let (keep, again) = (bounds(cx, "test-use"), bounds(cx, "test-redo"));
+    assert_eq!(keep.size.height, ControlSize::H36.height(&tokens(cx)));
+    assert!(keep.bottom() <= again.top() && again.right() <= bounds(cx, "test-discard").left());
 
     let result = cx.read(|cx| app.read(cx).listening_test().unwrap().result());
     assert_ne!(result, before);
@@ -606,7 +836,10 @@ fn switched_off_the_tone_controls_wait_for_switch_on(cx: &mut TestAppContext) {
     assert!(!shown(cx, "simple-notice"));
     cx.update(|_, cx| app.update(cx, |session| session.model.set_power(Switch::Off)));
     cx.run_until_parked();
-    assert!(shown(cx, "simple-notice"));
+    // One line under the top row, as high as a control, with the way out at its end.
+    let (notice, way_out) = (bounds(cx, "simple-notice"), bounds(cx, "switch-on"));
+    assert_eq!(notice.size.height, ControlSize::H32.height(&tokens(cx)));
+    assert!(notice.top() > bounds(cx, "tune-tabs").bottom() && notice.contains(&way_out.center()));
 
     let rumble =
         |cx: &mut VisualTestContext| cx.read(|cx| app.read(cx).tone().get(ToneSlot::Rumble));
@@ -676,28 +909,55 @@ fn the_smallest_window_shows_the_names_of_the_tone_sliders(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn a_tall_window_gives_its_height_to_the_curve(cx: &mut TestAppContext) {
+fn the_curve_takes_the_height_the_steps_leave(cx: &mut TestAppContext) {
     let (_, _, cx) = open(cx, TuneTab::ForMe);
-    let (least, edge) = cx.read(|cx| {
-        let t = cx.theme();
-        (t.size.simple_hero_plot, t.space.card_y * 3.0)
-    });
-    let curve = |cx: &mut VisualTestContext| {
-        bounds(cx, "hero-note").top() - bounds(cx, "tune-tabs").bottom()
-    };
+    let t = tokens(cx);
+    let least = t.scaled(px(120.0));
+    let curve = |cx: &mut VisualTestContext| bounds(cx, "hero-curve");
 
-    cx.simulate_resize(size(px(1681.0), px(1432.0)));
-    cx.run_until_parked();
-    // The last card ends at the bottom of the page: no empty half below it.
-    let (page, banner) = (bounds(cx, "equalize-simple"), bounds(cx, "import-preset"));
-    assert!(page.bottom() - banner.bottom() < edge);
-    assert!(curve(cx) > least * 4.0);
-
-    // Where the cards need the height themselves, the curve keeps its least: what windows
-    // of 900 by 700 and 720 by 480 leave the page.
-    for (width, height) in [(836.0, 622.0), (656.0, 402.0)] {
-        cx.simulate_resize(size(px(width), px(height)));
-        cx.run_until_parked();
-        assert!(curve(cx) >= least && curve(cx) < least + edge);
+    // Beside the panel: from under the top row down to its line, which ends level with the
+    // import line at the lower margin of the page. No empty half below.
+    for (width, height) in [(1240.0, 760.0), (1681.0, 1432.0)] {
+        resize(cx, width, height);
+        let (page, line) = (bounds(cx, "equalize-simple"), bounds(cx, "hero-note"));
+        assert_eq!(
+            curve(cx).top(),
+            bounds(cx, "tune-tabs").bottom() + t.space.s12
+        );
+        assert_eq!(line.top(), curve(cx).bottom() + t.space.s8);
+        assert_eq!(line.bottom(), page.bottom() - t.space.page);
+        assert_eq!(bounds(cx, "import-line").bottom(), line.bottom());
+        // All the width the panel leaves, too.
+        let panel = bounds(cx, "simple-panel");
+        assert_eq!(curve(cx).left(), page.left() + t.space.page);
+        assert_eq!(panel.left() - curve(cx).right(), t.space.gutter);
+        assert_eq!(panel.right(), page.right() - t.space.page);
     }
+
+    // A narrow window with height to spare: the steps under the curve, side by side, and
+    // the import line still at the lower margin.
+    resize(cx, 900.0, 900.0);
+    let (page, steps) = (bounds(cx, "equalize-simple"), bounds(cx, "test-start"));
+    assert!(!shown(cx, "simple-panel") && curve(cx).size.height > least * 2.0);
+    assert_eq!(
+        curve(cx).size.width,
+        page.size.width - t.space.page_compact * 2.0
+    );
+    assert!(steps.top() > bounds(cx, "hero-note").bottom());
+    assert!(
+        steps.left() > bounds(cx, "headphone-search").right(),
+        "side by side"
+    );
+    assert_eq!(
+        bounds(cx, "import-line").bottom(),
+        page.bottom() - t.space.page_compact
+    );
+
+    // Where the steps need the height themselves, the curve keeps its least and the page
+    // scrolls; at the narrowest the steps stand one under the other.
+    for (width, height) in [(900.0, 480.0), (720.0, 480.0)] {
+        resize(cx, width, height);
+        assert_eq!(curve(cx).size.height, least, "{width} x {height}");
+    }
+    assert!(bounds(cx, "test-start").left() < bounds(cx, "headphone-search").right());
 }

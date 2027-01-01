@@ -1,28 +1,31 @@
 //! "Tune for me": the hero curve, the headphone search and the listening test.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    Role, ScrollStrategy, SharedString, WeakEntity, Window, canvas, deferred, div, prelude::*,
-    relative,
+    AnyElement, App, ClickEvent, Context, Div, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, Role, ScrollStrategy, SharedString, WeakEntity, Window, canvas,
+    deferred, div, prelude::*, px, relative,
 };
 use resonance_reference::download::ModelEntry;
 
-use super::{ListeningOn, Simple, Sound, card_head, curve, curve_x, stressed};
+use super::{ListeningOn, Simple, Sound, curve, curve_x, stressed};
 use crate::icons::{Icon, icon};
 use crate::kit::{
-    self, Button, Card, MiniPlot, Pill, PlotFill, ProgressBar, Series, Spinner, Tag, TagTone,
-    TextInput, VirtualList,
+    self, Button, MiniPlot, PlotFill, ProgressBar, ScrollArea, SectionHead, Segmented, Series,
+    Spinner, Tag, TagTone, TextInput, VirtualList,
 };
 use crate::model::format;
 use crate::model::prefs::Page;
 use crate::model::reference::{OtherEntries, RefError, TuneError, TuneStage};
 use crate::model::session::Session;
 use crate::model::tone::{Choice, ListeningTest, TestProgress, TestSummary, Variant};
-use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint};
+use crate::pages::{WidthClass, WindowClass, section};
+use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint, Tokens};
 
 /// Matches in sight under the search field, once this much is typed.
 const SUGGESTIONS: usize = 6;
 const SUGGESTIONS_MIN_CHARS: usize = 2;
+/// The least height of the hero curve, at 100 %.
+const HERO_MIN_H: Pixels = px(120.0);
 /// The steps of a tune: find the model, download its measurement, fit the EQ.
 const TUNE_STEPS: u8 = 3;
 
@@ -137,35 +140,106 @@ const fn is_busy(stage: &TuneStage) -> bool {
     }
 }
 
+/// The height kept free for the list under the search field at its fullest.
+fn list_height(t: &Tokens) -> Pixels {
+    t.height.menu_row * (SUGGESTIONS + 1) as f32 + t.space.s16
+}
+
+/// Help and body text of a step, no wider than a line reads well.
+fn prose(role: TextRole, t: &Tokens) -> Div {
+    div().max_w(t.size.prose_max_w).text_spec(t.role(role))
+}
+
 impl Simple {
+    /// The curve with the two steps in a panel beside it or, in a narrow window, under it.
     pub(super) fn for_me(
         &self,
         sound: Sound,
+        class: WindowClass,
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = cx.theme();
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .gap(t.space.card_gap)
-            .child(self.hero(sound, cx))
-            .child(
+        let hero = self.hero(sound, cx);
+        let listening = self.listening(sound, window, cx);
+        let test = self.test(sound, window, cx);
+        let import = Self::import_line(cx);
+        match class.width {
+            WidthClass::Compact => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .gap(t.space.s16)
+                .child(hero)
+                .child(
+                    // Side by side while each step gets the narrowest width of a column.
+                    div()
+                        .flex()
+                        .flex_none()
+                        .flex_wrap()
+                        .gap(t.space.section)
+                        .child(listening.flex_1().min_w(t.size.column_min_w))
+                        .child(test.flex_1().min_w(t.size.column_min_w)),
+                )
+                .child(import),
+            WidthClass::Regular | WidthClass::Wide => {
+                // Room for the focus ring of a control as wide as the panel.
+                let ring = t.space.s8;
+                let steps = div()
+                    .flex()
+                    .flex_col()
+                    .gap(t.space.section)
+                    .px(ring)
+                    .pb(t.space.s16)
+                    .child(listening)
+                    .child(test);
+                let panel = div()
+                    .debug_selector(|| "simple-panel".into())
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .w(t.size.panel_w)
+                    .min_h_0()
+                    .child(
+                        ScrollArea::new("tune-steps")
+                            .flex_1()
+                            .min_h_0()
+                            .mx(-ring)
+                            .child(steps),
+                    )
+                    .child(import);
                 div()
                     .flex()
-                    .flex_none()
-                    .flex_wrap()
-                    .gap(t.space.card_gap)
-                    .child(self.listening_card(sound, window, cx))
-                    .child(self.test_card(sound, window, cx)),
-            )
-            .child(Self::import_banner(cx))
+                    .flex_1()
+                    .min_h_0()
+                    .gap(t.space.gutter)
+                    .child(hero)
+                    .child(panel)
+            }
+        }
+    }
+
+    /// The list under the search field is open, or opens with the next letter.
+    fn listing(&self, window: &Window, cx: &App) -> bool {
+        self.suggesting.is_some() && self.search.read(cx).focus_handle().is_focused(window)
+    }
+
+    /// What a narrow window adds under the page while the list is open, so that the page
+    /// can scroll far enough to show all of it.
+    pub(super) fn list_room(
+        &self,
+        class: WindowClass,
+        window: &Window,
+        cx: &App,
+    ) -> Option<impl IntoElement + use<>> {
+        (class.width == WidthClass::Compact && self.listing(window, cx))
+            .then(|| div().flex_none().h(list_height(cx.theme())))
     }
 
     // ── Hero ─────────────────────────────────────────────────────────────────
 
-    fn hero(&self, sound: Sound, cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// The curve in its well and, under it, the line that says what it shows.
+    fn hero(&self, sound: Sound, cx: &Context<Self>) -> Div {
         let t = cx.theme();
         let session = self.app.read(cx);
         let state = session.model.state();
@@ -189,12 +263,8 @@ impl Simple {
             .mark(curve_x(60.0), "bass")
             .mark(curve_x(800.0), "mids")
             .mark(curve_x(8000.0), "treble")
-            // The curve takes the height the cards leave in a tall window.
             .flex_1()
-            .min_h(t.size.simple_hero_plot)
-            .border_0()
-            .rounded_none()
-            .rounded_t(t.radius.card - t.size.border);
+            .rounded(t.radius.card);
         let (glyph, color) = match note {
             HeroNote::Offline => (Icon::Warning, t.warn),
             HeroNote::Testing | HeroNote::TestResult => (Icon::Ear, t.accent),
@@ -211,16 +281,20 @@ impl Simple {
             | HeroNote::Custom(_)
             | HeroNote::Flat => "",
         };
-        let footer = div()
+        let caption = Some(
+            div()
+                .debug_selector(|| "hero-caption".into())
+                .flex_none()
+                .text_spec(t.role(TextRole::Caption))
+                .child("what your EQ is doing right now"),
+        );
+        let line = div()
             .debug_selector(|| "hero-note".into())
             .flex()
             .flex_none()
             .items_center()
-            .gap(t.space.s12)
-            .px(t.space.card_x)
-            .py(t.space.s12)
-            .border_t(t.size.border)
-            .border_color(t.border)
+            .gap(t.space.s8)
+            .h(ControlSize::H32.height(t))
             .child(icon(glyph).size(t.size.icon_md).color(color))
             .child(
                 div()
@@ -228,43 +302,53 @@ impl Simple {
                     .min_w_0()
                     .truncate()
                     .text_spec(t.role(TextRole::RowTitle))
-                    .text_color(t.text_secondary)
                     .child(stressed(note.text(), &[stress], t.accent_ramp.s200)),
             )
+            .children(caption);
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .gap(t.space.s8)
             .child(
+                // The curve takes the height and the width the steps leave.
                 div()
-                    .flex_none()
-                    .text_spec(t.role(TextRole::Caption))
-                    .child("what your EQ is doing right now"),
-            );
-        Card::new().flush().flex_1().child(plot).child(footer)
+                    .debug_selector(|| "hero-curve".into())
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(t.scaled(HERO_MIN_H))
+                    .child(plot),
+            )
+            .child(line)
     }
 
     // ── What are you listening on? ───────────────────────────────────────────
 
-    fn listening_card(
-        &self,
-        sound: Sound,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn listening(&self, sound: Sound, window: &Window, cx: &Context<Self>) -> Div {
         let t = cx.theme();
-        let kind = |id: &'static str, label: &'static str, glyph: Icon, kind: ListeningOn| {
-            let pill = Pill::new(id, label, self.listening_on == kind)
-                .icon(glyph)
-                .size(ControlSize::H32)
-                .on_change(cx.listener(move |this, _: &bool, _, cx| {
-                    this.listening_on = kind;
-                    this.suggesting = None;
-                    cx.notify();
-                }));
-            div().debug_selector(move || id.to_owned()).child(pill)
+        let selected = match self.listening_on {
+            ListeningOn::Headphones => 0,
+            ListeningOn::Speakers => 1,
         };
+        let on = Segmented::new("listening-on", selected)
+            .label("What you are listening on")
+            .icon_option(Icon::Headphones, "Headphones")
+            .icon_option(Icon::SpeakerHifi, "Speakers")
+            .on_change(cx.listener(|this, index: &usize, _, cx| {
+                this.listening_on = if *index == 0 {
+                    ListeningOn::Headphones
+                } else {
+                    ListeningOn::Speakers
+                };
+                this.suggesting = None;
+                cx.notify();
+            }));
         let body = match self.listening_on {
             ListeningOn::Headphones => self.headphones(sound, window, cx).into_any_element(),
-            ListeningOn::Speakers => div()
+            ListeningOn::Speakers => prose(TextRole::Help, t)
                 .debug_selector(|| "speakers-help".into())
-                .text_spec(t.role(TextRole::Help))
                 .child(stressed(
                     "Every room is different, so speakers cannot be looked up. Take the \
                      listening test: it tunes to your speakers, your room and your ears at once."
@@ -274,33 +358,12 @@ impl Simple {
                 ))
                 .into_any_element(),
         };
-        Card::new()
-            .body_gap(t.space.s12)
-            .flex_1()
-            .min_w(t.size.column_min_w)
-            .child(card_head(
-                Icon::Headphones,
-                t.accent,
-                "What are you listening on?",
-                None,
-                t,
-            ))
+        section(SectionHead::new("What are you listening on?"), cx)
+            // In a row, so that the switch keeps its own width.
             .child(
                 div()
                     .flex()
-                    .gap(t.space.s8)
-                    .child(kind(
-                        "on-headphones",
-                        "Headphones",
-                        Icon::Headphones,
-                        ListeningOn::Headphones,
-                    ))
-                    .child(kind(
-                        "on-speakers",
-                        "Speakers",
-                        Icon::SpeakerHifi,
-                        ListeningOn::Speakers,
-                    )),
+                    .child(div().debug_selector(|| "listening-on".into()).child(on)),
             )
             .child(body)
     }
@@ -337,13 +400,33 @@ impl Simple {
             .on_cancel(move |_, cx| {
                 let _gone = view.update(cx, Self::close_list);
             });
+        let listing = !locked && self.listing(window, cx);
         let list = self
             .suggesting
-            .filter(|_| !locked && self.search.read(cx).focus_handle().is_focused(window))
+            .filter(|_| listing)
             .and_then(|row| self.suggestion_list(row, text.trim(), cx));
+        // The field and the room of its list, which a page that scrolls brings into sight
+        // once when the list opens.
+        let reveal = (listing && self.reveal_list).then(|| {
+            let view = cx.weak_entity();
+            canvas(
+                move |bounds, window, cx| {
+                    window.request_autoscroll(bounds);
+                    cx.defer(move |cx| {
+                        // Fails only when the page has gone meanwhile.
+                        let _gone = view.update(cx, |this, _| this.reveal_list = false);
+                    });
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom(-list_height(t))
+        });
         let below = if testing {
-            div()
-                .text_spec(t.role(TextRole::Help))
+            prose(TextRole::Help, t)
                 .child("Finish or stop the listening test first.")
                 .into_any_element()
         } else {
@@ -364,12 +447,13 @@ impl Simple {
         div()
             .flex()
             .flex_col()
-            .gap(t.space.s10)
+            .gap(t.space.s8)
             .child(
                 div()
                     .debug_selector(|| "headphone-search".into())
                     .relative()
                     .on_key_down(cx.listener(Self::search_key))
+                    .children(reveal)
                     .child(field)
                     .children(list),
             )
@@ -403,12 +487,11 @@ impl Simple {
             .model
             .state()
             .is_some_and(|state| !state.bands.is_empty());
-        div()
+        prose(TextRole::Help, t)
             .debug_selector(|| "search-help".into())
             .flex()
             .flex_col()
             .gap(t.space.s4)
-            .text_spec(t.role(TextRole::Help))
             .child(format!(
                 "Type your model and pick it from the list. We fetch its measurement from \
                  {library} and tune the sound for you. Nothing else to do."
@@ -592,6 +675,7 @@ impl Simple {
     }
 
     fn search_changed(&mut self, _: &SharedString, _: &mut Window, cx: &mut Context<Self>) {
+        self.reveal_list |= self.suggesting.is_none();
         self.suggesting = Some(0);
         self.suggestions_scroll
             .scroll_to_item(0, ScrollStrategy::Top);
@@ -659,30 +743,19 @@ impl Simple {
 
     // ── Listening test ───────────────────────────────────────────────────────
 
-    fn test_card(
-        &self,
-        sound: Sound,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let t = cx.theme();
-        let session = self.app.read(cx);
-        let card = Card::new()
-            .body_gap(t.space.s12)
-            .flex_1()
-            .min_w(t.size.column_min_w);
-        match session.listening_test() {
-            None => self.test_idle(card, sound, cx),
+    fn test(&self, sound: Sound, window: &Window, cx: &Context<Self>) -> Div {
+        match self.app.read(cx).listening_test() {
+            None => self.test_idle(sound, cx),
             Some(test) => match test.progress() {
                 TestProgress::Round { round, total } => {
-                    self.test_round(card, round, total, sound, window, cx)
+                    self.test_round(round, total, sound, window, cx)
                 }
-                TestProgress::Finished => self.test_result(card, &test.summary(), sound, cx),
+                TestProgress::Finished => self.test_result(&test.summary(), sound, cx),
             },
         }
     }
 
-    fn test_idle(&self, card: Card, sound: Sound, cx: &Context<Self>) -> Card {
+    fn test_idle(&self, sound: Sound, cx: &Context<Self>) -> Div {
         let t = cx.theme();
         let blocked = if is_busy(self.app.read(cx).reference().tune_stage()) {
             Some("Wait for the headphone tune to finish")
@@ -701,34 +774,23 @@ impl Simple {
             .full_width()
             .when_some(blocked, |button, why| button.tooltip(why).disabled())
             .on_click(cx.listener(|this, _, window, cx| this.start_test(window, cx)));
-        let about = div()
-            .flex_none()
-            .text_spec(t.role(TextRole::Caption))
-            .child("about 2 min");
-        card.child(card_head(
-            Icon::Ear,
-            t.accent,
-            "Listening test",
-            Some(about),
-            t,
-        ))
-        .child(div().flex_1().text_spec(t.role(TextRole::Help)).child(
-            "Your music keeps playing while we flip between two subtle tunings. Pick the one \
-                 you like: after a few rounds the EQ is shaped to your taste. Works for any \
-                 headphones or speakers.",
-        ))
-        .child(div().debug_selector(|| "test-start".into()).child(start))
+        section(SectionHead::new("Listening test").note("about 2 min"), cx)
+            .child(prose(TextRole::Help, t).child(
+                "Your music keeps playing while we flip between two subtle tunings. Pick the one \
+             you like: after a few rounds the EQ is shaped to your taste. Works for any \
+             headphones or speakers.",
+            ))
+            .child(div().debug_selector(|| "test-start".into()).child(start))
     }
 
     fn test_round(
         &self,
-        card: Card,
         round: usize,
         total: usize,
         sound: Sound,
         window: &Window,
         cx: &Context<Self>,
-    ) -> Card {
+    ) -> Div {
         let t = cx.theme();
         // What is pressed while the connection is away would be lost.
         let away = sound == Sound::Offline;
@@ -738,7 +800,7 @@ impl Simple {
             None => "Enter to choose",
         };
         let count = div()
-            .flex_none()
+            .debug_selector(|| "test-round".into())
             .text_spec(t.role(TextRole::MonoMeter))
             .child(format!("{round} / {total}"));
         let same = Button::new("test-same", "Sound the same")
@@ -755,41 +817,39 @@ impl Simple {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.app.update(cx, Session::stop_listening_test);
             }));
-        card.child(card_head(
-            Icon::Ear,
-            t.accent,
-            "Which sounds better?",
-            Some(count),
-            t,
-        ))
-        .child(
-            div()
-                .flex()
-                .gap(t.space.s10)
-                .on_key_down(cx.listener(Self::answer_key))
-                .child(self.answer_card(Variant::A, sound, window, cx))
-                .child(self.answer_card(Variant::B, sound, window, cx)),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(t.space.s10)
-                .child(
-                    ProgressBar::new((round.saturating_sub(1)) as f32 / total.max(1) as f32)
-                        .flex_1(),
-                )
-                .child(div().debug_selector(|| "test-same".into()).child(same))
-                .child(div().debug_selector(|| "test-stop".into()).child(stop)),
-        )
-        .child(
-            div()
-                .text_spec(t.role(TextRole::Help))
-                .child("A and B play equally loud, so you compare the tone and not the volume."),
-        )
-        .child(div().text_spec(t.role(TextRole::Caption)).child(format!(
-            "Keys: A and B to listen · {enter} · S if they sound the same"
-        )))
+        section(SectionHead::new("Which sounds better?").action(count), cx)
+            .child(
+                div()
+                    .flex()
+                    .gap(t.space.s12)
+                    .on_key_down(cx.listener(Self::answer_key))
+                    .child(self.answer_card(Variant::A, sound, window, cx))
+                    .child(self.answer_card(Variant::B, sound, window, cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t.space.s8)
+                    .child(
+                        ProgressBar::new((round.saturating_sub(1)) as f32 / total.max(1) as f32)
+                            .flex_1(),
+                    )
+                    .child(div().debug_selector(|| "test-same".into()).child(same))
+                    .child(div().debug_selector(|| "test-stop".into()).child(stop)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(t.space.s4)
+                    .child(prose(TextRole::Help, t).child(
+                        "A and B play equally loud, so you compare the tone and not the volume.",
+                    ))
+                    .child(prose(TextRole::Caption, t).child(format!(
+                        "Keys: A and B to listen · {enter} · S if they sound the same"
+                    ))),
+            )
     }
 
     /// The answer Enter chooses now: the one that plays, while it has the focus.
@@ -900,13 +960,7 @@ impl Simple {
         cx.stop_propagation();
     }
 
-    fn test_result(
-        &self,
-        card: Card,
-        summary: &TestSummary,
-        sound: Sound,
-        cx: &Context<Self>,
-    ) -> Card {
+    fn test_result(&self, summary: &TestSummary, sound: Sound, cx: &Context<Self>) -> Div {
         let t = cx.theme();
         // A result that waits does not play until the sound is there again.
         let away = sound == Sound::Offline || self.app.read(cx).playing().is_none();
@@ -926,15 +980,13 @@ impl Simple {
         } else {
             Button::new("test-use", "Done").on_click(stop())
         };
-        let redo = Button::new("test-redo", "Redo")
-            .size(ControlSize::H32)
+        let again = Button::new("test-redo", "Redo")
             .when(away, Button::disabled)
             .on_click(cx.listener(|this, _, window, cx| this.redo_test(window, cx)));
         let discard = changed.then(|| {
             div().debug_selector(|| "test-discard".into()).child(
                 Button::new("test-discard", "Discard")
                     .ghost()
-                    .size(ControlSize::H32)
                     .when(away, Button::disabled)
                     .on_click(stop()),
             )
@@ -950,87 +1002,84 @@ impl Simple {
             |_, (), _, _| {},
         )
         .absolute();
-        card.child(lead_on).child(card_head(
-            Icon::CheckCircleFill,
-            t.boost,
-            "Your ear profile is ready",
-            None,
-            t,
-        ))
-        .child(
-            div()
-                .debug_selector(|| "test-summary".into())
-                .track_focus(&self.result)
-                .flex()
-                .flex_col()
-                .flex_1()
-                .gap(t.space.s4)
-                .child(
-                    div()
-                        .text_spec(t.role(TextRole::RowTitle))
-                        .text_color(t.text_secondary)
-                        .child(stressed(
-                            summary.to_string(),
-                            &stress,
-                            t.accent_ramp.s200,
-                        )),
-                )
-                .when(changed && !away, |text| {
-                    text.child(
-                        div()
-                            .text_spec(t.role(TextRole::Help))
-                            .child("You are hearing it now. Discard goes back to the sound from before the test."),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(t.space.s8)
-                .child(
-                    div()
-                        .debug_selector(|| "test-use".into())
-                        .flex_1()
-                        .child(
-                            keep.primary()
-                                .size(ControlSize::H32)
-                                .full_width()
-                                .when(away, Button::disabled),
-                        ),
-                )
-                .child(div().debug_selector(|| "test-redo".into()).child(redo))
-                .children(discard),
-        )
+        section(SectionHead::new("Your ear profile is ready"), cx)
+            .child(lead_on)
+            .child(
+                div()
+                    .debug_selector(|| "test-summary".into())
+                    .track_focus(&self.result)
+                    .flex()
+                    .flex_col()
+                    .gap(t.space.s4)
+                    .child(prose(TextRole::Body, t).child(stressed(
+                        summary.to_string(),
+                        &stress,
+                        t.accent_ramp.s200,
+                    )))
+                    .when(changed && !away, |text| {
+                        text.child(prose(TextRole::Help, t).child(
+                            "You are hearing it now. Discard goes back to the sound from before \
+                             the test.",
+                        ))
+                    }),
+            )
+            // The one main action on a line of its own, like the start of the test.
+            .child(
+                div().debug_selector(|| "test-use".into()).child(
+                    keep.primary()
+                        .size(ControlSize::H36)
+                        .full_width()
+                        .when(away, Button::disabled),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t.space.s8)
+                    .child(div().debug_selector(|| "test-redo".into()).child(again))
+                    .children(discard),
+            )
     }
 
     // ── Import ───────────────────────────────────────────────────────────────
 
-    fn import_banner(cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// The way to the presets: a line under a hairline, at the end of the steps.
+    fn import_line(cx: &Context<Self>) -> Div {
         let t = cx.theme();
-        Card::new().child(
-            div()
-                .flex()
-                .items_center()
-                .gap(t.space.s12)
-                .child(icon(Icon::Bookmarks).size(t.size.icon_lg).color(t.accent))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_spec(t.role(TextRole::RowTitle))
-                        .child("Have a preset from FxSound, EqualizerAPO or AutoEq?"),
-                )
-                .child(
-                    div().debug_selector(|| "import-preset".into()).child(
+        div()
+            .debug_selector(|| "import-line".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(t.space.s12)
+            .pt(t.space.s16)
+            .border_t(t.size.border)
+            .border_color(t.border)
+            .child(
+                icon(Icon::Bookmarks)
+                    .size(t.size.icon_lg)
+                    .color(t.text_muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_spec(t.role(TextRole::RowTitle))
+                    .child("Have a preset from FxSound, EqualizerAPO or AutoEq?"),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "import-preset".into())
+                    .flex_none()
+                    .child(
                         Button::new("import-preset", "Import it")
                             .trailing_icon(Icon::ArrowRight)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.app.update(cx, |session| session.go_to(Page::Presets));
                             })),
                     ),
-                ),
-        )
+            )
     }
 }
 
