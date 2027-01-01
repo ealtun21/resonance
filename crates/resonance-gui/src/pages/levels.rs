@@ -255,7 +255,7 @@ impl Render for Levels {
                     .child(slots.hint),
             );
         div()
-            .debug_selector(|| "levels".into())
+            .debug_selector(|| "levels-block".into())
             .flex()
             .flex_col()
             .flex_none()
@@ -297,14 +297,14 @@ mod tests {
     #[gpui::test]
     fn the_block_is_198_high_and_its_clip_line_is_always_there(cx: &mut TestAppContext) {
         let (app, _levels, cx) = open(cx);
-        assert_eq!(bounds(cx, "levels").size.height, px(198.0));
+        assert_eq!(bounds(cx, "levels-block").size.height, px(198.0));
         assert!(shown(cx, "levels-clip") && !shown(cx, "levels-fit"));
         // A sound that can clip gets the warning and the way out, as in the status bar.
         cx.update(|_, cx| app.update(cx, |session| session.model.set_preamp(6.0)));
         cx.run_until_parked();
         let risk = cx.read(|cx| app.read(cx).clip_risk()).expect("a risk");
         assert!(clip_text(risk).starts_with("Can clip by "));
-        assert_eq!(bounds(cx, "levels").size.height, px(198.0));
+        assert_eq!(bounds(cx, "levels-block").size.height, px(198.0));
         click(cx, "levels-fit");
         assert!(!shown(cx, "levels-fit"));
         assert!(cx.read(|cx| app.model(cx).state().expect("connected").preamp_db) < 0.0);
