@@ -218,8 +218,16 @@ const fn sane_preamp(db: f64) -> f64 {
 /// over the target. A crash mid-write leaves the old file intact instead of a
 /// truncated one that the lenient loaders would silently treat as empty.
 pub(crate) fn write_atomic(path: &std::path::Path, contents: &str) -> Result<(), String> {
+    use std::io::Write as _;
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, contents).map_err(|e| e.to_string())?;
+    // On disk before the rename: after a power cut the name must not point at a file whose
+    // contents never left the cache (seen on Windows: a session file of the right length, all zeros).
+    std::fs::File::create(&tmp)
+        .and_then(|mut file| {
+            file.write_all(contents.as_bytes())?;
+            file.sync_all()
+        })
+        .map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
