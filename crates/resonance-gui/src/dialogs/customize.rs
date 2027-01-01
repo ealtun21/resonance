@@ -301,9 +301,13 @@ impl Render for Customizer {
                     .child(import)
                     .children(remove),
             );
-        // Scrolls where the window is lower than the content.
+        // Scrolls where the window is lower than the content. The room of the focus ring
+        // and the lane of the scrollbar lie in the padding of what holds it, so the text
+        // starts under the title and the fields end where the title's row does.
         ScrollArea::new("customizer-scroll")
             .min_h_0()
+            .ml(-(t.size.focus_ring + t.size.focus_offset))
+            .mr(-t.space.s10)
             .child(content)
     }
 }

@@ -10,7 +10,7 @@ use super::{Handler, focus_handle, focus_ring, with_tooltip};
 use crate::icons::{Icon, icon};
 use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint};
 
-const fn toggled(on: bool) -> Toggled {
+pub(super) const fn toggled(on: bool) -> Toggled {
     if on { Toggled::True } else { Toggled::False }
 }
 

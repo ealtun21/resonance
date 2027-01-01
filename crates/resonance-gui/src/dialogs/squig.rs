@@ -13,8 +13,8 @@ use resonance_reference::download::{ModelEntry, SourceMeta, TargetEntry};
 use crate::app::AppHandle;
 use crate::icons::{Icon, icon};
 use crate::kit::{
-    Button, Dialog, DialogAction, Divider, EmptyState, Kicker, Pill, ScrollArea, SearchBox, Select,
-    SelectItem, Spinner, TextInputState, VirtualList, dialog,
+    Button, Dialog, DialogAction, Divider, EmptyState, Pill, ScrollArea, SearchBox, SectionHead,
+    Select, SelectItem, Spinner, TextInputState, VirtualList, dialog,
 };
 use crate::model::event::Changes;
 use crate::model::reference::{Asker, DownloadOutcome, RefError, ReferenceModel, SourceSelection};
@@ -420,7 +420,7 @@ pub(super) fn sources_footer(
             .child(toggle)
             .into_any_element()
     } else {
-        Kicker::new("Sources").note(count).into_any_element()
+        SectionHead::new("Sources").note(count).into_any_element()
     };
     div()
         .flex()

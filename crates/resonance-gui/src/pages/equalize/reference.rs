@@ -13,8 +13,8 @@ use crate::dialogs;
 use crate::dialogs::customize::Customizer;
 use crate::icons::Icon;
 use crate::kit::{
-    Align, Button, Dialog, DialogAction, Divider, IconButton, Kicker, Menu, MenuItem, Pill,
-    Popover, PopoverState, Select, SelectItem, TextInput, TextInputState, dialog, with_tooltip,
+    Align, Button, Dialog, DialogAction, Divider, IconButton, Menu, MenuItem, Pill, Popover,
+    PopoverState, SectionHead, Select, SelectItem, TextInput, TextInputState, dialog, with_tooltip,
 };
 use crate::model::browser::Purpose;
 use crate::model::event::Changes;
@@ -477,7 +477,7 @@ impl ReferenceBar {
                             .gap(t.space.s8)
                             .w(t.size.dialog_w)
                             .p(t.space.s16)
-                            .child(Kicker::new("Customize target"))
+                            .child(SectionHead::new("Customize target"))
                             .child(customizer)
                     })
                     .into_any_element()
@@ -497,7 +497,7 @@ impl ReferenceBar {
         let option = |option, label: &'static str| {
             let shown = self.is_on(option, cx);
             MenuItem::new(label)
-                .icon(if shown { Icon::Check } else { Icon::Minus })
+                .checked(shown)
                 .keep_open()
                 .on_click(change(app, move |session| {
                     session.reference_mut().toggle(option);
