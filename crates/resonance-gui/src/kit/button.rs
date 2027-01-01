@@ -21,6 +21,8 @@ pub(crate) enum ButtonStyle {
     Ghost,
     /// Outline in the cut colour: delete, reset.
     Danger,
+    /// The cut colour without an outline until hovered: a removal that one key undoes.
+    DangerGhost,
     /// Accent text without a frame: the action at the end of a line of text.
     Text,
 }
@@ -75,6 +77,15 @@ impl ButtonStyle {
                 hover_text: t.accent_ink,
                 hover_fill: t.accent_tint(Tint::Active),
                 pressed_fill: t.accent_tint(Tint::Halo),
+            },
+            Self::DangerGhost => Paint {
+                border: clear,
+                text: t.cut,
+                fill: clear,
+                hover_border: clear,
+                hover_text: t.cut,
+                hover_fill: Tint::Active.of(t.cut),
+                pressed_fill: Tint::Halo.of(t.cut),
             },
             Self::Danger => Paint {
                 border: Tint::TagBorder.of(t.cut),

@@ -602,13 +602,14 @@ impl Gallery {
             ("Secondary", ButtonStyle::Secondary),
             ("Ghost", ButtonStyle::Ghost),
             ("Danger", ButtonStyle::Danger),
+            ("Danger ghost", ButtonStyle::DangerGhost),
             // An action inside a line of text: the clip line, the status bar.
             ("Text", ButtonStyle::Text),
         ];
         let said = |what: &'static str| {
             cx.listener(move |this, _: &gpui::ClickEvent, _, cx| this.log(what, cx))
         };
-        Self::card("Buttons", "five styles · heights 28, 32 and 36", t)
+        Self::card("Buttons", "six styles · heights 28, 32 and 36", t)
             .children(styles.map(|(name, style)| {
                 Demo::new(name).children(SIZES.into_iter().enumerate().map(
                     |(index, (size, label))| {
