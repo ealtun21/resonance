@@ -210,11 +210,33 @@ fn needs_daemon(item: MenuItem, connection: &Connection) -> MenuItem {
     }
 }
 
-/// What to call the pinned output while it is not there.
-fn unplugged(state: &DaemonState) -> Option<String> {
-    let node = state.preferred_output.as_ref()?;
-    (!state.available_sinks.contains(node))
-        .then(|| format!("{} · not connected", state.sink_label(node)))
+/// What the output box shows while the pinned output is not there.
+#[derive(Debug, PartialEq)]
+struct Unplugged {
+    text: String,
+    icon: Icon,
+}
+
+fn unplugged(state: &DaemonState) -> Option<Unplugged> {
+    let pinned = state.preferred_output.as_ref()?;
+    if state.available_sinks.contains(pinned) {
+        return None;
+    }
+    let pinned = state.sink_label(pinned);
+    let playing = state.active_output.as_ref();
+    Some(
+        match playing.filter(|node| state.available_sinks.contains(node)) {
+            // The daemon went on to another output: the sound is not gone, and must not look so.
+            Some(node) => Unplugged {
+                text: format!("{} · {pinned} missing", state.sink_label(node)),
+                icon: Icon::SpeakerHigh,
+            },
+            None => Unplugged {
+                text: format!("{pinned} · not connected"),
+                icon: Icon::SpeakerSlashFill,
+            },
+        },
+    )
 }
 
 impl Shell {
@@ -371,20 +393,15 @@ impl Shell {
         let unplugged = state.and_then(unplugged);
         let named = squeeze.keeps(Squeeze::DeviceName);
         let nodes: Vec<String> = sinks.to_vec();
+        let (placeholder, speaker) = match unplugged {
+            Some(unplugged) => (unplugged.text, unplugged.icon),
+            None if live => ("No output device".to_owned(), Icon::SpeakerHigh),
+            None => ("Not connected".to_owned(), Icon::SpeakerHigh),
+        };
         let select = Select::new("output", selected)
             .label("Output device")
-            .leading_icon(if unplugged.is_some() {
-                Icon::SpeakerSlashFill
-            } else {
-                Icon::SpeakerHigh
-            })
-            .placeholder(unplugged.unwrap_or_else(|| {
-                if live {
-                    "No output device".to_owned()
-                } else {
-                    "Not connected".to_owned()
-                }
-            }))
+            .leading_icon(speaker)
+            .placeholder(placeholder)
             .when(!named, Select::icon_only)
             .map(|select| follow_system(select, state))
             .items(
@@ -649,16 +666,32 @@ mod tests {
     use crate::model::demo;
 
     #[test]
-    fn a_pinned_output_that_is_gone_keeps_its_name() {
+    fn a_pinned_output_that_is_gone_keeps_its_name_beside_the_one_that_plays() {
         let mut state = demo::state();
         assert_eq!(unplugged(&state), None);
         state.preferred_output = Some("bluez.hd660s".into());
         assert_eq!(unplugged(&state), None);
         state.available_sinks.retain(|sink| sink != "bluez.hd660s");
+        // The daemon plays on the output it fell back to.
+        let playing = state.sink_label(state.active_output.as_deref().unwrap());
         assert_eq!(
-            unplugged(&state).as_deref(),
-            Some("Sennheiser HD 660S · not connected")
+            unplugged(&state),
+            Some(Unplugged {
+                text: format!("{playing} · Sennheiser HD 660S missing"),
+                icon: Icon::SpeakerHigh,
+            })
         );
+        // Only without any output nothing plays.
+        for nowhere in [None, Some("bluez.hd660s".to_owned())] {
+            state.active_output = nowhere;
+            assert_eq!(
+                unplugged(&state),
+                Some(Unplugged {
+                    text: "Sennheiser HD 660S · not connected".to_owned(),
+                    icon: Icon::SpeakerSlashFill,
+                })
+            );
+        }
     }
 
     #[test]
