@@ -439,8 +439,6 @@ impl Shell {
             dialog::toast(obstacle, ToastTone::Info, cx);
             return;
         }
-        self.app
-            .update(cx, |session| session.set_mode(UiMode::Advanced));
         self.show_page(Page::Equalize, window, cx);
         self.equalize
             .update(cx, |page, cx| page.take_tour(window, cx));

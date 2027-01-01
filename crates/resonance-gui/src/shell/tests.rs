@@ -326,6 +326,7 @@ fn the_help_starts_the_tour_or_says_what_is_in_the_way(cx: &mut TestAppContext) 
     cx.simulate_keystrokes("escape");
     assert!(!shown(cx, "tour-card"));
     assert!(page_has_focus(&shell, Page::Equalize, cx));
+    assert_eq!(cx.read(|cx| app.read(cx).mode()), UiMode::Simple);
 }
 
 #[gpui::test]
