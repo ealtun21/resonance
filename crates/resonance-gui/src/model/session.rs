@@ -9,7 +9,9 @@ use super::library::{Action, ProfileEvent};
 use super::pending::Pending;
 use super::prefs::{Page, ProfileReference, UiMode, ZoomStep};
 use super::profiles::{ProfileName, with_causes};
-use super::reference::{DemoView, RefError, RefEvent, RefUpdate, ReferenceModel, Selection};
+use super::reference::{
+    DemoView, DownloadOutcome, RefError, RefEvent, RefUpdate, ReferenceModel, Selection,
+};
 use super::startup::RunMode;
 use super::tone::{
     self, Choice, EditPhase, ListeningTest, StartingPoint, TestProgress, ToneSlot, ToneValues,
@@ -388,6 +390,15 @@ impl Session {
     pub(crate) fn reference_mut(&mut self) -> &mut ReferenceModel {
         self.pending |= Changes::REFERENCE;
         &mut self.reference
+    }
+
+    /// What the downloader said last says nothing about the next search or dialog: it goes,
+    /// and a failure goes from the status line too if it still stands there.
+    pub(crate) fn forget_download_status(&mut self) {
+        let said = self.reference_mut().forget_download_status();
+        if let Some(failed) = said.filter(|said| said.outcome == DownloadOutcome::Failed) {
+            self.model.unsay(&failed.text);
+        }
     }
 
     /// Show a failed reference action in the status line; passes the value of a good one on.

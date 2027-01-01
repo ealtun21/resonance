@@ -832,17 +832,61 @@ fn only_the_latest_download_counts() {
 fn downloads_report_failures_and_added_targets() {
     isolated("downloads_report_failures_and_added_targets", || {
         let mut r = saving_rig();
+        // The words are the downloader's own. Its site answered: the entry is what is wrong.
         r.model.fetch_measurement(&entry("A")).unwrap();
-        let [_, end] = r.job(DlEvent::Status("fetch failed: gone".to_owned()));
+        let said = "fetch failed: Site has no file for this entry";
+        let [_, end] = r.job(DlEvent::Status(said.to_owned()));
+        let told = format!("{said}. Try another entry or source.");
         assert!(
-            matches!(end, Some(RefUpdate::Failed(RefError::Download { detail })) if detail == "fetch failed: gone. Try another entry or source.")
+            matches!(end, Some(RefUpdate::Failed(RefError::Download { detail })) if detail == told)
         );
-        let said = r.model.download_status(Asker::Measurements).unwrap();
-        assert_eq!(
-            said.text,
-            "fetch failed: gone. Try another entry or source."
+        let status = r.model.download_status(Asker::Measurements).unwrap();
+        assert_eq!(status.text, told);
+        assert_eq!(status.outcome, DownloadOutcome::Failed);
+        assert!(r.model.download_status(Asker::Targets).is_none());
+        // No answer: another entry would fare no better, so that is not the advice.
+        let connection = "Check the internet connection, or try again later.";
+        r.model.fetch_measurement(&entry("A")).unwrap();
+        let said = "fetch failed: could not reach Site";
+        let [_, end] = r.job(DlEvent::Status(said.to_owned()));
+        let told = format!("{said}. {connection}");
+        assert!(
+            matches!(end, Some(RefUpdate::Failed(RefError::Download { detail })) if detail == told)
         );
-        assert_eq!(said.outcome, DownloadOutcome::Failed);
+        let target = TargetEntry {
+            source: "Site".to_owned(),
+            name: "T".to_owned(),
+            base_url: "https://example.invalid/".to_owned(),
+        };
+        for (said, advice) in [
+            (
+                "target fetch failed: no such file",
+                "Try another entry or source.",
+            ),
+            (
+                "target fetch failed: io: Network is unreachable",
+                connection,
+            ),
+        ] {
+            r.model.fetch_target(&target).unwrap();
+            let [_, end] = r.job(DlEvent::Status(said.to_owned()));
+            let told = format!("{said}. {advice}");
+            assert!(
+                matches!(end, Some(RefUpdate::Failed(RefError::Download { detail })) if detail == told)
+            );
+        }
+        // Lists that did not come are a failure too, and no entry is to blame.
+        r.model.forget_download_status();
+        r.model.refresh_catalogue().unwrap();
+        let [_, end] = r.job(DlEvent::Status("site list: io: down".to_owned()));
+        assert!(matches!(end, Some(RefUpdate::Changed)));
+        let status = r.model.download_status(Asker::Targets).unwrap();
+        assert_eq!(status.text, "site list: io: down");
+        assert_eq!(status.outcome, DownloadOutcome::Failed);
+        // A refresh that says nothing has none.
+        r.model.forget_download_status();
+        r.model.refresh_catalogue().unwrap();
+        r.job(DlEvent::Catalog(catalogue(&["A"])));
         assert!(r.model.download_status(Asker::Targets).is_none());
 
         r.model.fetch_measurement_as_target(&entry("A")).unwrap();

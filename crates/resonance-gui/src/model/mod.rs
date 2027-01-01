@@ -736,6 +736,14 @@ impl Model {
         self.set_status(StatusKind::Error, text.into());
     }
 
+    /// Take back a message that no longer applies, unless a newer one stands there.
+    pub(crate) fn unsay(&mut self, text: &str) {
+        let same = |(status, _): &mut (Status, Instant)| status.text == text;
+        if self.status.take_if(same).is_some() {
+            self.changes |= Changes::STATUS;
+        }
+    }
+
     fn fail(&mut self, what: &str, error: &dyn std::error::Error) {
         self.say_error(format!("{what}: {}", with_causes(error)));
     }

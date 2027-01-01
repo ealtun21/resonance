@@ -146,6 +146,9 @@ impl Owned {
 impl ManageTargets {
     pub(crate) fn new(app: AppHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         request_catalogue(&app, cx);
+        // However the dialog went away, a failure it showed is no news outside it.
+        cx.on_release(|this, cx| forget_status(&this.app, cx))
+            .detach();
         app.subscribe_in(window, cx, |this, changes, _, cx| {
             if changes.contains(Changes::REFERENCE) {
                 this.reference_changed(cx);

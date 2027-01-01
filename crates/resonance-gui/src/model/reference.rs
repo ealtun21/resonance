@@ -198,6 +198,25 @@ enum FitFor {
     Tune,
 }
 
+/// How the downloader's message ends when the site answered and the entry is of no use.
+const ENTRY_FAULTS: [&str; 5] = [
+    "has no file for this entry",
+    "could not be read",
+    "no such file",
+    "unreadable file",
+    "unparseable target file",
+];
+
+/// What to do about a failed download. The downloader names the fault only in words: whatever
+/// is not about the entry means that its site was not reached.
+fn way_out(detail: &str) -> &'static str {
+    if ENTRY_FAULTS.iter().any(|fault| detail.ends_with(fault)) {
+        "Try another entry or source."
+    } else {
+        "Check the internet connection, or try again later."
+    }
+}
+
 /// One command sent to the download worker, which runs them in order and brackets each with
 /// `Busy(true)` / `Busy(false)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1086,9 +1105,10 @@ impl ReferenceModel {
             .filter(|status| status.job.concerns(asker))
     }
 
-    /// The next dialog or search starts without the message of the last one.
-    pub(crate) fn forget_download_status(&mut self) {
-        self.status = None;
+    /// The next dialog or search starts without the message of the last one, which is
+    /// returned.
+    pub(crate) const fn forget_download_status(&mut self) -> Option<DownloadStatus> {
+        self.status.take()
     }
 
     /// Request the catalogue unless it is there or on its way. Call it when a dialog opens.
@@ -1247,7 +1267,7 @@ impl ReferenceModel {
         let detail = std::mem::take(&mut self.job_message);
         match self.jobs.pop_front()? {
             Job::Measurement | Job::Target => {
-                let detail = format!("{detail}. Try another entry or source.");
+                let detail = format!("{detail}. {}", way_out(&detail));
                 if let Some(status) = &mut self.status {
                     status.text.clone_from(&detail);
                     status.outcome = DownloadOutcome::Failed;
@@ -1266,6 +1286,10 @@ impl ReferenceModel {
                 Some(RefUpdate::Changed)
             }
             Job::Catalogue => {
+                // About its lists the downloader speaks up only when one did not come.
+                if let Some(status) = self.status.as_mut().filter(|_| !detail.is_empty()) {
+                    status.outcome = DownloadOutcome::Failed;
+                }
                 self.finish_search(detail);
                 Some(RefUpdate::Changed)
             }

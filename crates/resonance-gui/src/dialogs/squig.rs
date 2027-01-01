@@ -18,6 +18,7 @@ use crate::kit::{
 };
 use crate::model::event::Changes;
 use crate::model::reference::{Asker, DownloadOutcome, RefError, ReferenceModel, SourceSelection};
+use crate::model::session::Session;
 use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint};
 
 /// Rows Page Up and Page Down move by.
@@ -223,9 +224,7 @@ pub(super) fn request_catalogue(app: &AppHandle, cx: &mut App) {
 
 /// What was said about the last search says nothing about the next one.
 pub(super) fn forget_status(app: &AppHandle, cx: &mut App) {
-    app.update(cx, |session| {
-        session.reference_mut().forget_download_status();
-    });
+    app.update(cx, Session::forget_download_status);
 }
 
 /// Run a downloader request; `false` when it failed, which a toast then says.
@@ -248,14 +247,21 @@ pub(super) fn content_height(window: &Window, cx: &App) -> Pixels {
 pub(super) fn refresh_button(app: &AppHandle, cx: &App) -> impl IntoElement + use<> {
     let busy = app.read(cx).reference().is_downloading();
     let app = app.clone();
-    Button::new("refresh", "Refresh")
+    let button = Button::new("refresh", "Refresh")
         .icon(Icon::ArrowsClockwise)
         .size(ControlSize::H32)
         .tooltip("Re-fetch source indexes from squig.link")
         .on_click(move |_, _, cx| {
+            // The old message is not what this run found.
+            forget_status(&app, cx);
             report(&app, cx, ReferenceModel::refresh_catalogue);
         })
-        .when(busy, Button::disabled)
+        .when(busy, Button::disabled);
+    div()
+        .flex()
+        .flex_none()
+        .debug_selector(|| "refresh".into())
+        .child(button)
 }
 
 /// "1 measurement", "2003 measurements".
@@ -318,6 +324,13 @@ pub(super) fn no_results(
             .text_spec(t.role(TextRole::Body))
             .child(Spinner::new())
             .child("loading catalog…")
+            .into_any_element()
+    } else if reference.catalogue().is_some_and(|c| c.sources.is_empty()) {
+        // Not even the list of sites came, so there is nothing to enable or to search.
+        let text = "no lists yet: check the internet connection, then Refresh";
+        div()
+            .debug_selector(|| "no-lists".into())
+            .child(EmptyState::new(Icon::Globe, text))
             .into_any_element()
     } else if query.trim().is_empty() || reference.catalogue().is_none() {
         EmptyState::new(Icon::Globe, nothing).into_any_element()
@@ -473,6 +486,9 @@ impl gpui::Global for LastQuery {}
 impl SquigBrowser {
     pub(crate) fn new(app: AppHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         request_catalogue(&app, cx);
+        // However the dialog went away, a failure it showed is no news outside it.
+        cx.on_release(|this, cx| forget_status(&this.app, cx))
+            .detach();
         app.subscribe_in(window, cx, |this, changes, window, cx| {
             if changes.contains(Changes::REFERENCE) {
                 this.reference_changed(window, cx);
@@ -689,7 +705,7 @@ pub(super) mod tests {
         Catalog, DlCmd, DlEvent, Fetched, ModelEntry, SourceMeta, TargetEntry,
     };
 
-    use super::{Asker, counted, open, ordered};
+    use super::{Asker, DownloadOutcome, counted, open, ordered};
     use crate::app::AppHandle;
     use crate::model::event::AppEvent;
     use crate::model::reference::RefEvent;
@@ -837,26 +853,72 @@ pub(super) mod tests {
                 said.map(|said| said.text.clone())
             })
         };
+        let in_the_bar = |cx: &mut VisualTestContext| {
+            cx.read(|cx| app.model(cx).status().map(|status| status.text.clone()))
+        };
         let fail = |cx: &mut VisualTestContext| {
             cx.simulate_keystrokes("enter");
-            hear(&app, DlEvent::Status("fetch failed".to_owned()), cx);
+            let said = "fetch failed: could not reach Lab".to_owned();
+            hear(&app, DlEvent::Status(said), cx);
             hear(&app, DlEvent::Busy(false), cx);
         };
+        // Without an answer from the site, another entry is no way out.
+        let told =
+            "fetch failed: could not reach Lab. Check the internet connection, or try again later.";
         fail(cx);
-        assert_eq!(
-            said(cx, Asker::Measurements).as_deref(),
-            Some("fetch failed. Try another entry or source.")
-        );
+        assert_eq!(said(cx, Asker::Measurements).as_deref(), Some(told));
+        assert_eq!(in_the_bar(cx).as_deref(), Some(told));
         assert_eq!(said(cx, Asker::Targets), None);
+        // The next search, a refresh and the closed dialog each end it, in the status bar too.
         cx.simulate_input("s");
         assert_eq!(said(cx, Asker::Measurements), None);
+        assert_eq!(in_the_bar(cx), None);
         fail(cx);
-        cx.update(|window, cx| {
-            crate::kit::dialog::close(window, cx);
-            open(&app, window, cx);
-        });
+        assert_eq!(in_the_bar(cx).as_deref(), Some(told));
+        testing::click(cx, "refresh");
+        assert_eq!(said(cx, Asker::Measurements), None);
+        assert_eq!(in_the_bar(cx), None);
+        hear(&app, DlEvent::Busy(false), cx);
+        fail(cx);
+        cx.update(crate::kit::dialog::close);
+        cx.run_until_parked();
+        assert_eq!(in_the_bar(cx), None);
+        cx.update(|window, cx| open(&app, window, cx));
         cx.run_until_parked();
         assert_eq!(said(cx, Asker::Measurements), None);
+    }
+
+    #[gpui::test]
+    fn lists_that_did_not_come_point_at_the_connection(cx: &mut TestAppContext) {
+        let (session, _requests) = session();
+        let (app, _bar, cx) = testing::open(cx, session, ReferenceBar::new);
+        cx.simulate_resize(size(px(1200.0), px(900.0)));
+        cx.update(|window, cx| open(&app, window, cx));
+        cx.run_until_parked();
+        let nothing = Catalog {
+            sources: Vec::new(),
+            models: Vec::new(),
+            targets: Vec::new(),
+        };
+        hear(&app, DlEvent::Busy(true), cx);
+        hear(&app, DlEvent::Status("site list: io: down".to_owned()), cx);
+        hear(&app, DlEvent::Catalog(nothing), cx);
+        hear(&app, DlEvent::Busy(false), cx);
+        // There is no source to enable, and the line above the list is an error.
+        assert!(testing::shown(cx, "no-lists"));
+        let said = cx.read(|cx| {
+            let said = app
+                .read(cx)
+                .reference()
+                .download_status(Asker::Measurements);
+            said.map(|said| (said.text.clone(), said.outcome))
+        });
+        let failed = ("site list: io: down".to_owned(), DownloadOutcome::Failed);
+        assert_eq!(said, Some(failed));
+
+        testing::click(cx, "refresh");
+        hear_catalogue(&app, cx);
+        assert!(!testing::shown(cx, "no-lists") && testing::shown(cx, "result-1"));
     }
 
     #[gpui::test]
