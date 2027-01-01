@@ -906,7 +906,7 @@ fn null_depth_db(a: &[f64], b: &[f64], rate: f64) -> f64 {
         return 0.0;
     }
     let (a, b) = overlap(a, b, 0);
-    // Cover realistic processing latencies (linear-phase EQ ≈ 171 ms @48 k).
+    // Cover realistic processing latencies (linear-phase EQ ≈ 176 ms @48 k).
     let max_lag = ((rate * 0.4) as usize).clamp(1, n / 2 - 2);
     let lag = best_integer_lag(a, b, max_lag);
     // Correlation at a lag over the overlapping region only (Σ a[i]·b[i+l]).

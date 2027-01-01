@@ -3234,13 +3234,13 @@ mod tests {
     #[test]
     fn linear_phase_badge_follows_state() {
         let mut app = App::new();
-        // Kernel loaded: badge carries the added latency (8192 / 48000 ≈ 171 ms).
+        // Kernel loaded: badge carries the added latency (256 + 8192 frames at 48 kHz ≈ 176 ms).
         let mut st = fixture(2);
         st.phase_mode_linear = true;
-        st.eq_fir_latency_frames = 8192;
+        st.eq_fir_latency_frames = 8448;
         app.state = Some(st);
         let text = render_to_text(&app, 120, 44);
-        assert!(text.contains("lin +171ms"), "missing lin badge:\n{text}");
+        assert!(text.contains("lin +176ms"), "missing lin badge:\n{text}");
         // Mode armed but no kernel (no static bands): the ms part is omitted.
         let mut st = fixture(2);
         st.phase_mode_linear = true;
@@ -3259,7 +3259,7 @@ mod tests {
         let mut app = App::new();
         let mut st = fixture(2);
         st.phase_mode_linear = true;
-        st.eq_fir_latency_frames = 8192;
+        st.eq_fir_latency_frames = 8448;
         app.state = Some(st);
         let mut ss = crate::settings::SettingsState::new(vec![], vec![], vec![]);
         ss.tab = 3; // Preferences
@@ -3267,7 +3267,7 @@ mod tests {
         let text = render_to_text(&app, 120, 44);
         assert!(text.contains("Linear phase"), "missing row:\n{text}");
         assert!(
-            text.contains("linear (+171 ms)"),
+            text.contains("linear (+176 ms)"),
             "row should read daemon state:\n{text}"
         );
     }
