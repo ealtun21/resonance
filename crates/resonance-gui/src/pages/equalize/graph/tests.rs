@@ -256,7 +256,7 @@ fn the_reference_adds_its_curves_under_the_eq() {
 fn the_lock_guide_keeps_off_the_labels() {
     let t = Tokens::default();
     let bounds = Bounds::new(point(px(80.0), px(110.0)), size(px(800.0), px(400.0)));
-    let area = plot_area(bounds, &t);
+    let area = plot_area(bounds, HeightClass::Regular, &t);
     let node = area.center();
     let (top, bottom) = lock_guide(Axis::Frequency, node, area, &t);
     assert!(top.y >= area.top() && bottom.y + t.size.curve <= area.bottom());
@@ -400,6 +400,14 @@ fn page(cx: &mut TestAppContext, mut session: Session) -> Bench<'_> {
 
 fn offset(x: f32, y: f32) -> Point<Pixels> {
     point(px(x), px(y))
+}
+
+/// Whether `inner` lies in `outer`, their edges included.
+fn holds(outer: Bounds<Pixels>, inner: Bounds<Pixels>) -> bool {
+    outer.left() <= inner.left()
+        && inner.right() <= outer.right()
+        && outer.top() <= inner.top()
+        && inner.bottom() <= outer.bottom()
 }
 
 #[gpui::test]
@@ -909,6 +917,9 @@ fn a_drag_stays_on_its_band_and_ends_with_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_double_click_that_starts_on_a_control_adds_no_band(cx: &mut TestAppContext) {
     let mut bench = bench(cx, Session::sample());
+    // In a low window the zoom readout lies on the plot.
+    bench.cx.simulate_resize(size(px(1400.0), px(500.0)));
+    bench.cx.run_until_parked();
     let before = bench.bands();
     let middle = bench.frame().at((log_freq(1000.0), 0.0));
     bench.wheel(middle, 3.0);
@@ -1016,6 +1027,96 @@ fn the_bounds_go_with_the_target(cx: &mut TestAppContext) {
             assert_eq!(shown(&bench), visible, "{key:?}");
         }
     }
+}
+
+#[gpui::test]
+fn the_line_under_the_plot_names_the_band_under_the_pointer(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, Session::sample());
+    // At rest it tells what the pointer can do, whatever band is selected.
+    assert_eq!(bench.selected(), Some(0));
+    assert!(shown(bench.cx, "graph-readout") && !shown(bench.cx, "graph-band-values"));
+
+    let node = bench.node(2);
+    bench.cx.simulate_mouse_move(node, None, Modifiers::none());
+    let (line, values) = (
+        bounds(bench.cx, "graph-readout"),
+        bounds(bench.cx, "graph-band-values"),
+    );
+    assert!(holds(line, values), "{line:?} {values:?}");
+    // It starts the line: the hint it replaces was on the left as well.
+    assert!(values.left() - line.left() < px(20.0));
+
+    // It stays while the node is held, also where the pointer is not on it any more.
+    bench.down(node, MouseButton::Left, 1, Modifiers::none());
+    bench.drag(node + offset(80.0, -40.0), MouseButton::Left);
+    assert!(shown(bench.cx, "graph-band-values"));
+    bench.up(node + offset(80.0, -40.0), MouseButton::Left);
+    bench
+        .cx
+        .simulate_mouse_move(node + offset(0.0, 90.0), None, Modifiers::none());
+    assert!(!shown(bench.cx, "graph-band-values"));
+}
+
+#[gpui::test]
+fn the_zoom_readout_ends_the_line_under_the_plot(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, Session::sample());
+    let middle = bench.frame().at((log_freq(1000.0), 0.0));
+    bench.wheel(middle, 3.0);
+    let (line, zoom, plot) = (
+        bounds(bench.cx, "graph-readout"),
+        bounds(bench.cx, "graph-zoom"),
+        bounds(bench.cx, "graph-plot"),
+    );
+    assert!(holds(line, zoom), "{line:?} {zoom:?}");
+    assert!(zoom.top() >= plot.bottom());
+    assert!(zoom.center().x > line.center().x);
+}
+
+#[gpui::test]
+fn a_low_window_gives_the_line_under_the_plot_to_the_curve(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, Session::sample());
+    let tall = bench.frame().area;
+    resize(&mut bench, 1400.0, 500.0);
+    // Nothing under the plot, nothing on it, and no strip of region names over it.
+    assert!(!shown(bench.cx, "graph-readout") && !shown(bench.cx, "graph-tour"));
+    let plot = bounds(bench.cx, "graph-plot");
+    assert_eq!(bench.frame().area.top(), plot.top());
+    assert!(tall.top() > bounds(bench.cx, "equalize-graph").top());
+    assert_eq!(plot.bottom(), bounds(bench.cx, "equalize-graph").bottom());
+
+    // The band under the pointer is named on the plot's lower edge.
+    let node = bench.node(2);
+    bench.cx.simulate_mouse_move(node, None, Modifiers::none());
+    let values = bounds(bench.cx, "graph-readout");
+    assert!(holds(plot, values), "{plot:?} {values:?}");
+    assert!(values.top() > plot.center().y);
+    bench
+        .cx
+        .simulate_mouse_move(node + offset(0.0, -60.0), None, Modifiers::none());
+    assert!(!shown(bench.cx, "graph-readout"));
+
+    // And so is the zoom.
+    bench.wheel(bench.frame().at((log_freq(1000.0), 0.0)), 3.0);
+    let zoom = bounds(bench.cx, "graph-zoom");
+    assert!(holds(plot, zoom), "{plot:?} {zoom:?}");
+}
+
+#[gpui::test]
+fn the_way_into_the_tour_goes_once_it_was_seen(cx: &mut TestAppContext) {
+    let bench = bench(cx, Session::sample());
+    let (line, tour) = (
+        bounds(bench.cx, "graph-readout"),
+        bounds(bench.cx, "graph-tour"),
+    );
+    // In the line under the plot, not on the curve.
+    assert!(holds(line, tour), "{line:?} {tour:?}");
+    bench.cx.update(|_, cx| {
+        bench.app.update(cx, |session| {
+            session.model.update_prefs(|prefs| prefs.tour_seen = true);
+        });
+    });
+    bench.cx.run_until_parked();
+    assert!(!shown(bench.cx, "graph-tour"));
 }
 
 #[test]

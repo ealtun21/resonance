@@ -150,9 +150,13 @@ fn the_last_step_frames_only_the_controls_that_are_there(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn a_low_window_hides_the_pill_once_the_tour_was_seen(cx: &mut TestAppContext) {
+fn the_way_in_goes_once_the_tour_was_seen(cx: &mut TestAppContext) {
     let (app, _, cx) = page(cx);
+    // A low window has no way in: the tour has no room there.
     cx.simulate_resize(size(px(720.0), px(480.0)));
+    assert!(!cx.update(|window, cx| has_room(window, cx)));
+    assert!(!shown(cx, "graph-tour"));
+    cx.simulate_resize(size(px(1400.0), px(900.0)));
     assert!(shown(cx, "graph-tour"));
     cx.update(|_, cx| {
         app.update(cx, |session| {
@@ -161,8 +165,6 @@ fn a_low_window_hides_the_pill_once_the_tour_was_seen(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(!shown(cx, "graph-tour"));
-    cx.simulate_resize(size(px(1400.0), px(900.0)));
-    assert!(shown(cx, "graph-tour"));
 }
 
 #[gpui::test]

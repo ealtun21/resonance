@@ -24,7 +24,7 @@ use crate::curve::{
     node_position, peak_deviation, uses_gain,
 };
 use crate::icons::{Icon, icon};
-use crate::kit::{self, Align, IconButton, Pill, Popover, ScrollArea};
+use crate::kit::{self, Align, Button, IconButton, Popover, ScrollArea};
 use crate::model::actions::{Axis, GAIN_DB, Q, Switch};
 use crate::model::event::Changes;
 use crate::model::format;
@@ -32,7 +32,10 @@ use crate::model::labels::{self, AdvancedFeature};
 use crate::model::prefs::{Page, UiMode};
 use crate::model::reference::{BoundsPoint, Channels, EqInput, Overlay, SeriesKey};
 use crate::model::session::Session;
-use crate::theme::{ActiveTheme, TextRole, TextSpec, TextStyleExt, Tint, Tokens, lerp_color};
+use crate::pages::{HeightClass, WidthClass, WindowClass};
+use crate::theme::{
+    ActiveTheme, ControlSize, TextRole, TextSpec, TextStyleExt, Tint, Tokens, lerp_color,
+};
 
 use super::tour::Tour;
 
@@ -68,11 +71,20 @@ fn foot(t: &Tokens) -> Pixels {
     t.space.s16 + t.space.s6
 }
 
+/// Height of the strip over the plot rectangle that holds the region words. A low window has
+/// no room for them.
+fn head(height: HeightClass, t: &Tokens) -> Pixels {
+    match height {
+        HeightClass::Low => Pixels::ZERO,
+        HeightClass::Regular | HeightClass::Tall => t.space.s16 + t.space.s4,
+    }
+}
+
 /// The rectangle the dB range spans: the region words go above it, the frequency labels
 /// below.
-fn plot_area(bounds: Bounds<Pixels>, t: &Tokens) -> Bounds<Pixels> {
+fn plot_area(bounds: Bounds<Pixels>, height: HeightClass, t: &Tokens) -> Bounds<Pixels> {
     Bounds::from_corners(
-        point(bounds.left(), bounds.top() + t.space.s16 + t.space.s4),
+        point(bounds.left(), bounds.top() + head(height, t)),
         point(bounds.right(), bounds.bottom() - foot(t)),
     )
 }
@@ -557,6 +569,7 @@ const fn name_gap(t: &Tokens) -> Pixels {
 fn paint_regions(
     bounds: Bounds<Pixels>,
     frame: &Frame,
+    height: HeightClass,
     t: &Tokens,
     window: &mut Window,
     cx: &mut App,
@@ -580,6 +593,9 @@ fn paint_regions(
         let name = shape(region.label, spec, t.text_muted, window);
         regions.push((left.max(gutter), right, name.width()));
         names.push(name);
+    }
+    if head(height, t) == Pixels::ZERO {
+        return;
     }
     let places = place_names(&regions, (gutter, bounds.right()), name_gap(t));
     for (name, x) in names.iter().zip(places) {
@@ -631,10 +647,16 @@ fn paint_grid(
             format::signed(db, 0)
         };
         let label = shape(text, spec, t.text_muted, window);
+        // Over its line, and under it where the plot begins at the line.
         let above = y - line_height(spec) - thin;
+        let at = if above < bounds.top() {
+            y + thin
+        } else {
+            above
+        };
         paint_text(
             &label,
-            point(bounds.left() + t.space.s8, above),
+            point(bounds.left() + t.space.s8, at),
             spec,
             window,
             cx,
@@ -840,7 +862,6 @@ pub(super) fn in_gesture(cx: &App) -> bool {
 struct Plot {
     app: AppHandle,
     spectrum: Entity<Spectrum>,
-    tour: Entity<Tour>,
     /// Taken on a press, so that the page's keys act on the band just clicked.
     focus: FocusHandle,
     view: ViewRange,
@@ -874,7 +895,6 @@ impl Plot {
     fn new(
         app: AppHandle,
         spectrum: Entity<Spectrum>,
-        tour: Entity<Tour>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -894,13 +914,10 @@ impl Plot {
             }
         })
         .detach();
-        // The pill that opens the tour is lit while it runs.
-        cx.observe(&tour, |_, _, cx| cx.notify()).detach();
         cx.set_global(CurrentPlot(cx.weak_entity()));
         Self {
             app,
             spectrum,
-            tour,
             focus: cx.focus_handle(),
             view: ViewRange::FULL,
             axis: DbAxis::default(),
@@ -1306,12 +1323,13 @@ impl Plot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let height = WindowClass::of(window, cx).height;
         let frame = Frame {
-            area: plot_area(bounds, t),
+            area: plot_area(bounds, height, t),
             ..self.frame()
         };
         self.drawn.update(self.revision, &frame, &self.curves, t);
-        paint_regions(bounds, &frame, t, window, cx);
+        paint_regions(bounds, &frame, height, t, window, cx);
         paint_grid(bounds, &frame, &self.axis, t, window, cx);
         // The slope of a pass filter leaves the plot; the frequency labels are under it.
         let curves =
@@ -1469,7 +1487,8 @@ impl Plot {
             {
                 let plot = plot.clone();
                 move |bounds, window, cx| {
-                    let area = plot_area(bounds, cx.theme());
+                    let height = WindowClass::of(window, cx).height;
+                    let area = plot_area(bounds, height, cx.theme());
                     plot.update(cx, |this, _| {
                         (this.area, this.origin) = (area, bounds.origin);
                     });
@@ -1516,11 +1535,11 @@ impl Plot {
             return None;
         }
         let plot = cx.entity();
+        let class = WindowClass::of(window, cx);
         // In a narrow window a column would cover the curves: one strip along the top does not.
-        let width = window.viewport_size().width - t.height.rail;
-        let narrow = width < t.size.column_min_w * 3.0;
+        let narrow = class.width == WidthClass::Compact;
         let at = div().absolute().top(t.space.s24).right(t.space.s10);
-        if is_low(window, t) || narrow && rows.len() > STRIP_ROWS {
+        if class.height == HeightClass::Low || narrow && rows.len() > STRIP_ROWS {
             let button =
                 IconButton::new("legend-open", Icon::Eye, "Show or hide curves").bordered();
             let list = Popover::new("legend-list", button)
@@ -1578,8 +1597,17 @@ impl Plot {
         Some(kit::with_tooltip(target, Some(name.into()), cx))
     }
 
+    /// The band the pointer is on or holds.
+    const fn pointed(&self) -> Option<usize> {
+        match self.gesture {
+            Gesture::Move { band, .. } | Gesture::Width { band, .. } => Some(band),
+            Gesture::Range { .. } => None,
+            Gesture::Idle => self.hover,
+        }
+    }
+
     /// The visible range with a way back to the full one.
-    fn zoom_readout(&self, t: &Tokens, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn zoom_readout(&self, t: &Tokens, cx: &mut Context<Self>) -> Option<Div> {
         // Not while a range is being picked.
         if !self.view.is_zoomed() || matches!(self.gesture, Gesture::Range { .. }) {
             return None;
@@ -1590,21 +1618,11 @@ impl Plot {
             .on_click(cx.listener(|this, _, _, cx| this.set_view(ViewRange::FULL, cx)));
         Some(
             div()
-                .absolute()
-                .right(t.space.s10)
-                .bottom(foot(t) + t.space.s6)
-                .occlude()
                 .debug_selector(|| "graph-zoom".into())
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap(t.space.s6)
-                .pl(t.space.s10)
-                .pr(t.space.s2)
-                .py(t.space.s2)
-                .bg(t.card)
-                .border(t.size.border)
-                .border_color(t.border)
-                .rounded(t.radius.control)
                 .text_spec(t.role(TextRole::MonoSmall))
                 .text_color(t.highlight)
                 .whitespace_nowrap()
@@ -1617,36 +1635,87 @@ impl Plot {
         )
     }
 
-    /// The way into the tour. Once that was seen, the curve of a low window needs the room more.
-    fn tour_pill(&self, t: &Tokens, window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
-        if is_low(window, t) && self.app.model(cx).prefs().tour_seen {
-            return None;
-        }
-        let tour = self.tour.clone();
-        let running = self.tour.read(cx).is_open();
-        let pill = Pill::new("tour-open", "Learn the graph · 60-second tour", running)
-            .icon(Icon::PlayCircle)
-            .on_change(move |_, window, cx| {
-                tour.update(cx, |tour, cx| tour.open(window, cx));
-            });
-        Some(
+    /// What the line under the plot shows, on the plot's lower edge: a low window has no
+    /// such line.
+    fn afloat(&self, t: &Tokens, cx: &mut Context<Self>) -> Div {
+        let note = || {
             div()
-                .absolute()
-                // Clear of the dB labels.
-                .left(t.space.s16 * 3.0)
-                .bottom(foot(t) + t.space.s6)
                 .occlude()
-                .debug_selector(|| "graph-tour".into())
-                .rounded_full()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(t.height.status)
+                .px(t.space.s8)
                 .bg(t.card)
-                .child(pill),
-        )
+                .border(t.size.border)
+                .border_color(t.border)
+                .rounded(t.radius.control)
+        };
+        let model = self.app.model(cx);
+        let values = self
+            .pointed()
+            .and_then(|index| Some((index, self.band(index, cx)?, model.state()?)))
+            .map(|(index, band, state)| {
+                note()
+                    .debug_selector(|| "graph-readout".into())
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(band_values(index, band, state, t))
+            });
+        let zoom = self.zoom_readout(t, cx).map(|zoom| note().child(zoom));
+        div()
+            .absolute()
+            // Clear of the dB labels.
+            .left(t.space.s16 * 3.0)
+            .right(t.space.s10)
+            .bottom(foot(t) + t.space.s6)
+            .flex()
+            .items_center()
+            .gap(t.space.s8)
+            .children(values)
+            .child(div().flex_1())
+            .children(zoom)
     }
 }
 
-/// Whether the window leaves the plot so little height that nothing may lie on it for good.
-fn is_low(window: &Window, t: &Tokens) -> bool {
-    window.viewport_size().height < t.size.dialog_tall_h
+/// A band in words: its number, its type and its values.
+fn band_values(index: usize, band: &BandState, state: &DaemonState, t: &Tokens) -> Div {
+    let dot = || div().text_color(t.neutral.s700).child("·");
+    div()
+        .debug_selector(|| "graph-band-values".into())
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(t.space.s8)
+        .text_spec(t.role(TextRole::MonoValue))
+        .whitespace_nowrap()
+        .child(
+            div()
+                .text_color(t.accent)
+                .child(format!("Band {}", index + 1)),
+        )
+        .child(dot())
+        .child(band.band_type.abbrev())
+        .child(dot())
+        .child(format::freq(band.freq))
+        .when(uses_gain(band.band_type), |row| {
+            row.child(dot()).child(
+                div()
+                    .text_color(t.sign_color(band.gain_db))
+                    .child(format::gain(band.gain_db)),
+            )
+        })
+        .child(dot())
+        .child(format!("Q {}", format::q(band.q)))
+        .when(state.channels >= 2, |row| {
+            let tag = labels::channel_tag(band.channels, &state.channel_layout, state.channels);
+            row.child(dot())
+                .child(div().text_color(t.text_muted).child(tag))
+        })
+        .when(!band.enabled, |row| {
+            row.child(dot())
+                .child(div().text_color(t.text_muted).child("bypassed"))
+        })
 }
 
 struct LegendRow {
@@ -1787,6 +1856,7 @@ impl Render for Plot {
         self.axis.advance(self.axis_peak(), Duration::ZERO);
         self.keep_moving(window, cx);
         let t = cx.theme().clone();
+        let low = WindowClass::of(window, cx).height == HeightClass::Low;
         div()
             .debug_selector(|| "graph-plot".into())
             .track_focus(&self.focus)
@@ -1796,8 +1866,7 @@ impl Render for Plot {
             .child(Self::surface(cx))
             .children(self.node_tip(&t, cx))
             .children(self.legend(&t, window, cx))
-            .children(self.tour_pill(&t, window, cx))
-            .children(self.zoom_readout(&t, cx))
+            .children(low.then(|| self.afloat(&t, cx)))
     }
 }
 
@@ -1807,6 +1876,7 @@ pub(crate) struct Graph {
     app: AppHandle,
     plot: Entity<Plot>,
     spectrum: Entity<Spectrum>,
+    tour: Entity<Tour>,
 }
 
 impl Graph {
@@ -1816,20 +1886,59 @@ impl Graph {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        app.redraw_on(Changes::STATE | Changes::CONNECTION, cx);
+        app.redraw_on(Changes::STATE | Changes::PREFS | Changes::CONNECTION, cx);
         let spectrum = cx.new(|cx| Spectrum::new(&app, cx));
-        let plot = cx.new(|cx| Plot::new(app.clone(), spectrum.clone(), tour, window, cx));
+        let plot = cx.new(|cx| Plot::new(app.clone(), spectrum.clone(), window, cx));
         Self {
             app,
             plot,
             spectrum,
+            tour,
         }
     }
 
-    /// The selected band in words, and what the pointer does.
-    fn readout(&self, cx: &App) -> impl IntoElement + use<> {
-        let t = cx.theme();
+    /// The way into the tour, until that was seen.
+    fn tour_button(&self, cx: &App) -> Option<Div> {
+        if self.app.model(cx).prefs().tour_seen {
+            return None;
+        }
+        let tour = self.tour.clone();
+        let open = Button::new("tour-open", "Learn the graph")
+            .text()
+            .size(ControlSize::H28)
+            .icon(Icon::PlayCircle)
+            .on_click(move |_, window, cx| tour.update(cx, |tour, cx| tour.open(window, cx)));
+        Some(
+            div()
+                .flex_none()
+                .debug_selector(|| "graph-tour".into())
+                .child(open),
+        )
+    }
+
+    /// The line under the plot: the band under the pointer in words, else what the pointer
+    /// can do. The zoom and the way into the tour end it.
+    fn readout(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let t = cx.theme().clone();
+        let zoom = self.plot.update(cx, |plot, cx| plot.zoom_readout(&t, cx));
+        let pointed = self.plot.read(cx).pointed();
         let model = self.app.model(cx);
+        let hint = |text: &'static str, color: Hsla| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_spec(t.role(TextRole::Caption))
+                .text_color(color)
+                .child(text)
+        };
+        let locked = |band: usize| {
+            let lock = model.axis_lock().filter(|lock| lock.band == band)?;
+            Some(match lock.held {
+                Axis::Frequency => hint("Frequency locked · drag changes gain only", t.highlight),
+                Axis::Gain => hint("Gain locked · drag changes frequency only", t.highlight),
+            })
+        };
         let row = div()
             .debug_selector(|| "graph-readout".into())
             .flex()
@@ -1837,75 +1946,32 @@ impl Graph {
             .items_center()
             .gap(t.space.s16)
             .h(t.height.status)
-            .px(t.space.s16)
-            .border_t(t.size.border)
-            .border_color(t.border)
+            .px(t.space.s12)
             .overflow_hidden();
-        let hint = |text: &'static str, color: Hsla| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .justify_end()
-                .text_spec(t.role(TextRole::Caption))
-                .text_color(color)
-                .child(div().min_w_0().truncate().child(text))
+        let band = pointed.and_then(|index| Some((index, model.state()?.bands.get(index)?)));
+        let row = match (band, model.state(), model.selected_band()) {
+            (Some((index, band)), Some(state), _) => row
+                .child(band_values(index, band, state, &t))
+                .child(locked(index).unwrap_or_else(|| div().flex_1())),
+            (_, _, Some((selected, _))) => {
+                row.child(locked(selected).unwrap_or_else(|| hint(HINT, t.text_muted)))
+            }
+            (_, _, None) => row.child(hint(NO_BAND_HINT, t.text_muted)),
         };
-        let (Some((index, band)), Some(state)) = (model.selected_band(), model.state()) else {
-            return row.child(hint(NO_BAND_HINT, t.text_muted));
-        };
-        let dot = || div().text_color(t.neutral.s700).child("·");
-        let values = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(t.space.s8)
-            .text_spec(t.role(TextRole::MonoValue))
-            .whitespace_nowrap()
-            .child(
-                div()
-                    .text_color(t.accent)
-                    .child(format!("Band {}", index + 1)),
-            )
-            .child(dot())
-            .child(band.band_type.abbrev())
-            .child(dot())
-            .child(format::freq(band.freq))
-            .when(uses_gain(band.band_type), |row| {
-                row.child(dot()).child(
-                    div()
-                        .text_color(t.sign_color(band.gain_db))
-                        .child(format::gain(band.gain_db)),
-                )
-            })
-            .child(dot())
-            .child(format!("Q {}", format::q(band.q)))
-            .when(state.channels >= 2, |row| {
-                let tag = labels::channel_tag(band.channels, &state.channel_layout, state.channels);
-                row.child(dot())
-                    .child(div().text_color(t.text_muted).child(tag))
-            })
-            .when(!band.enabled, |row| {
-                row.child(dot())
-                    .child(div().text_color(t.text_muted).child("bypassed"))
-            });
-        let lock = model.axis_lock().filter(|lock| lock.band == index);
-        let hint = match lock.map(|lock| lock.held) {
-            Some(Axis::Frequency) => hint("Frequency locked · drag changes gain only", t.highlight),
-            Some(Axis::Gain) => hint("Gain locked · drag changes frequency only", t.highlight),
-            None => hint(HINT, t.text_muted),
-        };
-        row.child(values).child(hint)
+        row.children(zoom).children(self.tour_button(cx))
     }
 }
 
 impl Render for Graph {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fill = StyleRefinement::default()
             .absolute()
             .top_0()
             .left_0()
             .size_full();
+        // A low window gives the line under the plot to the curve.
+        let low = WindowClass::of(window, cx).height == HeightClass::Low;
+        let t = cx.theme().clone();
         div()
             .debug_selector(|| "equalize-graph".into())
             .size_full()
@@ -1916,10 +1982,13 @@ impl Render for Graph {
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    .when(!low, |plot| {
+                        plot.border_b(t.size.border).border_color(t.border)
+                    })
                     .child(self.spectrum.clone())
                     .child(self.plot.clone().cached(fill)),
             )
-            .child(self.readout(cx))
+            .children((!low).then(|| self.readout(cx)))
     }
 }
 
