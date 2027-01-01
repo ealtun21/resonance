@@ -1988,9 +1988,7 @@ fn a_mouse_press_brings_the_keyboard_along(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn keys_and_the_wheel_leave_a_value_beyond_the_range_unless_they_lead_back(
-    cx: &mut TestAppContext,
-) {
+fn keys_and_the_wheel_step_a_value_beyond_the_range_back_from_where_it_is(cx: &mut TestAppContext) {
     let (host, cx) = pair(cx, 0.0, ValueRange::new(-8.0, 8.0, 0.5), Fill::FromZero);
     for control in ["slider", "number"] {
         let at = center(cx, control);
@@ -2008,8 +2006,10 @@ fn keys_and_the_wheel_leave_a_value_beyond_the_range_unless_they_lead_back(
             );
         });
         cx.simulate_keystrokes("down down");
+        wheel(cx, at, -NOTCH);
         host.read_with(cx, |host, _| {
-            assert_eq!(host.state.gesture.changes, vec![8.0, 7.5], "{control}");
+            let changes = &host.state.gesture.changes;
+            assert_eq!(changes, &vec![11.5, 11.0, 10.5], "{control}");
         });
     }
 }

@@ -204,11 +204,13 @@ impl ValueRange {
         along_direction(origin, self.snap(self.clamp(origin) + by), by)
     }
 
-    /// `value` moved by `steps` steps. One that lies beyond the range moves only toward it.
+    /// `value` moved by `steps` steps. One that lies beyond the range moves only toward it,
+    /// and from where it is: the range reaches as far as the value.
     pub(crate) fn stepped(self, value: f64, steps: f64, step: Step) -> f64 {
         let size = self.size(step);
-        let to = self.clamp(snap_to(value + steps * size, size));
-        along_direction(value, to, steps)
+        let to = snap_to(value + steps * size, size);
+        let within = to.clamp(self.min.min(value), self.max.max(value));
+        along_direction(value, within, steps)
     }
 
     /// Where a key moves `value` to; `None` for keys a slider does not use.
@@ -1109,17 +1111,22 @@ mod tests {
     }
 
     #[test]
-    fn a_key_never_moves_a_value_beyond_the_range_against_its_direction() {
+    fn a_key_moves_a_value_beyond_the_range_by_its_step_and_only_back() {
+        // A step that would pass the other end stops there.
+        let short = ValueRange::new(0.0, 5.0, 1.0);
+        assert_eq!(short.key_target("pagedown", 7.0, Step::Coarse), Some(0.0));
         for step in [Step::Coarse, Step::Fine] {
+            let size = GAIN.size(step);
+            let target = |key, value| GAIN.key_target(key, value, step).unwrap();
             for key in ["up", "right", "pageup", "end"] {
                 assert_eq!(GAIN.key_target(key, 15.0, step), Some(15.0), "{key}");
             }
-            for key in ["down", "left", "pagedown"] {
-                assert_eq!(GAIN.key_target(key, 15.0, step), Some(12.0), "{key}");
+            for (key, steps) in [("down", 1.0), ("left", 1.0), ("pagedown", PAGE_STEPS)] {
+                assert!(close(target(key, 15.0), 15.0 - steps * size), "{key}");
                 assert_eq!(GAIN.key_target(key, -15.0, step), Some(-15.0), "{key}");
             }
-            for key in ["up", "right", "pageup"] {
-                assert_eq!(GAIN.key_target(key, -15.0, step), Some(-12.0), "{key}");
+            for (key, steps) in [("up", 1.0), ("right", 1.0), ("pageup", PAGE_STEPS)] {
+                assert!(close(target(key, -15.0), -15.0 + steps * size), "{key}");
             }
             assert_eq!(GAIN.key_target("home", -15.0, step), Some(-15.0));
             assert_eq!(GAIN.key_target("home", 15.0, step), Some(-12.0));
