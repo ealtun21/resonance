@@ -12,7 +12,7 @@ use gpui::{
 
 use super::slider::{Gesture, Step, ValueRange, Wheel, differs, is_combination, on_leave};
 use super::{TextInput, TextInputState, focus_handle, focus_ring};
-use crate::theme::{ActiveTheme, TextRole, TextStyleExt};
+use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt};
 
 /// Whether a formatted number carries a plus sign.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -94,10 +94,22 @@ impl NumberState {
     }
 }
 
+/// How much of its box a number field draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Frame {
+    /// A field on its own: 32 high, always a border and a fill.
+    #[default]
+    Field,
+    /// A cell of a table: 28 high; border and fill come with the pointer or the focus.
+    Quiet,
+    /// The same cell with its border and fill shown: it is in the selected row.
+    QuietFramed,
+}
+
 type Format = Rc<dyn Fn(f64) -> String>;
 type Parse = Rc<dyn Fn(&str) -> Option<f64>>;
 
-/// A 28 px mono value box: "41 Hz", "+4.7 dB", "0.55".
+/// A 32 px mono value box: "41 Hz", "+4.7 dB", "0.55".
 ///
 /// Drag sideways to change, wheel or arrows to step (Shift for fine), double click or
 /// Enter to type. Enter and Tab commit what was typed, Escape drops it.
@@ -114,6 +126,7 @@ pub(crate) struct NumberField {
     speed: Option<f64>,
     min_width: Option<Pixels>,
     label: Option<SharedString>,
+    frame: Frame,
     disabled: bool,
     focus: Option<FocusHandle>,
     gesture: Gesture,
@@ -133,6 +146,7 @@ impl NumberField {
             speed: None,
             min_width: None,
             label: None,
+            frame: Frame::default(),
             disabled: false,
             focus: None,
             gesture: Gesture {
@@ -203,6 +217,24 @@ impl NumberField {
     #[must_use]
     pub(crate) fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// A cell of a table: 28 high, and without border or fill until it is hovered, focused
+    /// or typed into.
+    #[must_use]
+    pub(crate) const fn quiet(mut self) -> Self {
+        self.frame = Frame::Quiet;
+        self
+    }
+
+    /// Shows the border and fill of a [`quiet`](Self::quiet) field all the time: its row
+    /// is the selected one.
+    #[must_use]
+    pub(crate) const fn framed(mut self) -> Self {
+        if matches!(self.frame, Frame::Quiet) {
+            self.frame = Frame::QuietFramed;
+        }
         self
     }
 
@@ -416,6 +448,15 @@ impl RenderOnce for NumberField {
             Sign::Negative => t.text,
         };
         let radius = t.radius.control;
+        let (height, boxed) = match self.frame {
+            Frame::Field => (t.size.icon_button, true),
+            Frame::Quiet => (
+                ControlSize::H28.height(t),
+                editing || focus.is_focused(window),
+            ),
+            Frame::QuietFramed => (ControlSize::H28.height(t), true),
+        };
+        let well = t.well;
         let field = div()
             .id(self.id)
             .relative()
@@ -423,13 +464,19 @@ impl RenderOnce for NumberField {
             .flex_none()
             .items_center()
             .justify_center()
-            .h(t.size.icon_button)
+            .h(height)
             .px(t.space.s8)
             .when_some(self.min_width, Styled::min_w)
             .rounded(radius)
-            .bg(t.well)
+            .when(boxed, |field| field.bg(well))
             .border(t.size.border)
-            .border_color(if editing { t.accent } else { t.border })
+            .border_color(if editing {
+                t.accent
+            } else if boxed {
+                t.border
+            } else {
+                t.border.alpha(0.0)
+            })
             .text_spec(t.role(TextRole::MonoValue))
             .text_color(self.color.unwrap_or(color))
             .whitespace_nowrap()
@@ -513,7 +560,7 @@ impl RenderOnce for NumberField {
         let speed = self.speed.unwrap_or_else(|| range.step());
         field
             .track_focus(&focus)
-            .hover(|s| s.border_color(hover))
+            .hover(|s| s.border_color(hover).bg(well))
             .on_key_down({
                 let (state, gesture, number) = (state.clone(), gesture.clone(), number.clone());
                 move |event: &KeyDownEvent, window, cx| {

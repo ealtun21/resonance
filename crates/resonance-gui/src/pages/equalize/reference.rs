@@ -14,7 +14,7 @@ use crate::dialogs::customize::Customizer;
 use crate::icons::Icon;
 use crate::kit::{
     Align, Button, Dialog, DialogAction, IconButton, Kicker, Menu, MenuItem, Pill, Popover,
-    PopoverState, Select, SelectItem, SelectStyle, TextInput, TextInputState, dialog, with_tooltip,
+    PopoverState, Select, SelectItem, TextInput, TextInputState, dialog, with_tooltip,
 };
 use crate::model::browser::Purpose;
 use crate::model::event::Changes;
@@ -266,7 +266,6 @@ impl ReferenceBar {
         };
         let first_added = options.iter().position(|(label, _)| is_added(label));
         let mut select = Select::new("target", selected)
-            .kind(SelectStyle::Pill)
             .label("Target curve")
             .prefix(if squeeze == Squeeze::None {
                 "Target · "

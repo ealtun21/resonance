@@ -15,7 +15,7 @@ use gpui::{
 use super::{
     Accordion, Button, Checkbox, Dialog, DialogAction, DialogLayer, EmptyState, Fill, FormRow,
     IconButton, ListRow, Menu, MenuItem, MiniPlot, NumberField, Pill, PlotFill, Popover,
-    ScrollArea, SectionHead, Segmented, Select, SelectItem, Series, Slider, TextInput,
+    ScrollArea, SectionHead, Segmented, Select, SelectItem, SelectStyle, Series, Slider, TextInput,
     TextInputState, ToastTone, Toggle, VSlider, ValueRange, VirtualList, dialog,
 };
 use crate::icons::Icon;
@@ -2251,6 +2251,58 @@ fn a_list_row_has_one_of_three_heights(cx: &mut TestAppContext) {
     assert_eq!(height(cx, "plain"), heights.row);
     assert_eq!(height(cx, "meta"), heights.row_two_line);
     assert_eq!(height(cx, "compact"), heights.row_compact);
+}
+
+#[gpui::test]
+fn a_table_cell_is_lower_than_a_field_and_works_like_one(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| 0_usize,
+        |chosen, _, cx| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(marked("field", NumberField::new("field", 1.0, PERCENT)))
+                .child(marked(
+                    "cell",
+                    NumberField::new("cell", 1.0, PERCENT).quiet(),
+                ))
+                .child(marked(
+                    "framed",
+                    NumberField::new("framed", 1.0, PERCENT).quiet().framed(),
+                ))
+                .child(marked(
+                    "select",
+                    Select::new("select", Some(0)).items(["One", "Two"]),
+                ))
+                .child(marked(
+                    "quiet",
+                    Select::new("quiet", Some(*chosen))
+                        .kind(SelectStyle::Quiet)
+                        .items(["One", "Two"])
+                        .on_change(cx.listener(|host, index, _, cx| {
+                            host.state = *index;
+                            cx.notify();
+                        })),
+                ))
+                .into_any_element()
+        },
+    );
+    let (cell, field) = cx.read(|cx| {
+        let t = cx.theme();
+        (ControlSize::H28.height(t), ControlSize::H32.height(t))
+    });
+    let height = |cx: &mut VisualTestContext, what| bounds(cx, what).size.height;
+    assert_eq!((height(cx, "field"), height(cx, "select")), (field, field));
+    assert_eq!((height(cx, "cell"), height(cx, "framed")), (cell, cell));
+    assert_eq!(height(cx, "quiet"), cell);
+    click(cx, "quiet");
+    cx.simulate_keystrokes("down enter");
+    host.read_with(cx, |host, _| assert_eq!(host.state, 1));
 }
 
 #[gpui::test]

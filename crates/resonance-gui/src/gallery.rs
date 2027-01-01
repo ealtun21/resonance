@@ -1433,7 +1433,6 @@ impl Gallery {
             move |_: &mut Window, cx: &mut App| this.update(cx, |this, cx| this.log(what, cx))
         };
         let mut targets = Select::new("target", self.target)
-            .kind(SelectStyle::Pill)
             .label("Headphone")
             .leading_icon(Icon::Headphones)
             .placeholder("Pick a headphone")
@@ -1756,6 +1755,43 @@ impl Gallery {
                 .compact()
                 .last(),
         )
+        .child(
+            SectionHead::new("Table cells")
+                .note("quiet until hovered or focused; the selected row shows them"),
+        )
+        .children([false, true].map(|selected| {
+            let row = usize::from(selected);
+            let cell = |id: &'static str, value: f64, range: ValueRange| {
+                NumberField::new((id, row), value, range)
+                    .quiet()
+                    .when(selected, NumberField::framed)
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(t.space.s4)
+                .h(t.height.row_compact)
+                .px(t.space.s12)
+                .when(selected, |row| row.bg(t.accent_tint(Tint::Hover)))
+                .child(
+                    Select::new(("cell-kind", row), Some(row))
+                        .kind(SelectStyle::Quiet)
+                        .when(selected, Select::framed)
+                        .label("Filter type")
+                        .items(KINDS.map(|(name, _)| name)),
+                )
+                .child(
+                    cell("cell-hz", 105.0, HZ)
+                        .format(hz_text)
+                        .label("Frequency"),
+                )
+                .child(
+                    cell("cell-gain", 4.5, GAIN)
+                        .unit("dB")
+                        .signed()
+                        .label("Gain"),
+                )
+        }))
     }
 
     fn effect(&self, cx: &Context<Self>) -> impl IntoElement + use<> {

@@ -14,8 +14,8 @@ use crate::dialogs::{confirm, file_browser, squig};
 use crate::icons::{Icon, icon};
 use crate::kit::{
     self, Align, Button, Card, EmptyState, IconButton, Kicker, ListRow, Menu, MenuItem, MiniPlot,
-    PlotFill, ScrollArea, SearchBox, Segmented, Select, SelectStyle, Series, Tag, TagTone,
-    TextInput, TextInputState,
+    PlotFill, ScrollArea, SearchBox, Segmented, Select, Series, Tag, TagTone, TextInput,
+    TextInputState,
 };
 use crate::model::actions::DeviceRow;
 use crate::model::browser::{ExportSource, Purpose};
@@ -1027,7 +1027,6 @@ impl Presets {
             )
             .child(
                 Select::new("profile", Some(selected))
-                    .kind(SelectStyle::Pill)
                     .label(format!("Profile for {label}"))
                     .items(items)
                     .flex_1()
