@@ -221,13 +221,13 @@ fn render_footer(app: &App, frame: &mut Frame, area: Rect) {
         extra
     };
     let mut ctx = match app.focus {
-        Panel::Effects => "  •  [←→] intensity".to_string(),
-        Panel::Apps => "  •  [←→] volume  [Space] mute  [A] hide".to_string(),
-        Panel::Sinks => "  •  [←→] volume  [Space] mute  [O] hide".to_string(),
-        Panel::Bands => format!("  •  [a] add  [d] del  [t] type  [L] audition{band_adv}"),
+        Panel::Effects => "[←→] intensity".to_string(),
+        Panel::Apps => "[←→] volume  [Space] mute  [A] hide".to_string(),
+        Panel::Sinks => "[←→] volume  [Space] mute  [O] hide".to_string(),
+        Panel::Bands => format!("[a] add  [d] del  [t] type  [L] audition{band_adv}"),
         Panel::Graph => {
             format!(
-                "  •  drag node: [↑↓] gain  [←→] freq  [ ][ ] select  [a/d/t] band  [L] audition{band_adv}"
+                "drag node: [↑↓] gain  [←→] freq  [ ][ ] select  [a/d/t] band  [L] audition{band_adv}"
             )
         }
     };
@@ -238,11 +238,47 @@ fn render_footer(app: &App, frame: &mut Frame, area: Rect) {
     if app.show_ch() {
         ctx.push_str("  [w] swap L/R");
     }
-    let line = Line::from(vec![
-        Span::styled(format!(" {common}"), Style::default().fg(Color::DarkGray)),
-        Span::styled(ctx, Style::default().fg(Color::Cyan)),
-    ]);
-    frame.render_widget(Paragraph::new(line), area);
+    let (common, ctx) = fit_hints(&common, &ctx, usize::from(area.width));
+    let mut spans = vec![Span::styled(
+        format!(" {common}"),
+        Style::default().fg(Color::DarkGray),
+    )];
+    if !ctx.is_empty() {
+        spans.push(Span::styled(
+            format!("  •  {ctx}"),
+            Style::default().fg(Color::Cyan),
+        ));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// The footer hints that fit `width` whole: the common ones, then the focused panel's, in their
+/// order up to the first that does not fit. `[?] help` stays at every width. Hints are two
+/// spaces apart in both strings.
+fn fit_hints(common: &str, panel: &str, width: usize) -> (String, String) {
+    const HELP: &str = "[?] help";
+    // A hint costs its text and the gap before it. The line's one-space lead makes the first
+    // gap one shorter, and the bullet before the panel's hints makes that gap three longer.
+    let cost = |hint: &str| hint.chars().count() + 2;
+    let mut room = (width + 1).saturating_sub(cost(HELP));
+    let mut fits = |hint: &str, bullet: usize| {
+        if hint == HELP {
+            return true;
+        }
+        let need = cost(hint) + bullet;
+        let ok = need <= room;
+        // No room is left after the first miss, so nothing later jumps the queue.
+        room = if ok { room - need } else { 0 };
+        ok
+    };
+    let common: Vec<&str> = common.split("  ").filter(|hint| fits(hint, 0)).collect();
+    let panel: Vec<&str> = panel
+        .split("  ")
+        .enumerate()
+        .filter(|(i, hint)| fits(hint, if *i == 0 { 3 } else { 0 }))
+        .map(|(_, hint)| hint)
+        .collect();
+    (common.join("  "), panel.join("  "))
 }
 
 // ── Status bar ────────────────────────────────────────────────────────────
@@ -3141,6 +3177,58 @@ mod tests {
             assert!(shown.iter().all(|label| known.contains(label)), "{shown:?}");
             assert_eq!(shown.first(), Some(&"20"), "width {w}");
             assert_eq!(shown.last(), Some(&"20k"), "width {w}");
+        }
+    }
+
+    #[test]
+    fn footer_hints_fit_whole_and_help_always_stays() {
+        let common = "[Tab] focus  [↑↓] select  [?] help  [q] quit";
+        let panel = "[←→] intensity  [x] more";
+        let fit = |width| {
+            let (common, panel) = fit_hints(common, panel, width);
+            if panel.is_empty() {
+                format!(" {common}")
+            } else {
+                format!(" {common}  •  {panel}")
+            }
+        };
+        let full = format!(" {common}  •  {panel}");
+        let width = full.chars().count();
+        assert_eq!(fit(width), full);
+        // One cell short: the last hint goes whole.
+        assert_eq!(fit(width - 1), format!(" {common}  •  [←→] intensity"));
+        // A hint that does not fit ends the row: nothing after it moves up, except help.
+        assert_eq!(fit(22), " [Tab] focus  [?] help");
+        assert_eq!(fit(21), " [?] help");
+        assert_eq!(fit(3), " [?] help");
+    }
+
+    #[test]
+    fn narrow_footer_keeps_help_and_cuts_no_hint() {
+        let mut app = App::new();
+        app.state = Some(fixture(2));
+        let footer = |w: u16| {
+            render_to_text(&app, w, 44)
+                .lines()
+                .last()
+                .unwrap()
+                .to_string()
+        };
+        let hints = |row: &str| -> Vec<String> {
+            row.split("  ")
+                .map(|hint| hint.trim().to_string())
+                .filter(|hint| !hint.is_empty())
+                .collect()
+        };
+        let all = hints(&footer(400));
+        assert!(all.iter().any(|hint| hint == "[q] quit"), "{all:?}");
+        for w in [30, 60, 80, 100, 120, 149] {
+            let shown = hints(&footer(w));
+            assert!(shown.iter().any(|hint| hint == "[?] help"), "width {w}");
+            assert!(
+                shown.iter().all(|hint| all.contains(hint)),
+                "cut hint at width {w}: {shown:?}"
+            );
         }
     }
 
