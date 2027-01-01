@@ -270,6 +270,16 @@ fn every_match_can_be_reached(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_list_that_did_not_come_is_not_a_model_that_is_missing(cx: &mut TestAppContext) {
+    let (app, _, cx) = open(cx, TuneTab::ForMe);
+    click(cx, "headphone-search");
+    cx.simulate_input("acme");
+    assert!(shown(cx, "suggestions") && shown(cx, "list-not-loaded"));
+    hear_catalogue(&app, &["Nova Open 7"], cx);
+    assert!(shown(cx, "suggestions") && !shown(cx, "list-not-loaded"));
+}
+
+#[gpui::test]
 fn the_shortcut_buttons_lead_to_their_pages(cx: &mut TestAppContext) {
     let (app, _, cx) = open(cx, TuneTab::ForMe);
     click(cx, "import-preset");

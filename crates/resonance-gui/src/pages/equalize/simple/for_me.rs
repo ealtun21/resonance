@@ -659,8 +659,8 @@ impl Simple {
     fn no_suggestions(&self, cx: &Context<Self>) -> AnyElement {
         let t = cx.theme();
         let reference = self.app.read(cx).reference();
-        let loading =
-            reference.is_downloading() && reference.catalogue().is_none_or(|c| c.models.is_empty());
+        let unknown = reference.catalogue().is_none_or(|c| c.models.is_empty());
+        let loading = unknown && reference.is_downloading();
         let line = div()
             .flex()
             .items_center()
@@ -671,6 +671,10 @@ impl Simple {
         if loading {
             line.child(Spinner::new())
                 .child("Loading the headphone list…")
+        } else if unknown {
+            // The list is asked for with the first letter: it did not come.
+            line.debug_selector(|| "list-not-loaded".into())
+                .child("The headphone list is not loaded. Press Enter to look for your model.")
         } else {
             line.child("Not in this list. Press Enter to see where else to look.")
         }
