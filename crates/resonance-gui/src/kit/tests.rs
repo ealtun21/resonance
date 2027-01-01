@@ -497,6 +497,30 @@ fn text_input_edits_selects_and_reports(cx: &mut TestAppContext) {
     cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
     cx.simulate_input("z");
     assert_eq!(text(cx, &second), "z");
+
+    // Text offered to be typed over stays selected through the first click into its field.
+    let offer = |cx: &mut VisualTestContext| {
+        first.update_in(cx, |input, window, cx| {
+            input.set_text("last search", cx);
+            input.offer(cx);
+            input.focus(window, cx);
+        });
+    };
+    offer(cx);
+    click(cx, "first");
+    cx.simulate_input("n");
+    assert_eq!(text(cx, &first), "n");
+    // The second click puts the caret, as every click does once something was typed.
+    offer(cx);
+    click(cx, "first");
+    click(cx, "first");
+    cx.simulate_input("n");
+    assert_eq!(text(cx, &first).len(), "last search".len() + 1);
+    offer(cx);
+    cx.simulate_input("new");
+    click(cx, "first");
+    cx.simulate_input("!");
+    assert_eq!(text(cx, &first).len(), 4);
 }
 
 #[derive(Default)]

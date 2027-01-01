@@ -507,7 +507,7 @@ impl SquigBrowser {
         if let Some(LastQuery(query)) = cx.try_global().cloned() {
             browser.search.update(cx, |search, cx| {
                 search.set_text(query, cx);
-                search.select_all(cx);
+                search.offer(cx);
             });
         }
         let items = browser.matching(cx);
@@ -699,7 +699,7 @@ impl Render for SquigBrowser {
 pub(super) mod tests {
     use std::sync::mpsc::Receiver;
 
-    use gpui::{TestAppContext, VisualTestContext, px, size};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px, size};
     use resonance_ipc::curve::RefCurve;
     use resonance_reference::download::{
         Catalog, DlCmd, DlEvent, Fetched, ModelEntry, SourceMeta, TargetEntry,
@@ -837,6 +837,12 @@ pub(super) mod tests {
         });
         cx.run_until_parked();
         assert!(testing::shown(cx, "no-results"), "the search is kept");
+        // It is there to be typed over, also by someone who clicks into the field first.
+        let row = testing::bounds(cx, "refresh").center().y;
+        let field = testing::bounds(cx, "download-status").left() + px(60.0);
+        cx.simulate_click(point(field, row), Modifiers::none());
+        cx.simulate_input("hd 6");
+        assert!(testing::shown(cx, "result-1") && !testing::shown(cx, "no-results"));
     }
 
     #[gpui::test]

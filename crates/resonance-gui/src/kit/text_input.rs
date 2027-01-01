@@ -216,6 +216,8 @@ pub(crate) struct TextInputState {
     scroll: Pixels,
     selecting: bool,
     select_on_focus: bool,
+    /// The whole text was offered to be typed over, and no click has come since.
+    offered: bool,
     blink_from: Instant,
     /// Set by the element on every render.
     handlers: Handlers,
@@ -245,6 +247,7 @@ impl TextInputState {
             scroll: Pixels::ZERO,
             selecting: false,
             select_on_focus: false,
+            offered: false,
             blink_from: Instant::now(),
             handlers: Handlers::default(),
             entered: false,
@@ -283,6 +286,14 @@ impl TextInputState {
         self.selected = 0..self.text.len();
         self.reversed = false;
         self.touch(cx);
+    }
+
+    /// Select the text for the user to type over, as a remembered search is. The first click
+    /// into the field then leaves it selected, like the click that gives a
+    /// [`TextInput::select_on_focus`] field the focus; the next one puts the caret.
+    pub(crate) fn offer(&mut self, cx: &mut Context<Self>) {
+        self.select_all(cx);
+        self.offered = true;
     }
 
     /// Moves keyboard focus into the field.
@@ -503,6 +514,10 @@ impl TextInputState {
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.select_on_focus && !self.focus.is_focused(window) {
             // The first click picks the field up whole; `focused` selects it.
+            return;
+        }
+        // So does the first click on offered text that is still selected.
+        if std::mem::take(&mut self.offered) && self.selected == (0..self.text.len()) {
             return;
         }
         let at = self.index_at(event.position);

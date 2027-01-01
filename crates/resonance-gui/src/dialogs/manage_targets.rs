@@ -173,7 +173,7 @@ impl ManageTargets {
             ] {
                 search.update(cx, |search, cx| {
                     search.set_text(text, cx);
-                    search.select_all(cx);
+                    search.offer(cx);
                 });
             }
         }
