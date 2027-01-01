@@ -386,11 +386,8 @@ fn curves_of(
                     .rev()
                     .map(|(key, p)| series(key, p)),
             );
-            // With one result the EQ itself stays in view, as its nodes do.
-            if channels == Channels::Combined {
-                out.lines.push((Line::Eq, combined));
-                out.legend.push((Line::Eq, "EQ".into()));
-            }
+            // The result stands for the EQ here. The EQ's own curve sits at another level than
+            // the levelled curves around it, so it would only look like a result that is off.
         }
         (None, Channels::Combined) => out.lines.push((Line::Eq, combined)),
         (None, Channels::PerChannel { count, .. }) => {
@@ -875,7 +872,6 @@ struct Plot {
     /// Whether the first press of the current run of clicks was on the bare plot.
     clicks_began_here: bool,
     hover: Option<usize>,
-    eq_hidden: bool,
     /// The model changed since `curves` was computed.
     stale: bool,
     curves: Curves,
@@ -925,7 +921,6 @@ impl Plot {
             dragged_among: Vec::new(),
             clicks_began_here: false,
             hover: None,
-            eq_hidden: false,
             stale: true,
             curves: Curves::default(),
             revision: 0,
@@ -974,7 +969,8 @@ impl Plot {
 
     fn is_hidden(&self, line: Line, cx: &App) -> bool {
         match line {
-            Line::Eq => self.eq_hidden,
+            // The plain EQ curve has no legend row to bring it back with.
+            Line::Eq => false,
             Line::Series(key) => self.app.read(cx).reference().is_series_hidden(key),
         }
     }
@@ -988,10 +984,7 @@ impl Plot {
 
     fn toggle(&mut self, line: Line, cx: &mut Context<Self>) {
         match line {
-            Line::Eq => {
-                self.eq_hidden = !self.eq_hidden;
-                cx.notify();
-            }
+            Line::Eq => {}
             Line::Series(key) => self
                 .app
                 .update(cx, |session| session.reference_mut().toggle_series(key)),

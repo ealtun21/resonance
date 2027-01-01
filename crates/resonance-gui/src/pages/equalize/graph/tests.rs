@@ -225,7 +225,7 @@ fn one_curve_for_the_eq_or_one_per_channel() {
 }
 
 #[test]
-fn the_reference_adds_its_curves_under_the_eq() {
+fn the_reference_shows_the_result_in_place_of_the_eq() {
     let mut session = Session::sample();
     session.reference_mut().apply_demo();
     let shown = curves(&session, ViewRange::FULL);
@@ -235,17 +235,13 @@ fn the_reference_adds_its_curves_under_the_eq() {
         [
             series(SeriesKey::Target),
             series(SeriesKey::Measured),
-            series(SeriesKey::Result),
-            Line::Eq
+            series(SeriesKey::Result)
         ]
     );
     assert!(!shown.bounds.is_empty());
-    assert_eq!(
-        shown.legend.last(),
-        Some(&(Line::Eq, SharedString::from("EQ")))
-    );
+    assert!(shown.legend.iter().all(|row| row.0 != Line::Eq));
 
-    // With a result per channel the plain EQ curve would be one line too many.
+    // Nor with a result per channel.
     session.set_mode(UiMode::Advanced);
     let split = curves(&session, ViewRange::FULL);
     assert!(!lines(&split).contains(&Line::Eq));
@@ -712,16 +708,13 @@ fn the_legend_shows_and_hides_curves(cx: &mut TestAppContext) {
         rows.first().map(|row| row.0),
         Some(Line::Series(SeriesKey::Result))
     );
-    assert_eq!(rows.len(), 5);
+    assert_eq!(rows.len(), 4);
 
     click(bench.cx, "legend-0");
     assert!(hidden(&bench, SeriesKey::Result));
     click(bench.cx, "legend-0");
     assert!(!hidden(&bench, SeriesKey::Result));
 
-    // The EQ curve is the graph's own.
-    click(bench.cx, "legend-4");
-    assert!(bench.plot.read_with(bench.cx, |plot, _| plot.eq_hidden));
     // A click on the legend is not a click on the plot under it.
     assert_eq!(bench.selected(), Some(0));
 }
