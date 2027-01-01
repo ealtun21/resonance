@@ -40,6 +40,9 @@ pub(crate) fn hidden(program: &str) -> Command {
 /// a child null handles of its own, but Windows still hands it every inheritable handle of the
 /// launcher, and a redirected output (`resonance daemon start > log`) is one: the file stayed
 /// locked, and a capturing caller waited, for as long as the detached child lived.
+// shortcut: only the standard handles, so an inheritable handle the launcher got from its own
+// parent (the log of a script that calls it) still reaches the child; use
+// `CommandExt::inherit_handles(false)` once it is stable (rust-lang/rust#146407).
 #[expect(unsafe_code, reason = "the inherit flag of a handle is Win32 FFI")]
 pub(crate) fn keep_std_handles() {
     use std::os::windows::io::AsRawHandle;

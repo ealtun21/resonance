@@ -233,9 +233,10 @@ Things to know:
   ticked, or the equalizer is off after a restart until you open Resonance.
 - **Protected audio.** Some applications that play protected (DRM) audio may
   go silent while Resonance is installed.
-- **New playback devices.** The daemon looks for new playback devices every
-  two seconds and tries to attach the APO to each one. If a new device stays
-  unprocessed, see [Troubleshooting](Troubleshooting#windows).
+- **New playback devices.** A device added after the install plays without
+  the equalizer until it is set up. The app says so in its status bar and
+  offers **Set up…**, which asks Windows for administrator rights once per
+  device. See [Troubleshooting](Troubleshooting#windows).
 - **Updating.** Run the new `resonance-setup.exe` over the old install. It
   closes the running Resonance programs first.
 

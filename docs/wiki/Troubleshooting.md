@@ -115,10 +115,14 @@ only).
   audio may go silent while the unsigned APO is installed. Uninstalling
   Resonance restores the audio settings.
 - **No effect on one playback device.** The APO has to be attached to each
-  playback device. The installer attaches it to the devices that exist at that
-  time, and the daemon tries to attach it to devices that appear later; its
-  log then has a line `APO auto-attach`. If a device stays unprocessed, run
-  `resonance-setup.exe` again.
+  playback device, and that needs administrator rights. The installer attaches
+  it to the devices that exist at that time. For a device that appears later,
+  the app shows "The equalizer is not set up for this output" in its status
+  bar while that device plays: click **Set up…** and answer Yes to the prompt
+  from Windows, which names Windows PowerShell because a script of Resonance
+  does the work. All sound cuts out for a moment while Windows restarts its
+  audio service. Without the app, run `resonance-setup.exe` again. The daemon
+  log has a line `APO auto-attach` for each such device.
 - **No effect at all.** Check that the daemon runs (`resonance status`) and
   that power is on. Then look at the logs below.
 - **`resonance` is not recognized in a terminal.** The installer does not add

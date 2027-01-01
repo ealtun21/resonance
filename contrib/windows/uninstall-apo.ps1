@@ -55,6 +55,11 @@ if (Test-Path $backupRoot) {
   }
   Remove-Item -Recurse -Force $backupRoot -EA SilentlyContinue
 }
+# The backup was all there is under the product's key: an empty key does not stay behind.
+$productKey = Get-Item (Split-Path $backupRoot) -EA SilentlyContinue
+if ($productKey -and $productKey.SubKeyCount -eq 0 -and $productKey.ValueCount -eq 0) {
+  Remove-Item -Force $productKey.PSPath -EA SilentlyContinue
+}
 
 # unregister COM class + APO catalog
 Remove-Item -Recurse -Force "HKLM:\SOFTWARE\Classes\CLSID\$clsid" -EA SilentlyContinue
