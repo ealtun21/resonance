@@ -69,7 +69,7 @@ pub(crate) use display::{
     Badge, Card, Chip, Divider, EmptyState, Field, FormRow, Kicker, Meter, ProgressBar,
     SectionHead, Spinner, Tag, TagTone,
 };
-pub(crate) use list::{Accordion, ListRow, VirtualList};
+pub(crate) use list::{Accordion, ListRow, SliderRow, VirtualList};
 pub(crate) use menu::{Menu, MenuItem};
 pub(crate) use number::{NumberField, Sign, format_number, parse_number};
 pub(crate) use plot::{MiniPlot, PlotFill, Series};

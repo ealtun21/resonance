@@ -243,6 +243,274 @@ impl RenderOnce for ListRow {
     }
 }
 
+/// A row that sets one value: a leading slot, an icon, the name with its tags, the slider,
+/// the value, a trailing slot, and an optional quiet line under the name.
+///
+/// The name gets its first 180 px, then the slider grows from 160 to 360, then the name
+/// takes the rest. The row is 44 high, 32 when [`compact`](Self::compact), and higher by
+/// its second line. Effects, volumes and levels are all rows of this kind, so their
+/// columns line up.
+#[derive(IntoElement)]
+pub(crate) struct SliderRow {
+    id: ElementId,
+    name: SharedString,
+    name_slot: Option<AnyElement>,
+    leading: Option<AnyElement>,
+    icon: Option<Icon>,
+    tags: Vec<AnyElement>,
+    slider: Option<AnyElement>,
+    value: Option<SharedString>,
+    trailing: Vec<AnyElement>,
+    note: Option<SharedString>,
+    muted: bool,
+    current: bool,
+    compact: bool,
+    last: bool,
+}
+
+impl SliderRow {
+    /// `name` is drawn, cut with an ellipsis when it is too long, and read out.
+    pub(crate) fn new(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            name_slot: None,
+            leading: None,
+            icon: None,
+            tags: Vec::new(),
+            slider: None,
+            value: None,
+            trailing: Vec::new(),
+            note: None,
+            muted: false,
+            current: false,
+            compact: false,
+            last: false,
+        }
+    }
+
+    /// What leads the row, before the icon: the switch of an effect.
+    #[must_use]
+    pub(crate) fn leading(mut self, element: impl IntoElement) -> Self {
+        self.leading = Some(element.into_any_element());
+        self
+    }
+
+    #[must_use]
+    pub(crate) const fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Draws `element` in the name's place: the output picker of the master row.
+    #[must_use]
+    pub(crate) fn name_slot(mut self, element: impl IntoElement) -> Self {
+        self.name_slot = Some(element.into_any_element());
+        self
+    }
+
+    /// Adds a tag after the name.
+    #[must_use]
+    pub(crate) fn tag(mut self, element: impl IntoElement) -> Self {
+        self.tags.push(element.into_any_element());
+        self
+    }
+
+    /// The slider, or what stands in its place: a meter, a segmented switch, a sentence.
+    #[must_use]
+    pub(crate) fn slider(mut self, element: impl IntoElement) -> Self {
+        self.slider = Some(element.into_any_element());
+        self
+    }
+
+    /// The readout after the slider, right-aligned in its own column: "100%", "−12 dB".
+    #[must_use]
+    pub(crate) fn value(mut self, value: impl Into<SharedString>) -> Self {
+        self.value = Some(value.into());
+        self
+    }
+
+    /// Adds an element at the row's end: the mute button, the button that opens details.
+    #[must_use]
+    pub(crate) fn trailing(mut self, element: impl IntoElement) -> Self {
+        self.trailing.push(element.into_any_element());
+        self
+    }
+
+    /// A quiet line under the row, from the name's left edge. It may wrap.
+    #[must_use]
+    pub(crate) fn note(mut self, note: impl Into<SharedString>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+
+    /// Greyed name, icon and value: the thing is muted or switched off.
+    #[must_use]
+    pub(crate) const fn muted(mut self) -> Self {
+        self.muted = true;
+        self
+    }
+
+    /// The row whose details are shown: tinted fill and an accent mark.
+    #[must_use]
+    pub(crate) const fn current(mut self) -> Self {
+        self.current = true;
+        self
+    }
+
+    /// A dense row, 32 high: a level under the row it belongs to.
+    #[must_use]
+    pub(crate) const fn compact(mut self) -> Self {
+        self.compact = true;
+        self
+    }
+
+    /// No line under the row: it is the last one of its list.
+    #[must_use]
+    pub(crate) const fn last(mut self) -> Self {
+        self.last = true;
+        self
+    }
+}
+
+impl RenderOnce for SliderRow {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.theme();
+        let height = if self.compact {
+            t.height.row_compact
+        } else {
+            t.height.row
+        };
+        let (name_color, quiet) = if self.muted {
+            (t.text_muted, t.text_muted)
+        } else {
+            (t.text, t.text_secondary)
+        };
+        let lead = (self.leading.is_some() || self.icon.is_some()).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(t.space.s12)
+                .h(height)
+                .children(self.leading)
+                .children(
+                    self.icon
+                        .map(|glyph| icon(glyph).size(t.size.icon_nav).color(quiet)),
+                )
+        });
+        let name = match self.name_slot {
+            Some(slot) => div().min_w_0().child(slot),
+            None => div().min_w_0().child(
+                cut_off("name", self.name.clone(), cx)
+                    .text_spec(t.role(TextRole::RowTitle))
+                    .text_color(name_color),
+            ),
+        };
+        let line = div()
+            .flex()
+            .items_center()
+            .h(height)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t.space.s8)
+                    // First to its width, then the slider to its longest, then the rest.
+                    .flex_grow(1.0)
+                    .flex_shrink(1.0)
+                    .flex_basis(t.size.name_w)
+                    .min_w_0()
+                    .child(name)
+                    .children(self.tags),
+            )
+            .children(self.slider.map(|slider| {
+                div()
+                    .ml(t.space.s16)
+                    .flex_grow(1000.0)
+                    .flex_shrink(1.0)
+                    .flex_basis(t.size.slider_min_w)
+                    .min_w_0()
+                    .max_w(t.size.slider_max_w)
+                    .child(slider)
+            }))
+            .children(self.value.map(|value| {
+                div()
+                    .flex_none()
+                    .ml(t.space.s12)
+                    .w(t.size.value_w)
+                    .text_right()
+                    .whitespace_nowrap()
+                    .text_spec(t.role(TextRole::MonoValue))
+                    .text_color(name_color)
+                    .child(value)
+            }))
+            .children((!self.trailing.is_empty()).then(|| {
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(t.space.s4)
+                    .ml(t.space.s8)
+                    .children(self.trailing)
+            }));
+        let note = self.note.map(|note| {
+            div()
+                .mt(t.space.s2)
+                .pb(t.space.s12)
+                .max_w(t.size.prose_max_w)
+                .text_spec(t.role(TextRole::Help))
+                .child(note)
+        });
+        div()
+            .id(self.id)
+            .relative()
+            .w_full()
+            .flex()
+            .flex_none()
+            .items_start()
+            .gap(t.space.s12)
+            .px(t.space.s12)
+            .when(self.current, |row| row.bg(t.accent_tint(Tint::Hover)))
+            .role(Role::ListItem)
+            .aria_label(self.name)
+            .aria_selected(self.current)
+            .when(self.current, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(t.size.rail_mark)
+                        .bg(t.accent),
+                )
+            })
+            // Drawn over the row's lower edge, so that it adds nothing to the height.
+            .when(!self.last, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(t.size.border)
+                        .bg(t.border),
+                )
+            })
+            .children(lead)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(line)
+                    .children(note),
+            )
+    }
+}
+
 /// A head row with a caret that shows or hides a body under it.
 #[derive(IntoElement)]
 pub(crate) struct Accordion {

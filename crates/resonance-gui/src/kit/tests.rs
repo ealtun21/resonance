@@ -15,8 +15,8 @@ use gpui::{
 use super::{
     Accordion, Button, Checkbox, Dialog, DialogAction, DialogLayer, EmptyState, Fill, FormRow,
     IconButton, ListRow, Menu, MenuItem, MiniPlot, NumberField, Pill, PlotFill, Popover,
-    ScrollArea, SectionHead, Segmented, Select, SelectItem, SelectStyle, Series, Slider, TextInput,
-    TextInputState, ToastTone, Toggle, VSlider, ValueRange, VirtualList, dialog,
+    ScrollArea, SectionHead, Segmented, Select, SelectItem, SelectStyle, Series, Slider, SliderRow,
+    TextInput, TextInputState, ToastTone, Toggle, VSlider, ValueRange, VirtualList, dialog,
 };
 use crate::icons::Icon;
 use crate::theme::{self, ActiveTheme, ControlSize, Theme};
@@ -2358,6 +2358,73 @@ fn controls_of_one_size_are_one_height(cx: &mut TestAppContext) {
         assert_eq!(bounds(cx, control).size.height, default, "{control}");
     }
     assert_eq!(bounds(cx, "small").size.height, small);
+}
+
+#[gpui::test]
+fn a_slider_row_gives_the_name_its_width_first_and_then_grows_the_slider(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| 539.0_f32,
+        |width, _, _| {
+            let row = |id: &'static str| {
+                SliderRow::new(id, "Built-in speakers")
+                    .icon(Icon::SpeakerHigh)
+                    .value("85%")
+                    .trailing(IconButton::new("mute", Icon::SpeakerHigh, "Mute"))
+            };
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .w(px(*width))
+                .flex()
+                .flex_col()
+                .child(marked(
+                    "plain",
+                    row("plain").slider(marked("slider", Slider::new("volume", 85.0, PERCENT))),
+                ))
+                .child(marked(
+                    "noted",
+                    row("noted")
+                        .slider(marked("other", Slider::new("other", 85.0, PERCENT)))
+                        .note("One line about it."),
+                ))
+                .child(marked(
+                    "compact",
+                    SliderRow::new("compact", "Level out").compact().last(),
+                ))
+                .into_any_element()
+        },
+    );
+    let (size, height) = cx.read(|cx| (cx.theme().size, cx.theme().height));
+    // Icon, value, button, the gaps and the padding at both ends.
+    let fixed = px(176.0);
+    for (row, slider) in [
+        (539.0, 183.0),
+        (624.0, 268.0),
+        (719.0, 360.0),
+        (900.0, 360.0),
+    ] {
+        host.update(cx, |host, cx| {
+            host.state = row;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let got = bounds(cx, "slider").size.width;
+        assert!((got - px(slider)).abs() < px(0.5), "{row}: {got:?}");
+        // What is left is the name's: never less than its own width.
+        let name = px(row) - fixed - got;
+        assert!(name >= size.name_w - px(0.5), "{row}: {name:?}");
+        // The columns of two rows stand under each other.
+        assert_eq!(bounds(cx, "slider").left(), bounds(cx, "other").left());
+    }
+    assert_eq!(bounds(cx, "plain").size.height, height.row);
+    assert_eq!(bounds(cx, "compact").size.height, height.row_compact);
+    // One line of description: 2 above it, the line, 12 under it.
+    assert_eq!(
+        bounds(cx, "noted").size.height,
+        height.row + px(2.0 + 20.0 + 12.0)
+    );
 }
 
 #[gpui::test]

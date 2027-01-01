@@ -17,9 +17,9 @@ use crate::kit::{
     DialogLayer, Divider, EmptyState, Field, Fill, FormRow, IconButton, Kicker, Link, ListRow,
     Menu, MenuItem, Meter, MiniPlot, NumberField, Pill, PlotFill, Popover, PopoverState,
     ProgressBar, ScrollArea, SearchBox, SectionHead, Segmented, Select, SelectItem, SelectStyle,
-    Series, Side, Sign, Slider, SliderStyle, Spinner, Tag, TagTone, TextInput, TextInputState,
-    ToastTone, Toggle, VSlider, ValueRange, VirtualList, chrome, dialog, format_number,
-    parse_number,
+    Series, Side, Sign, Slider, SliderRow, SliderStyle, Spinner, Tag, TagTone, TextInput,
+    TextInputState, ToastTone, Toggle, VSlider, ValueRange, VirtualList, chrome, dialog,
+    format_number, parse_number,
 };
 use crate::theme::{self, ActiveTheme, ControlSize, TextRole, TextStyleExt, Theme, Tint, Tokens};
 
@@ -2111,6 +2111,152 @@ impl Gallery {
         )
     }
 
+    /// The row of Effects and of the Mixer: an effect, a volume and a level share its columns.
+    fn slider_rows(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let t = cx.theme();
+        let (on, muted) = (self.fidelity_on, self.speech_muted);
+        Card::new()
+            .kicker(
+                Kicker::new("Slider rows")
+                    .note("the name gets 180, then the slider grows from 160 to 360"),
+            )
+            .flush()
+            .child(
+                SliderRow::new("row-fidelity", "Fidelity")
+                    .leading(
+                        Toggle::new("row-fidelity-on", "Fidelity", on).on_change(cx.listener(
+                            |this, on, _, cx| {
+                                this.fidelity_on = *on;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .icon(Icon::Lightning)
+                    .slider(
+                        Slider::new("row-fidelity-amount", self.fidelity, PERCENT)
+                            .kind(SliderStyle::Large)
+                            .label("Fidelity")
+                            .when(!on, Slider::muted)
+                            .on_change(cx.listener(|this, value, _, cx| {
+                                this.fidelity = *value;
+                                cx.notify();
+                            })),
+                    )
+                    .value(percent_text(self.fidelity))
+                    .trailing(IconButton::new(
+                        "row-fidelity-detail",
+                        Icon::CaretRight,
+                        "Show what Fidelity does",
+                    ))
+                    .note("Restores the sparkle lost to lossy compression.")
+                    .when(!on, SliderRow::muted)
+                    .current(),
+            )
+            .child(
+                SliderRow::new("row-dither", "Output dither")
+                    .leading(div().w(t.size.toggle_w))
+                    .icon(Icon::Waveform)
+                    .slider(
+                        ["Off", "16", "20", "24"]
+                            .into_iter()
+                            .fold(
+                                Segmented::new("row-dither-depth", self.dither).label("Bit depth"),
+                                Segmented::option,
+                            )
+                            .on_change(cx.listener(|this, index, _, cx| {
+                                this.dither = *index;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                // A picker in the name's place: the master row of the mixer.
+                SliderRow::new("row-master", "Output")
+                    .icon(Icon::SpeakerHigh)
+                    .name_slot(
+                        Select::new("row-output", self.device)
+                            .label("Output device")
+                            .prefix("Auto \u{b7} ")
+                            .placeholder("No output")
+                            .items(["Built-in speakers", "USB DAC", "Display audio"])
+                            .on_change(cx.listener(|this, index, _, cx| {
+                                this.device = Some(*index);
+                                cx.notify();
+                            })),
+                    )
+                    .slider(
+                        Slider::new("row-master-volume", self.volume, PERCENT)
+                            .label("Output volume")
+                            .on_change(cx.listener(|this, value, _, cx| {
+                                this.volume = *value;
+                                cx.notify();
+                            })),
+                    )
+                    .value(percent_text(self.volume))
+                    .trailing(IconButton::new(
+                        "row-master-mute",
+                        Icon::SpeakerHigh,
+                        "Mute the output",
+                    )),
+            )
+            .child(
+                SliderRow::new("row-spotify", "Spotify")
+                    .icon(Icon::MusicNotes)
+                    .slider(
+                        Slider::new("row-spotify-volume", self.volume, PERCENT)
+                            .default_value(100.0)
+                            .label("Spotify volume")
+                            .on_change(cx.listener(|this, value, _, cx| {
+                                this.volume = *value;
+                                cx.notify();
+                            })),
+                    )
+                    .value(percent_text(self.volume))
+                    .trailing(IconButton::new(
+                        "row-spotify-mute",
+                        Icon::SpeakerHigh,
+                        "Mute Spotify",
+                    )),
+            )
+            .child(
+                SliderRow::new("row-speech", "speech-dispatcher")
+                    .icon(Icon::ChatCircleText)
+                    .when(muted, |row| row.muted().tag(Tag::new("muted")))
+                    .slider(
+                        Slider::new("row-speech-volume", 40.0, PERCENT)
+                            .label("speech-dispatcher volume")
+                            .when(muted, Slider::muted),
+                    )
+                    .value(percent_text(40.0))
+                    .trailing(
+                        IconButton::new(
+                            "row-speech-mute",
+                            if muted {
+                                Icon::SpeakerSlashFill
+                            } else {
+                                Icon::SpeakerHigh
+                            },
+                            "Mute or unmute speech-dispatcher",
+                        )
+                        .when(muted, IconButton::alert)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.speech_muted = !this.speech_muted;
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .child(
+                // A level under its row: blank slots keep its columns under the others.
+                SliderRow::new("row-level", "Level out")
+                    .leading(div().w(t.size.icon_nav))
+                    .slider(Meter::new(0.62).peak(0.8))
+                    .value("\u{2212}9 dB")
+                    .trailing(div().w(t.size.icon_button))
+                    .compact()
+                    .last(),
+            )
+    }
+
     fn applications(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
         let muted = self.speech_muted;
@@ -2233,6 +2379,7 @@ impl Render for Gallery {
             .child(self.floating(cx))
             .child(Self::sections(cx))
             .child(self.lists(cx))
+            .child(self.slider_rows(cx))
             .child(self.applications(cx))
             .child(self.effect(cx))
             .child(self.long_list(cx))

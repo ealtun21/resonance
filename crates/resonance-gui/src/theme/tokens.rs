@@ -202,6 +202,8 @@ pub(crate) struct Sizes {
     /// Longest and shortest a horizontal value slider gets.
     pub(crate) slider_max_w: Pixels,
     pub(crate) slider_min_w: Pixels,
+    /// What the name of a slider row gets before its slider grows.
+    pub(crate) name_w: Pixels,
     /// The readout column at the end of a slider row ("100%", "+18%").
     pub(crate) value_w: Pixels,
     /// The vertical tone slider: 8 x 120 track, 18 knob.
@@ -531,6 +533,7 @@ const SIZES: Sizes = Sizes {
     slider_box: px(28.0),
     slider_max_w: px(360.0),
     slider_min_w: px(160.0),
+    name_w: px(180.0),
     value_w: px(52.0),
     vtrack_w: px(8.0),
     vtrack_h: px(120.0),
