@@ -174,11 +174,11 @@ pub(crate) enum OpOutput {
 pub(crate) enum CommandError {
     #[error("{0}")]
     Daemon(String),
-    #[error("not connected to the daemon")]
+    #[error("not connected to the sound engine")]
     NotConnected,
-    #[error("the connection to the daemon was lost")]
+    #[error("the connection to the sound engine was lost")]
     Lost(#[source] TransportError),
-    #[error("unexpected reply from the daemon")]
+    #[error("unexpected reply from the sound engine")]
     UnexpectedReply,
 }
 
@@ -846,8 +846,8 @@ mod tests {
         assert_eq!(
             events[..2],
             [
-                "failed: not connected to the daemon",
-                "op 7: not connected to the daemon"
+                "failed: not connected to the sound engine",
+                "op 7: not connected to the sound engine"
             ]
         );
         assert_eq!(rig.log(), ["GetState", "ListProfiles", "ListMappings"]);
@@ -872,7 +872,7 @@ mod tests {
         assert_eq!(
             rig.step(),
             [
-                "op 7: the connection to the daemon was lost",
+                "op 7: the connection to the sound engine was lost",
                 "reconnecting"
             ]
         );

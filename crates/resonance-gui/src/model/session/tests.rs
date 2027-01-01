@@ -561,7 +561,7 @@ fn a_fit_is_one_undo_step_of_its_own() {
     session.requests();
 
     session.auto_eq();
-    assert_eq!(session.status_text(), Some("load a measurement first"));
+    assert_eq!(session.status_text(), Some("Load a measurement first"));
     session.load_measurement(&curve_file(&dir));
     session.reference_mut().select_target(TargetSel::Ultra);
     session.auto_eq();
@@ -612,7 +612,10 @@ fn a_fit_that_ends_while_reconnecting_is_not_reported_as_applied() {
     let event = fitted.recv_timeout(Duration::from_secs(120)).unwrap();
     session.feed(AppEvent::Daemon(DaemonEvent::Reconnecting));
     session.feed(AppEvent::Reference(event));
-    assert_eq!(session.status_text(), Some("no daemon connection"));
+    assert_eq!(
+        session.status_text(),
+        Some("The sound engine is not connected")
+    );
 }
 
 #[test]

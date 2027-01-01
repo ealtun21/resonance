@@ -433,7 +433,7 @@ impl Shell {
             self.app.model(cx).connection(),
             Connection::Connected(_) | Connection::Reconnecting(_)
         ) {
-            Some("Start the daemon first, then take the tour from Help")
+            Some("Start the sound engine first, then take the tour from Help")
         } else if !tour::has_room(window, cx) {
             Some("The window is too low for the tour: make it taller or the interface smaller")
         } else {

@@ -453,10 +453,10 @@ impl Session {
         match self.reference.handle(event, daemon) {
             None | Some(RefUpdate::Changed) => {}
             Some(RefUpdate::MeasurementLoaded { name }) => {
-                self.model.say(format!("loaded {name}"));
+                self.model.say(format!("Loaded {name}"));
             }
             Some(RefUpdate::TargetAdded { name }) => {
-                self.model.say(format!("added target: {name}"));
+                self.model.say(format!("Added the target {name}"));
             }
             Some(RefUpdate::Fitted { command, bands }) => {
                 let command = self.with_headroom(command);
@@ -521,7 +521,7 @@ impl Session {
     pub(crate) fn import_target(&mut self, path: &Path) {
         let imported = self.reference_mut().import_target(path);
         if let Some(name) = self.report(imported) {
-            self.model.say(format!("added target: {name}"));
+            self.model.say(format!("Added the target {name}"));
         }
     }
 
@@ -536,7 +536,8 @@ impl Session {
             .capture_result(&state.bands, state.sample_rate, name);
         self.pending |= Changes::REFERENCE;
         if let Some(name) = self.report(captured) {
-            self.model.say(format!("captured EQ'd target: {name}"));
+            self.model
+                .say(format!("Saved the EQ'd result as the target {name}"));
         }
     }
 
@@ -1229,14 +1230,32 @@ fn tuned_note(model: &str, replaced: bool) -> String {
 }
 
 /// The downloader words its own failures ("fetch failed: …"); the rest speak for themselves.
+/// An error as the status line says it: a sentence, not the line of a log.
 fn failure_text(error: &RefError) -> String {
-    if let RefError::Download { detail } = error
-        && !detail.is_empty()
-    {
-        detail.clone()
-    } else {
-        with_causes(error)
+    match error {
+        RefError::Download { detail } if !detail.is_empty() => detail.clone(),
+        // These begin with the name of a file, which keeps its letters.
+        RefError::NotACurve { .. } | RefError::CurveTooLarge { .. } => with_causes(error),
+        RefError::ReadCurve { .. }
+        | RefError::Demo
+        | RefError::WriteTarget { .. }
+        | RefError::RemoveTarget { .. }
+        | RefError::NoMeasurement
+        | RefError::NoTarget
+        | RefError::NotConnected
+        | RefError::FitRunning
+        | RefError::Spawn(_)
+        | RefError::DownloaderStopped
+        | RefError::Download { .. } => capitalized(&with_causes(error)),
     }
+}
+
+fn capitalized(text: &str) -> String {
+    let mut letters = text.chars();
+    letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

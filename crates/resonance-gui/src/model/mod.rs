@@ -52,7 +52,7 @@ const OUTPUT_CHECK_EVERY: Duration = Duration::from_secs(2);
 const OUTPUT_SETUP_TIME: Duration = Duration::from_secs(30);
 /// What Windows reports when the user declines its question (`ERROR_CANCELLED`).
 const PROMPT_DECLINED: i32 = 1223;
-const NOT_CONNECTED: &str = "Not connected to the daemon";
+const NOT_CONNECTED: &str = "The sound engine is not running";
 const TEST_RUNNING: &str = "Finish or stop the listening test first";
 
 /// The last snapshot, without its meters.
@@ -564,7 +564,7 @@ impl Model {
                             self.play(sound);
                         }
                     }
-                    _ => self.fail("Daemon", &error),
+                    _ => self.fail("Sound engine", &error),
                 }
             }
             DaemonEvent::OpDone {

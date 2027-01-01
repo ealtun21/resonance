@@ -27,7 +27,7 @@ const PREAMP_STEP_DB: f64 = 0.1;
 /// The device and profile boxes at the least, with some ten letters of the name, and in full.
 const DEVICE_W: (Pixels, Pixels) = (px(170.0), px(228.0));
 const PROFILE_W: (Pixels, Pixels) = (px(124.0), px(200.0));
-pub(super) const NOT_CONNECTED: &str = "Not connected to the daemon";
+pub(super) const NOT_CONNECTED: &str = "The sound engine is not running";
 /// macOS draws its three window buttons on the left of the bar: their height, and the
 /// room they take with the gap after them. The system draws them: the zoom does not apply.
 const TRAFFIC_LIGHT_H: Pixels = px(16.0);

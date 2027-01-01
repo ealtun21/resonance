@@ -695,7 +695,7 @@ impl Render for ReferenceBar {
 fn save_as_target(session: &mut Session) {
     let saved = session.reference_mut().measurement_to_target();
     if let Some(name) = session.report(saved) {
-        session.model.say(format!("added target: {name}"));
+        session.model.say(format!("Added the target {name}"));
     }
 }
 
@@ -733,7 +733,7 @@ impl Render for CaptureName {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div().debug_selector(|| "capture-name".into()).child(
             TextInput::new(&self.0)
-                .placeholder("target name…")
+                .placeholder("Target name")
                 .label("Target name")
                 .size(ControlSize::H32)
                 .w_full(),
@@ -958,6 +958,6 @@ mod tests {
         offline.load_measurement(Path::new(FIXTURE));
         assert_eq!(reason(&offline), "choose a target first");
         offline.reference_mut().select_target(TargetSel::Ultra);
-        assert_eq!(reason(&offline), "no daemon connection");
+        assert_eq!(reason(&offline), "the sound engine is not connected");
     }
 }

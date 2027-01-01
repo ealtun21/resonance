@@ -820,7 +820,7 @@ impl Model {
     pub(super) fn utf8_path(&mut self, path: PathBuf) -> Option<String> {
         let text = path.into_os_string().into_string().ok();
         if text.is_none() {
-            self.say_error("This path has characters the daemon cannot read");
+            self.say_error("This path has characters the sound engine cannot read");
         }
         text
     }

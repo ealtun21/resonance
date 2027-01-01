@@ -77,7 +77,7 @@ impl Customizer {
         let saved = self.app.update(cx, |session| {
             let saved = session.reference_mut().save_customized(&name);
             let name = session.report(saved)?;
-            session.model.say(format!("added target: {name}"));
+            session.model.say(format!("Added the target {name}"));
             Some(name)
         });
         if saved.is_some() {
@@ -239,7 +239,7 @@ impl Render for Customizer {
         let hint: SharedString =
             "Stacks on the selected target. Save bakes it into the library.".into();
         let name = TextInput::new(&self.name)
-            .placeholder("saved name…")
+            .placeholder("Target name")
             .label("Name of the saved target")
             .flex_1()
             .min_w_0()

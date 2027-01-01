@@ -80,7 +80,7 @@ pub(crate) enum RefError {
     NoMeasurement,
     #[error("choose a target first")]
     NoTarget,
-    #[error("no daemon connection")]
+    #[error("the sound engine is not connected")]
     NotConnected,
     #[error("Auto-EQ is already running")]
     FitRunning,

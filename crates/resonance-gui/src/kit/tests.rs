@@ -983,7 +983,7 @@ fn toasts_leave_on_their_own(cx: &mut TestAppContext) {
     );
     let lifetime = cx.update(|_, cx| {
         dialog::toast("Profile exported", ToastTone::Info, cx);
-        dialog::toast("Could not reach the daemon", ToastTone::Error, cx);
+        dialog::toast("Could not reach the sound engine", ToastTone::Error, cx);
         cx.theme().motion.toast
     });
     let shown =

@@ -77,7 +77,7 @@ impl RunMode {
 enum StartError {
     #[error("{} was started but does not answer (its log: {})", daemon.display(), log.display())]
     NoAnswer { daemon: PathBuf, log: PathBuf },
-    #[error("the daemon service was started but the daemon does not answer")]
+    #[error("the service of the sound engine was started but the engine does not answer")]
     ServiceSilent,
     #[error("could not run {}", daemon.display())]
     Spawn {

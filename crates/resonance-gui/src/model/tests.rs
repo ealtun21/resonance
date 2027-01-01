@@ -403,7 +403,7 @@ fn a_failed_command_takes_the_shown_value_back() {
         error: CommandError::Daemon("bad".into()),
     });
     assert!(near(rig.model.state().unwrap().preamp_db, before));
-    assert_eq!(rig.text(), "Daemon: bad");
+    assert_eq!(rig.text(), "Sound engine: bad");
     assert_eq!(rig.model.status().unwrap().kind, StatusKind::Error);
 }
 

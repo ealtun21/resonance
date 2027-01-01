@@ -2119,7 +2119,7 @@ impl Gallery {
                     .child(toast(
                         "toast-error",
                         "Error",
-                        "Could not reach the daemon",
+                        "Could not reach the sound engine",
                         ToastTone::Error,
                     )),
             )

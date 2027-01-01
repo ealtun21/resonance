@@ -284,7 +284,7 @@ pub(super) fn status_line(
     let failed = said.is_some_and(|said| said.outcome == DownloadOutcome::Failed);
     let text = match said {
         Some(said) => said.text.clone(),
-        None if busy => "loading…".to_owned(),
+        None if busy => "Loading…".to_owned(),
         None => String::new(),
     };
     div()
@@ -323,11 +323,11 @@ pub(super) fn no_results(
             .gap(t.space.s8)
             .text_spec(t.role(TextRole::Body))
             .child(Spinner::new())
-            .child("loading catalog…")
+            .child("Loading the lists…")
             .into_any_element()
     } else if reference.catalogue().is_some_and(|c| c.sources.is_empty()) {
         // Not even the list of sites came, so there is nothing to enable or to search.
-        let text = "no lists yet: check the internet connection, then Refresh";
+        let text = "No lists yet. Check the internet connection, then press Refresh";
         div()
             .debug_selector(|| "no-lists".into())
             .child(EmptyState::new(Icon::Globe, text))
@@ -339,7 +339,7 @@ pub(super) fn no_results(
             Icon::MagnifyingGlass,
             format!("Nothing matches \u{201c}{}\u{201d}", query.trim()),
         )
-        .hint("Try another name, or enable more sources below")
+        .hint("Try another name, or switch on more sources below")
         .into_any_element()
     };
     div()
@@ -635,7 +635,7 @@ impl Render for SquigBrowser {
             no_results(
                 &self.app,
                 &query,
-                "no models: enable a source below, or Refresh",
+                "No models. Switch on a source below, or press Refresh",
                 cx,
             )
         } else {
@@ -680,7 +680,7 @@ impl Render for SquigBrowser {
                     .gap(t.space.s8)
                     .child(
                         SearchBox::new(&self.search)
-                            .placeholder("headphone or IEM name…")
+                            .placeholder("Headphone or IEM name")
                             .size(ControlSize::H32)
                             .flex_1()
                             .min_w_0()
