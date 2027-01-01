@@ -34,7 +34,7 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository ||
       contains(github.event.pull_request.labels.*.name, 'run-e2e')
     runs-on: [self-hosted, resonance-e2e]
-    timeout-minutes: 150
+    timeout-minutes: 240
     env:
       TIER: ${{ github.event_name == 'schedule' && 'full' || github.event.inputs.tier || 'quick' }}
       # PR runs report on the PR head, not on the synthetic merge commit.
@@ -46,7 +46,9 @@ jobs:
         run: rustup toolchain install
 
       - name: Run the live-audio suite
-        run: cargo xtask e2e --os linux,windows,macos --tier "$TIER"
+        # One leg at a time: the two VMs hold 10 GB each, and together they take the host
+        # below the level at which its memory guard kills the largest process, a VM.
+        run: cargo xtask e2e --serial --os linux,windows,macos --tier "$TIER"
 
       - name: Job summary
         if: always()

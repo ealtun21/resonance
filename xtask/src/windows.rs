@@ -80,6 +80,12 @@ fn prepare(g: &Guest) -> Result<()> {
             }
             return Ok(());
         }
+        // A host that runs short of memory kills the machine: waiting out the 45 minutes says
+        // nothing, so name it (on the runner: `journalctl -u earlyoom`).
+        ensure!(
+            g.alive(),
+            "the guest stopped while it built (killed by the host?); C:\\build.log:\n{log}"
+        );
         ensure!(
             Instant::now() < end,
             "guest build timed out; C:\\build.log:\n{log}"

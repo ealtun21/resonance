@@ -91,7 +91,7 @@ impl Guest {
         c
     }
 
-    fn alive(&self) -> bool {
+    pub(crate) fn alive(&self) -> bool {
         std::fs::read_to_string(self.dir.join(format!("{}/{}.pid", self.name, self.name)))
             .ok()
             .and_then(|p| p.trim().parse::<u32>().ok())
