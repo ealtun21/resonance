@@ -6562,7 +6562,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "resonance-apo"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "memmap2",
  "resonance-dsp",
@@ -6571,11 +6571,11 @@ dependencies = [
 
 [[package]]
 name = "resonance-autoeq"
-version = "0.11.2"
+version = "0.12.0"
 
 [[package]]
 name = "resonance-cli"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "clap 4.6.1",
@@ -6595,7 +6595,7 @@ dependencies = [
 
 [[package]]
 name = "resonance-daemon"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "cpal",
@@ -6632,7 +6632,7 @@ dependencies = [
 
 [[package]]
 name = "resonance-dsp"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "approx",
  "criterion 0.7.0",
@@ -6643,7 +6643,7 @@ dependencies = [
 
 [[package]]
 name = "resonance-e2e"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "clap 4.6.1",
@@ -6661,7 +6661,7 @@ dependencies = [
 
 [[package]]
 name = "resonance-gui"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -6690,7 +6690,7 @@ dependencies = [
 
 [[package]]
 name = "resonance-ipc"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "libc",
  "postcard",
@@ -6704,7 +6704,7 @@ dependencies = [
 
 [[package]]
 name = "resonance-preset"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "resonance-dsp",
  "serde",
@@ -6714,7 +6714,7 @@ dependencies = [
 
 [[package]]
 name = "resonance-reference"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "resonance-ipc",
  "serde",
@@ -6724,7 +6724,7 @@ dependencies = [
 
 [[package]]
 name = "resonance-tray"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -6737,7 +6737,7 @@ dependencies = [
 
 [[package]]
 name = "resonance-tui"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -9852,7 +9852,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.11.2"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "clap 4.6.1",
