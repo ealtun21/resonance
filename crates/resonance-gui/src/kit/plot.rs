@@ -386,7 +386,7 @@ impl RenderOnce for MiniPlot {
             .bg(t.well)
             .border(t.size.border)
             .border_color(t.border)
-            .rounded(t.radius.control);
+            .rounded(t.radius.card);
         root.style().refine(&self.style);
         root.id(self.id)
             .role(Role::Image)

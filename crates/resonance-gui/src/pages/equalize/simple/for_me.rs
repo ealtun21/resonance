@@ -261,8 +261,7 @@ impl Simple {
             .mark(curve_x(60.0), "bass")
             .mark(curve_x(800.0), "mids")
             .mark(curve_x(8000.0), "treble")
-            .flex_1()
-            .rounded(t.radius.card);
+            .flex_1();
         let (glyph, color) = match note {
             HeroNote::Offline => (Icon::Warning, t.warn),
             HeroNote::Testing | HeroNote::TestResult => (Icon::Ear, t.accent),

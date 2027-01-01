@@ -289,7 +289,7 @@ impl Simple {
             Some(rest) => plot.series(Series::new(rest).color(t.neutral.s500).dashed()),
             None => plot,
         };
-        let plot = plot.series(whole).flex_1().rounded(t.radius.card);
+        let plot = plot.series(whole).flex_1();
         (plot, layered)
     }
 
