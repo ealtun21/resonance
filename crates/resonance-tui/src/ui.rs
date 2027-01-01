@@ -22,6 +22,9 @@ use ratatui::{
 };
 
 const DB_RANGE: f64 = 18.0;
+/// Boost and cut colours of the response curve, the Gain column and the gain bars.
+const BOOST: Color = Color::Green;
+const CUT: Color = Color::LightRed;
 
 pub(crate) fn render(app: &App, frame: &mut Frame) {
     let p = crate::layout::panes(
@@ -901,8 +904,8 @@ fn curve_runs(points: &[(f64, f64)]) -> Vec<(Color, Vec<(f64, f64)>)> {
     }
     const fn colour(bk: u8) -> Color {
         match bk {
-            2 => Color::Green,
-            0 => Color::LightRed,
+            2 => BOOST,
+            0 => CUT,
             _ => Color::Cyan,
         }
     }
@@ -1756,17 +1759,15 @@ fn gain_bar(db: f64, width: usize) -> String {
 
 // ── Band cell colour mapping ───────────────────────────────────────────────
 
-/// Gain: neutral grey at 0, deepening green for boosts, deepening red for cuts.
+/// Gain: neutral grey at 0, else the boost or cut colour of the response curve. Both come from
+/// the terminal's palette, so the Gain column and the gain bars follow its theme.
 fn gain_color(db: f64) -> Color {
     if db.abs() < 0.1 {
-        return Color::Gray;
-    }
-    let t = (db.abs() / 15.0).clamp(0.0, 1.0);
-    let lvl = (130.0 + 125.0 * t) as u8;
-    if db > 0.0 {
-        Color::Rgb(40, lvl, 40)
+        Color::Gray
+    } else if db > 0.0 {
+        BOOST
     } else {
-        Color::Rgb(lvl, 45, 45)
+        CUT
     }
 }
 
@@ -3313,6 +3314,13 @@ mod tests {
         assert!(text.contains("Dyn Boost "), "{text}");
         assert!(text.contains("Bass "), "{text}");
         assert!(!text.contains("Fideli"), "{text}");
+    }
+
+    #[test]
+    fn gain_colours_come_from_the_terminal_palette() {
+        assert_eq!(gain_color(6.0), Color::Green);
+        assert_eq!(gain_color(-0.5), Color::LightRed);
+        assert_eq!(gain_color(0.0), Color::Gray);
     }
 
     #[test]
