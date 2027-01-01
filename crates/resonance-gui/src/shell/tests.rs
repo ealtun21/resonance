@@ -567,10 +567,19 @@ fn the_lamp_and_the_levels_go_with_the_connection(cx: &mut TestAppContext) {
     // Nothing asks for a name that cannot be saved.
     cx.simulate_keystrokes(with_modifier!("s"));
     assert!(!shown(cx, "profile-name"));
+    // The list of profiles has nothing that works now, so it does not open.
     click(cx, "profile");
-    cx.simulate_keystrokes("down enter");
     cx.run_until_parked();
-    assert!(!shown(cx, "profile-name"));
+    assert!(!shown(cx, "open-menu"));
+    cx.simulate_keystrokes("enter down enter");
+    cx.run_until_parked();
+    assert!(!shown(cx, "open-menu") && !shown(cx, "profile-name"));
+
+    cx.update(|_, cx| app.update(cx, |session| session.connect(demo::state())));
+    cx.run_until_parked();
+    click(cx, "profile");
+    cx.run_until_parked();
+    assert!(shown(cx, "open-menu"));
 }
 
 #[gpui::test]

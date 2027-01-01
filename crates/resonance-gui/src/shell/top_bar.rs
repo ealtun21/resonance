@@ -16,8 +16,8 @@ use crate::kit::{
     SliderStyle, ValueRange, chrome,
 };
 use crate::model::actions::{PREAMP_DB, Switch};
+use crate::model::format;
 use crate::model::prefs::UiMode;
-use crate::model::{Connection, format};
 use crate::pages::mixer::follow_system;
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint, Tokens};
 
@@ -197,16 +197,6 @@ fn sized(content: Div, widths: Option<(Pixels, Pixels)>, t: &Tokens) -> Div {
             .flex_shrink_1()
             .min_w(t.scaled(least)),
         None => content.flex_none(),
-    }
-}
-
-/// An action that cannot be done without the daemon, and says so.
-fn needs_daemon(item: MenuItem, connection: &Connection) -> MenuItem {
-    match connection {
-        Connection::Connected(_) => item,
-        Connection::Connecting | Connection::Reconnecting(_) | Connection::Disconnected => {
-            item.disabled().tooltip(NOT_CONNECTED)
-        }
     }
 }
 
@@ -525,6 +515,7 @@ impl Shell {
                 .child(icon(Icon::BookmarkSimple).size(t.size.icon_md));
             kit::with_tooltip(glyph, Some(hint.clone().into()), cx).into_any_element()
         };
+        let live = model.connection().is_connected();
         let trigger = div()
             .id(id)
             .track_focus(&focus)
@@ -540,17 +531,16 @@ impl Shell {
             .rounded(t.radius.control)
             .border(t.size.border)
             .border_color(t.border)
-            .hover(|s| s.border_color(hover))
-            .cursor_pointer()
+            .when(live, |trigger| {
+                trigger.hover(|s| s.border_color(hover)).cursor_pointer()
+            })
             .text_spec(t.role(TextRole::Control))
             .text_color(if current.is_some() {
                 t.neutral.s200
             } else {
                 t.text_muted
             })
-            .when(!model.connection().is_connected(), |trigger| {
-                trigger.opacity(t.disabled_opacity)
-            })
+            .when(!live, |trigger| trigger.opacity(t.disabled_opacity))
             .role(Role::Button)
             .aria_label(SharedString::from(hint.clone()))
             .child(dot)
@@ -561,6 +551,10 @@ impl Shell {
                     .color(t.neutral.s500),
             )
             .children(kit::focus_ring(&focus, t.radius.control, window, cx));
+        // Nothing in the list works without the daemon, so there is no list to open.
+        if !live {
+            return sized(chrome::no_drag(trigger), named.then_some(PROFILE_W), t);
+        }
         let profiles = model.profiles().iter().map(|profile| {
             let glyph = if Some(profile.as_str()) == current {
                 Icon::BookmarkSimpleFill
@@ -568,7 +562,7 @@ impl Shell {
                 Icon::BookmarkSimple
             };
             let (app, name) = (self.app.clone(), profile.clone());
-            needs_daemon(MenuItem::new(profile.clone()), model.connection())
+            MenuItem::new(profile.clone())
                 .icon(glyph)
                 .on_click(move |window, cx| {
                     let action = app.update(cx, |session| session.model.load_profile(&name));
@@ -578,7 +572,7 @@ impl Shell {
         let menu = profiles
             .fold(Menu::new("profile-menu", trigger), Menu::item)
             .footer(
-                needs_daemon(MenuItem::new("Save current…"), model.connection())
+                MenuItem::new("Save current…")
                     .icon(Icon::FloppyDisk)
                     .on_click({
                         let app = self.app.clone();

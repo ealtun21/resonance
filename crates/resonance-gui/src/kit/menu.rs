@@ -331,6 +331,7 @@ impl RenderOnce for Menu {
             });
             div()
                 .id("menu")
+                .debug_selector(|| "open-menu".into())
                 .flex()
                 .flex_col()
                 .min_w(t.size.menu_min_w)
