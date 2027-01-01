@@ -18,8 +18,8 @@
 @font-face{font-family:"Inter";font-weight:500;font-style:normal;font-display:swap;src:url(media/fonts/Inter-Medium.woff2) format("woff2")}
 @font-face{font-family:"JetBrains Mono";font-weight:400;font-style:normal;font-display:swap;src:url(media/fonts/JetBrainsMono-Regular.woff2) format("woff2")}
 
-/* Colours are the app's own: Nocturne (its default theme) in the dark, its Light theme otherwise.
-   The one accent is the app's "highlight" amber, kept for the response trace. */
+/* Colours are the app's own: Ember (its default theme) in the dark, its Light theme otherwise.
+   The one accent is the app's amber, kept for the response trace. */
 :root{
   --bg:#161826; --surface:#232532; --text:#e9e9ed; --text-2:#b2b6ca; --muted:#9397ab;
   --line:rgba(230,230,236,.16); --grid:rgba(230,230,236,.07);
@@ -271,7 +271,7 @@ footer ul{display:flex;flex-wrap:wrap;gap:8px 24px}
       <div class="side"><h2>The desktop app</h2></div>
       <div class="main">
         <p class="lead">Five pages: Equalize, Effects, Mixer, Presets and Setup. Two modes: Simple asks what you are listening on and does the tuning, Advanced hands you the bands.</p>
-        <p>It comes with ten themes. One follows your desktop's accent colour and its light or dark setting, one takes its colours from a matugen or pywal palette. The pictures here show four.</p>
+        <p>It comes with eleven themes. One follows your desktop's accent colour and its light or dark setting, one takes its colours from a matugen or pywal palette. The pictures here show four.</p>
       </div>
     </div>
 
@@ -481,7 +481,7 @@ contrib/macos/build-app.sh &amp;&amp; mv Resonance.app ~/Applications/</code></p
       <div class="side"><h2>First steps</h2></div>
       <div class="main">
         <ol class="steps">
-          <li><strong>Open Resonance</strong> from your application menu, or run <code>resonance-gui</code>. If the engine is not running, the window says so: press Start daemon, and tick the box to start it at login. From a terminal the same is <code>resonance daemon enable</code>.</li>
+          <li><strong>Open Resonance</strong> from your application menu, or run <code>resonance-gui</code>. If the engine is not running, the window says so: press Start the sound engine, and tick the box to start it at login. From a terminal the same is <code>resonance daemon enable</code>.</li>
           <li><strong>Tell it what you listen on.</strong> In Simple mode, type your headphone model and pick it from the list. For speakers, or a model that is not listed, use the tone sliders or the listening test.</li>
           <li><strong>Keep the result.</strong> Save it as a profile on the Presets page and tie it to the output device, so it comes back whenever you use that device.</li>
         </ol>
