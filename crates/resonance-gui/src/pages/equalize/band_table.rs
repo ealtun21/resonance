@@ -5,8 +5,8 @@ use std::ops::RangeInclusive;
 
 use gpui::{
     AnyElement, App, Context, Div, ElementId, Entity, FocusHandle, IntoElement, KeyBinding,
-    Keystroke, Pixels, Render, Role, ScrollHandle, SharedString, Stateful, Window, actions, canvas,
-    div, prelude::*, px,
+    Keystroke, Pixels, Render, Role, ScrollHandle, SharedString, Size, Stateful, Window, actions,
+    canvas, div, prelude::*, px,
 };
 use resonance_ipc::{AuditionMode, BandAudition, BandDynamics, BandScope, BandState, BandType};
 
@@ -407,8 +407,8 @@ pub(crate) struct BandTable {
     /// The frequency field of the selected row, to open it for typing.
     frequency: FocusHandle,
     scroll: ScrollHandle,
-    /// The selection and band count the table last scrolled to.
-    revealed: Option<(usize, usize)>,
+    /// The selection, band count and window size the table last scrolled to.
+    revealed: Option<(usize, usize, Size<Pixels>)>,
 }
 
 impl BandTable {
@@ -1042,7 +1042,8 @@ impl BandTable {
             .enumerate()
             .map(|(index, row)| row.tab_stop(Some(index) == selected))
             .collect();
-        let wanted = selected.map(|index| (index, bands.len()));
+        // A window that changed its size may have moved the selected row out of sight.
+        let wanted = selected.map(|index| (index, bands.len(), window.viewport_size()));
         let reveal = std::mem::replace(&mut self.revealed, wanted) != wanted;
         // The keyboard does not stay behind on a row that is no longer the selected one.
         if reveal

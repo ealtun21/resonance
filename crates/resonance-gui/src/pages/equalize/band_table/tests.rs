@@ -498,6 +498,16 @@ fn the_table_scrolls_to_a_band_selected_elsewhere(cx: &mut TestAppContext) {
     select(&app, 0, cx);
     let first = bounds(cx, "band-chip-0");
     assert!(holds(table, first) && first.top() >= table.top() + px(24.0));
+
+    // A lower window keeps the selected row in sight.
+    select(&app, 25, cx);
+    cx.simulate_resize(size(px(1240.0), px(320.0)));
+    cx.run_until_parked();
+    let (table, last) = (
+        bounds(cx, "equalize-band-strip"),
+        bounds(cx, "band-chip-25"),
+    );
+    assert!(holds(table, last), "{table:?} {last:?}");
 }
 
 #[gpui::test]
