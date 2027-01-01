@@ -944,6 +944,18 @@ fn preprocess(f: &[f32], dst: &[f32], src: &[f32], smooth: Option<&Smooth>) -> V
 
 // ── Public entry point ──────────────────────────────────────────────────────
 
+/// The highest point of the filters' combined response in dB, never below 0. A shelf keeps
+/// rising above the fitting grid, so the points from there to half the sample rate count too.
+fn peak_db(types: &[Type], f0: &[f32], gain: &[f32], q: &[f32], grid: &[f32]) -> f32 {
+    let above = (1..=8u8).map(|k| F1 + (FS / 2.0 - F1) * f32::from(k) / 8.0);
+    let freqs: Vec<f32> = grid.iter().copied().chain(above).collect();
+    let mut y = vec![0.0f32; freqs.len()];
+    for (((&t, &f0), &gain), &q) in types.iter().zip(f0).zip(gain).zip(q) {
+        spectrum(t, f0, gain, q, &freqs, &mut y);
+    }
+    y.into_iter().fold(0.0, f32::max)
+}
+
 /// Fit `n_filters` biquads (a low shelf, a high shelf, then peaking filters) so
 /// that `measured_db` EQ'd by them matches `target_db`. Both inputs are dB on
 /// the [`log_freqs`] grid (length [`K`]). `steps` is the optimizer iteration
@@ -1017,12 +1029,8 @@ pub fn run(
     );
 
     // Headroom preamp: drop level so the loudest boosted point sits at 0 dB.
-    let mut y = vec![0.0f32; K];
+    let max = peak_db(&types, &f0, &gain, &q, &f);
     let fitted = || types.iter().zip(&f0).zip(&gain).zip(&q);
-    for (((&t, &f0), &gain), &q) in fitted() {
-        spectrum(t, f0, gain, q, &f, &mut y);
-    }
-    let max = y.iter().copied().fold(f32::MIN, f32::max).max(0.0);
 
     let filters = fitted()
         .map(|(((t, &f0), &gain), &q)| EqFilter {
@@ -1093,5 +1101,15 @@ mod tests {
             after < before * 0.5,
             "EQ should at least halve the squared error: before {before:.1} after {after:.1}"
         );
+    }
+
+    #[test]
+    fn headroom_counts_what_rises_above_the_grid() {
+        // A high shelf held down by a cut just below 20 kHz: on the grid the pair stays low,
+        // above it the shelf reaches its full gain.
+        let types = [Type::Hsc, Type::Pk];
+        let (f0, gain, q) = ([13_550.0, 18_000.0], [4.6, -6.0], [0.7, 3.0]);
+        let peak = peak_db(&types, &f0, &gain, &q, &log_freqs());
+        assert!((peak - 4.6).abs() < 0.1, "peak {peak:.2} dB");
     }
 }
