@@ -112,12 +112,11 @@ pub(crate) fn state() -> DaemonState {
         out_channels: 2,
         channel_layout: default_channel_layout(2),
         routing: None,
-        spectrum: (0_u8..16)
-            .map(|i| {
-                let t = f32::from(i) / 15.0;
-                (0.82 * (1.0 - t).powf(1.25)).max(0.05)
-            })
-            .collect(),
+        // One moment of music, not an even slope: the pictures in the docs show this state.
+        spectrum: vec![
+            0.38, 0.62, 0.84, 0.78, 0.60, 0.66, 0.52, 0.58, 0.46, 0.50, 0.38, 0.42, 0.30, 0.24,
+            0.16, 0.07,
+        ],
         active_output: Some("alsa_output.usb-D1".into()),
         mapped_profile: Some("Reference".into()),
         available_sinks: vec![
