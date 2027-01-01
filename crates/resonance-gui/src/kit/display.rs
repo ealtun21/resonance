@@ -2,8 +2,8 @@
 //! bar, spinner, empty state, form row and field.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement,
+    AnyElement, App, ClickEvent, Div, ElementId, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement,
     StyleRefinement, Styled, TimedTransformation, Transformation, Window, div,
     prelude::FluentBuilder, svg,
 };
@@ -408,10 +408,8 @@ pub(crate) struct Chip {
     label: SharedString,
     index: Option<SharedString>,
     value: Option<(SharedString, Hsla)>,
-    icon: Option<Icon>,
     selected: bool,
     disabled: bool,
-    focus: Option<FocusHandle>,
     on_click: Option<OnClick>,
 }
 
@@ -422,10 +420,8 @@ impl Chip {
             label: label.into(),
             index: None,
             value: None,
-            icon: None,
             selected: false,
             disabled: false,
-            focus: None,
             on_click: None,
         }
     }
@@ -441,20 +437,6 @@ impl Chip {
     #[must_use]
     pub(crate) fn value(mut self, text: impl Into<SharedString>, color: Hsla) -> Self {
         self.value = Some((text.into(), color));
-        self
-    }
-
-    /// An accent icon at the end: something about it is active.
-    #[must_use]
-    pub(crate) const fn icon(mut self, icon: Icon) -> Self {
-        self.icon = Some(icon);
-        self
-    }
-
-    /// Uses the caller's focus handle, to focus the chip in code.
-    #[must_use]
-    pub(crate) fn focus(mut self, focus: &FocusHandle) -> Self {
-        self.focus = Some(focus.clone());
         self
     }
 
@@ -482,9 +464,7 @@ impl Chip {
 
 impl RenderOnce for Chip {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focus = self
-            .focus
-            .unwrap_or_else(|| focus_handle(&self.id, window, cx));
+        let focus = focus_handle(&self.id, window, cx);
         let t = cx.theme();
         let (border, fill, text) = if self.selected {
             (t.accent, t.accent_tint(Tint::Active), t.text)
@@ -527,10 +507,6 @@ impl RenderOnce for Chip {
             .children(
                 self.value
                     .map(|(value, color)| div().text_color(color).child(value)),
-            )
-            .children(
-                self.icon
-                    .map(|glyph| icon(glyph).size(t.size.icon_sm).color(t.accent)),
             );
         if self.disabled {
             control.opacity(t.disabled_opacity)

@@ -98,7 +98,6 @@ pub(crate) struct Button {
     size: ControlSize,
     leading: Option<Icon>,
     trailing: Option<Icon>,
-    mono: Option<Hsla>,
     full_width: bool,
     busy: bool,
     disabled: bool,
@@ -115,7 +114,6 @@ impl Button {
             size: ControlSize::default(),
             leading: None,
             trailing: None,
-            mono: None,
             full_width: false,
             busy: false,
             disabled: false,
@@ -170,13 +168,6 @@ impl Button {
         self
     }
 
-    /// Shows the label as a value: mono text in `color`, for a button that opens a setting.
-    #[must_use]
-    pub(crate) const fn mono(mut self, color: Hsla) -> Self {
-        self.mono = Some(color);
-        self
-    }
-
     /// Work is running: a spinner takes the place of the icon, so the width stays.
     #[must_use]
     pub(crate) const fn busy(mut self) -> Self {
@@ -219,13 +210,7 @@ impl RenderOnce for Button {
         let paint = self.style.paint(t);
         // An action is always this shape; a pill says on or off.
         let radius = t.radius.control;
-        // A value button stands next to selects: same caret.
-        let glyph_size = if self.mono.is_some() {
-            t.size.icon_xs
-        } else {
-            t.size.icon_sm
-        };
-        let glyph = |glyph: Icon| icon(glyph).size(glyph_size);
+        let glyph = |glyph: Icon| icon(glyph).size(t.size.icon_sm);
         let control = div()
             .id(self.id)
             .relative()
@@ -233,23 +218,15 @@ impl RenderOnce for Button {
             .flex_none()
             .items_center()
             .justify_center()
-            .gap(if self.mono.is_some() {
-                t.space.s8
-            } else {
-                t.space.s6
-            })
+            .gap(t.space.s6)
             .h(self.size.height(t))
             .px(self.size.pad_x(t))
             .rounded(radius)
             .border(t.size.border)
             .border_color(paint.border)
             .bg(paint.fill)
-            .text_spec(t.role(if self.mono.is_some() {
-                TextRole::MonoControl
-            } else {
-                TextRole::Control
-            }))
-            .text_color(self.mono.unwrap_or(paint.text))
+            .text_spec(t.role(TextRole::Control))
+            .text_color(paint.text)
             .whitespace_nowrap()
             .role(Role::Button)
             .aria_label(self.label.clone())
