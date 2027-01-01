@@ -540,8 +540,27 @@ impl Gallery {
                 ("strong", t.border_strong),
                 ("divider", t.divider),
                 ("text", t.text),
+                ("secondary", t.text_secondary),
                 ("muted", t.text_muted),
+                ("accent ink", t.accent_ink),
             ])))
+            // Each of them reads on the card and on the page at 4.5 to 1 or better.
+            .child(
+                Demo::new("Text colours").children(
+                    [
+                        ("Names and values", t.text),
+                        ("Labels and help", t.text_secondary),
+                        ("Off, empty, placeholder", t.text_muted),
+                        ("Accent as text", t.accent_ink),
+                    ]
+                    .map(|(words, color)| {
+                        div()
+                            .text_spec(t.role(TextRole::Body))
+                            .text_color(color)
+                            .child(words)
+                    }),
+                ),
+            )
             .child(
                 Demo::new("Accent tints")
                     .children(tints.map(|(name, tint)| swatch(name.into(), t.accent_tint(tint)))),
@@ -583,11 +602,13 @@ impl Gallery {
             ("Secondary", ButtonStyle::Secondary),
             ("Ghost", ButtonStyle::Ghost),
             ("Danger", ButtonStyle::Danger),
+            // An action inside a line of text: the clip line, the status bar.
+            ("Text", ButtonStyle::Text),
         ];
         let said = |what: &'static str| {
             cx.listener(move |this, _: &gpui::ClickEvent, _, cx| this.log(what, cx))
         };
-        Self::card("Buttons", "four styles · heights 26 to 34", t)
+        Self::card("Buttons", "five styles · heights 28, 32 and 36", t)
             .children(styles.map(|(name, style)| {
                 Demo::new(name).children(SIZES.into_iter().enumerate().map(
                     |(index, (size, label))| {
