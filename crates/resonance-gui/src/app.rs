@@ -210,7 +210,7 @@ fn theme_named(name: &str) -> Theme {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::prefs::{Page, UiMode};
+    use crate::model::prefs::{Page, Prefs, UiMode};
     use gpui::TestAppContext;
     use std::cell::Cell;
     use std::rc::Rc;
@@ -234,6 +234,8 @@ mod tests {
     #[test]
     fn old_saved_labels_still_import() {
         for (label, theme) in [
+            // The default before Ember: a settings file that names it keeps it.
+            ("Nocturne", Theme::Nocturne),
             ("Native (auto)", Theme::NativeAuto),
             ("Native Dark", Theme::NativeDark),
             ("Native Light", Theme::NativeLight),
@@ -246,7 +248,8 @@ mod tests {
         ] {
             assert_eq!(theme_named(label), theme);
         }
-        assert_eq!(Theme::default(), Theme::Nocturne);
+        assert_eq!(Theme::default(), Theme::Ember);
+        assert_eq!(theme_named(&Prefs::default().theme), Theme::Ember);
     }
 
     struct Watcher;

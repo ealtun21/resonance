@@ -7,7 +7,7 @@ use gpui::{BoxShadow, FontWeight, Hsla, Pixels, Styled, px, relative};
 
 use super::color::{Oklch, Srgb, contrast_color, gain_color};
 use super::fonts;
-use super::palette::{NOCTURNE, Palette, Ramp, Scheme};
+use super::palette::{EMBER, Palette, Ramp, Scheme};
 
 /// The accent (or another base colour) at one of the mockup's fixed opacities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -597,8 +597,6 @@ const MOTION: Motion = Motion {
     ease: gpui::ease_in_out,
 };
 
-/// The unsaved-changes dot; fixed in the mockup, kept readable on light surfaces here.
-const WARN: Srgb = Srgb::hex(0x00c9_a15c);
 /// Contrast every colour used for text reaches on a card and on the page, or is moved to.
 const READABLE_FLOOR: f64 = 4.5;
 /// What a curve needs against the card: it is a line, not text.
@@ -695,7 +693,7 @@ impl Tokens {
             boost: readable(palette.boost).into(),
             cut: readable(palette.cut).into(),
             highlight: readable(palette.highlight).into(),
-            warn: readable(WARN).into(),
+            warn: readable(palette.warning).into(),
             focus_ring: readable(palette.accent).into(),
             on_accent: contrast_color(accent),
             knob_on: if WHITE.contrast(palette.accent) < KNOB_FLOOR {
@@ -849,18 +847,19 @@ const LINE_11: f32 = 16.0 / 11.0;
 
 impl Default for Tokens {
     fn default() -> Self {
-        Self::resolve(&NOCTURNE)
+        Self::resolve(&EMBER)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::palette::{
-        BREEZE_DARK, GRUVBOX, LIGHT, MATRIX, NATIVE_DARK, NATIVE_LIGHT, NORD,
+        BREEZE_DARK, GRUVBOX, LIGHT, MATRIX, NATIVE_DARK, NATIVE_LIGHT, NOCTURNE, NORD,
     };
     use super::*;
 
-    const ALL: [(&str, Palette); 8] = [
+    const ALL: [(&str, Palette); 9] = [
+        ("ember", EMBER),
         ("nocturne", NOCTURNE),
         ("native dark", NATIVE_DARK),
         ("native light", NATIVE_LIGHT),
@@ -1050,7 +1049,13 @@ mod tests {
     fn the_switch_knob_stands_out_from_its_track() {
         let white = Srgb::new(255, 255, 255);
         for (name, palette) in ALL {
-            assert_eq!(srgb(Tokens::resolve(&palette).knob_on), white, "{name}");
+            let t = Tokens::resolve(&palette);
+            if palette == EMBER {
+                // White does not show on amber: the knob is dark there.
+                assert!(srgb(t.knob_on).contrast(srgb(t.accent)) >= READABLE_FLOOR);
+            } else {
+                assert_eq!(srgb(t.knob_on), white, "{name}");
+            }
         }
         for pale in [0x00ff_d0dc, 0x00cb_beff, 0x00ee_eeee, 0x00d8_a35c] {
             let t = with_accent(Srgb::hex(pale));

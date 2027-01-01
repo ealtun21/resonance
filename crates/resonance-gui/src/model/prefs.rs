@@ -142,7 +142,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             // The look a fresh install starts with (`Theme::default`).
-            theme: "Nocturne".to_owned(),
+            theme: "Ember".to_owned(),
             zoom: Zoom::default(),
             ui_mode: UiMode::default(),
             show_slope: false,
@@ -464,6 +464,16 @@ mod tests {
         let loaded = Dirs::new().load();
         assert_eq!(loaded.prefs, Prefs::default());
         assert!(loaded.first_run && loaded.problem.is_none());
+    }
+
+    #[test]
+    fn a_file_without_a_theme_gets_the_default_and_a_named_theme_is_kept() {
+        let dirs = Dirs::new();
+        dirs.put("tour_seen = true\n");
+        assert_eq!(dirs.load().prefs.theme, "Ember");
+        // The default of earlier versions is not moved to the new one.
+        dirs.put("theme = \"Nocturne\"\n");
+        assert_eq!(dirs.load().prefs.theme, "Nocturne");
     }
 
     #[test]
