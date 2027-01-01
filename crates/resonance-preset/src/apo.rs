@@ -300,13 +300,10 @@ fn render_apo(
         }
         let state = if b.enabled { "ON" } else { "OFF" };
         let kw = apo_keyword(b.filter_type);
+        // Two decimals at most, and only the ones needed: 105 stays "105", 62.5 reads back as 62.5.
+        let fc = (b.freq * 100.0).round() / 100.0;
         // Shelves/peaking carry gain; pass/notch/allpass omit it (APO ignores it there).
-        write!(
-            out,
-            "Filter {n}: {state} {kw} Fc {fc:.0} Hz",
-            n = i + 1,
-            fc = b.freq,
-        )?;
+        write!(out, "Filter {n}: {state} {kw} Fc {fc} Hz", n = i + 1)?;
         if filter_uses_gain(b.filter_type) {
             write!(out, " Gain {g:.1} dB", g = b.gain_db)?;
         }
@@ -532,6 +529,32 @@ mod tests {
                 assert!((a.gain_db - b.gain_db).abs() < 0.05, "gain mismatch");
             }
         }
+    }
+
+    #[test]
+    fn write_apo_keeps_fractional_frequencies() {
+        let band = |freq| EqBand {
+            filter_type: ApoFilterType::Peaking,
+            freq,
+            gain_db: 1.0,
+            q: 1.0,
+            enabled: true,
+            channels: u64::MAX,
+        };
+        let freqs = [62.5, 105.0, 31.25, 19999.99];
+        let text = write_apo(0.0, &freqs.map(band), None);
+        for fc in ["Fc 62.5 Hz", "Fc 105 Hz", "Fc 31.25 Hz", "Fc 19999.99 Hz"] {
+            assert!(text.contains(fc), "{fc} missing in:\n{text}");
+        }
+        let read: Vec<u64> = parse_apo(&text)
+            .unwrap()
+            .bands
+            .iter()
+            .map(|b| b.freq.to_bits())
+            .collect();
+        assert_eq!(read, freqs.map(f64::to_bits));
+        // A third decimal is rounded away.
+        assert!(write_apo(0.0, &[band(440.004)], None).contains("Fc 440 Hz"));
     }
 
     #[test]
