@@ -1,21 +1,22 @@
-//! The Mixer page: the active output with its levels, application and output volumes, and
-//! in Advanced mode the channel controls and what the EQ does to each channel.
+//! The Mixer page. At the left what plays and how loud: the output in use with its levels,
+//! then the applications. At the right where it goes: the outputs, and in Advanced mode the
+//! channel controls and what the EQ does to each channel.
 
 use std::collections::BTreeSet;
 
 use gpui::{
     AnyElement, App, Context, Div, ElementId, Entity, FocusHandle, Focusable, Hsla, IntoElement,
-    Render, Role, SharedString, Stateful, Window, div, prelude::*,
+    Pixels, Render, Role, SharedString, Stateful, Window, div, prelude::*, px,
 };
 use resonance_ipc::{AppStream, DaemonState, RoutingMatrix, SinkVolume};
 
-use super::card_columns;
+use super::{Columns, WidthClass, WindowClass, page_frame, section};
 use crate::app::AppHandle;
 use crate::curve::{Response, ViewRange, display_range};
 use crate::icons::{Icon, icon};
 use crate::kit::{
-    self, Button, Card, Divider, EmptyState, IconButton, Kicker, Meter, MiniPlot, ScrollArea,
-    Select, SelectItem, Series, Slider, SliderStyle, Tag, TagTone, Toggle, ValueRange,
+    self, Button, EmptyState, IconButton, Meter, MiniPlot, ScrollArea, SectionHead, Select,
+    SelectItem, Series, Slider, SliderRow, SliderStyle, Tag, TagTone, Toggle, ValueRange,
 };
 use crate::model::Model;
 use crate::model::actions::Switch;
@@ -26,22 +27,51 @@ use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint};
 
 /// 0 to 100 %. A boost above that is set elsewhere and shows as its number.
 const VOLUME: ValueRange = ValueRange::new(0.0, 1.0, 0.01);
-/// Above this a volume counts as boosted.
-const FULL: f64 = 1.0001;
 /// The quiet end of the level bars.
 const METER_FLOOR_DB: f32 = -60.0;
 const CURVE_POINTS: usize = 240;
+/// The plot of the channels takes the spare height of its column between these two; in
+/// one column it has the lower one.
+const PLOT_H: (Pixels, Pixels) = (px(120.0), px(320.0));
 
-/// Input and output level and the clip light. A view of its own because it changes 30
-/// times a second.
+/// How the page is laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    /// One column, and the page scrolls.
+    Single,
+    /// Two columns that scroll on their own.
+    Split,
+}
+
+impl Layout {
+    fn of(window: &Window, cx: &App) -> Self {
+        match WindowClass::of(window, cx).width {
+            WidthClass::Compact => Self::Single,
+            WidthClass::Regular | WidthClass::Wide => Self::Split,
+        }
+    }
+}
+
+/// The part of the "Output" section a view of the meters draws.
+#[derive(Debug, Clone, Copy)]
+enum MeterPart {
+    /// The rows "Level in" and "Level out" under the master row.
+    Levels,
+    /// The tag in the heading: clipping or not.
+    Clip,
+}
+
+/// Input and output level, or the clip tag. A view of its own because it changes 30 times
+/// a second.
 struct MasterMeters {
     app: AppHandle,
+    part: MeterPart,
 }
 
 impl MasterMeters {
-    fn new(app: AppHandle, cx: &mut Context<Self>) -> Self {
+    fn new(app: AppHandle, part: MeterPart, cx: &mut Context<Self>) -> Self {
         cx.observe(app.meters(), |_, _, cx| cx.notify()).detach();
-        Self { app }
+        Self { app, part }
     }
 }
 
@@ -58,42 +88,34 @@ impl Render for MasterMeters {
         let t = cx.theme();
         let meters = self.app.meters().read(cx);
         let levels = &meters.frame.meters;
-        let tag = if meters.clipping {
-            Tag::new("clipping").tone(TagTone::Warn)
-        } else {
-            Tag::new("no clipping").tone(TagTone::Boost)
-        };
-        let row = |name: &'static str, peak: f32| {
-            div()
-                .flex()
-                .items_center()
-                .gap(t.space.s8)
-                .child(div().w(t.size.divider).flex_none().child(name))
-                .child(Meter::new(lit(peak)).flex_1())
-                .child(
+        let row = |id: &'static str, name: &'static str, peak: f32| {
+            SliderRow::new(id, name)
+                // Blank where a volume has its icon and its mute button, so that the bar
+                // stands under the sliders.
+                .leading(div().w(t.size.icon_nav))
+                .slider(
                     div()
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .child(format::level(peak)),
+                        .debug_selector(move || id.to_owned())
+                        .child(Meter::new(lit(peak))),
                 )
+                // The value has a column of its own here and needs no padding.
+                .value(format::level(peak).trim_start().to_owned())
+                .trailing(div().w(t.size.icon_button))
+                .compact()
         };
-        div()
-            .debug_selector(|| "master-meters".into())
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(t.space.s16)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(t.space.s4)
-                    .w(t.size.menu_min_w)
-                    .text_spec(t.role(TextRole::MonoMeter))
-                    .child(row("in", levels.in_peak))
-                    .child(row("out", levels.out_peak)),
-            )
-            .child(tag)
+        match self.part {
+            MeterPart::Levels => div()
+                .debug_selector(|| "master-meters".into())
+                .child(row("level-in", "Level in", levels.in_peak))
+                .child(row("level-out", "Level out", levels.out_peak).last())
+                .into_any_element(),
+            MeterPart::Clip if meters.clipping => {
+                Tag::new("clipping").tone(TagTone::Warn).into_any_element()
+            }
+            MeterPart::Clip => Tag::new("no clipping")
+                .tone(TagTone::Boost)
+                .into_any_element(),
+        }
     }
 }
 
@@ -215,23 +237,22 @@ fn output_label(sink: &SinkVolume) -> &str {
     }
 }
 
-/// One volume row: what it is, how loud, and what its controls do.
+/// One volume row: what it is and how loud.
 struct Strip {
     /// Stable while the list around it changes, so that a drag stays on its row.
     key: String,
     icon: Icon,
-    icon_color: Hsla,
     name: String,
-    name_color: Hsla,
     volume: f64,
     muted: bool,
-    tag: Option<Tag>,
+    tag: Option<AnyElement>,
 }
 
 pub(crate) struct Mixer {
     app: AppHandle,
     focus: FocusHandle,
-    meters: Entity<MasterMeters>,
+    levels: Entity<MasterMeters>,
+    clip: Entity<MasterMeters>,
     curves: Curves,
     /// Channels whose curve is switched off in the legend.
     hidden: BTreeSet<usize>,
@@ -249,66 +270,67 @@ impl Mixer {
             }
         })
         .detach();
+        let meters = |part, cx: &mut Context<Self>| {
+            let app = app.clone();
+            cx.new(|cx| MasterMeters::new(app, part, cx))
+        };
         Self {
             curves: app.model(cx).state().map_or_default(Curves::of),
-            meters: cx.new(|cx| MasterMeters::new(app.clone(), cx)),
+            levels: meters(MeterPart::Levels, cx),
+            clip: meters(MeterPart::Clip, cx),
             app,
             focus: cx.focus_handle(),
             hidden: BTreeSet::new(),
         }
     }
 
-    fn master(&self, state: &DaemonState, window: &Window, cx: &App) -> impl IntoElement + use<> {
+    /// The output in use: the picker in the name's place, then its volume like any other.
+    fn master(&self, state: &DaemonState, cx: &App) -> SliderRow {
         let t = cx.theme();
+        let row = SliderRow::new("master", "Output")
+            .icon(Icon::SpeakerHigh)
+            .name_slot(self.output_picker(state, cx));
         let sink = state
             .sinks
             .iter()
             .find(|sink| Some(&sink.name) == state.active_output.as_ref());
-        let volume = match sink {
-            Some(sink) => div()
-                .flex()
-                .flex_1()
-                .items_center()
-                .gap(t.space.s10)
-                .min_w(t.size.menu_min_w)
-                .child(
+        let Some(sink) = sink else {
+            // The sentence starts where the rows below have their sliders, so the value and
+            // the button keep their room; it may run on into the empty value column.
+            return row
+                .slider(
                     div()
-                        .debug_selector(|| "master-volume".into())
-                        .flex_1()
-                        .max_w(t.size.slider_max_w)
-                        .child(self.volume_slider(
-                            "master",
-                            output_label(sink),
-                            sink.volume,
-                            &sink.name,
-                            Model::set_sink_volume,
-                        )),
+                        .whitespace_nowrap()
+                        .text_spec(t.role(TextRole::Help))
+                        .child("This output has no volume control"),
                 )
-                .child(percent(sink.volume, sink.muted.into(), cx))
-                .children(sink.muted.then(|| {
-                    div()
-                        .debug_selector(|| "master-muted".into())
-                        .child(Tag::new("muted").tone(TagTone::Warn))
-                })),
-            None => div()
-                .flex_1()
-                .min_w(t.size.menu_min_w)
-                .text_spec(t.role(TextRole::Help))
-                .child("This output has no volume control"),
+                .value("")
+                .trailing(div().w(t.size.icon_button));
         };
-        // The narrowest page area that holds everything in one row.
-        let one_row = window.viewport_size().width - t.height.rail >= t.size.column_min_w * 2.5;
-        Card::new().child(
+        let (label, mute) = (output_label(sink), Switch::from(sink.muted));
+        row.when(sink.muted, |row| {
+            row.muted().tag(
+                div()
+                    .debug_selector(|| "master-muted".into())
+                    .child(Tag::new("muted").tone(TagTone::Warn)),
+            )
+        })
+        .slider(
             div()
-                .flex()
-                .when(!one_row, Styled::flex_wrap)
-                .items_center()
-                .gap(t.space.s16)
-                .child(Kicker::new("Master"))
-                .child(self.output_picker(state, cx))
-                .child(volume)
-                .children(one_row.then(Divider::vertical))
-                .child(self.meters.clone()),
+                .debug_selector(|| "master-volume".into())
+                .child(self.volume_slider(
+                    label,
+                    sink.volume,
+                    mute,
+                    &sink.name,
+                    Model::set_sink_volume,
+                )),
+        )
+        .value(format::volume(sink.volume))
+        .trailing(
+            div()
+                .debug_selector(|| "master-mute".into())
+                .child(self.mute_button(label, mute, &sink.name, Model::set_sink_mute)),
         )
     }
 
@@ -323,7 +345,6 @@ impl Mixer {
         let app = self.app.clone();
         let select = Select::new("output", selected)
             .label("Output device")
-            .leading_icon(Icon::SpeakerHigh)
             .placeholder(
                 state
                     .preferred_output
@@ -349,184 +370,136 @@ impl Mixer {
             });
         div()
             .debug_selector(|| "output-picker".into())
+            // As wide as the name column lets it be.
             .w(t.size.tooltip_max_w)
-            .min_w(t.size.menu_min_w)
-            .flex_shrink_1()
+            .max_w_full()
             .child(select)
     }
 
     fn volume_slider(
         &self,
-        id: impl Into<ElementId>,
         label: &str,
         volume: f64,
+        mute: Switch,
         key: &str,
         set: fn(&mut Model, &str, f64),
     ) -> Slider {
         let (app, key) = (self.app.clone(), key.to_owned());
-        Slider::new(id, volume.min(VOLUME.max()), VOLUME)
+        Slider::new("volume", volume.min(VOLUME.max()), VOLUME)
             .kind(SliderStyle::Standard)
             .label(format!("{label} volume"))
             .default_value(VOLUME.max())
+            // Silenced, but it can still be set.
+            .when(mute.is_on(), Slider::muted)
             .on_change(move |volume, _, cx| {
                 app.update(cx, |session| set(&mut session.model, &key, *volume));
             })
     }
 
-    fn strip(
+    fn mute_button(
+        &self,
+        name: &str,
+        mute: Switch,
+        key: &str,
+        set: fn(&mut Model, &str, Switch),
+    ) -> IconButton {
+        let (glyph, verb, next) = match mute {
+            Switch::On => (Icon::SpeakerSlashFill, "Unmute", Switch::Off),
+            Switch::Off => (Icon::SpeakerHigh, "Mute", Switch::On),
+        };
+        let (app, key) = (self.app.clone(), key.to_owned());
+        IconButton::new("mute", glyph, format!("{verb} {name}"))
+            .when(mute.is_on(), IconButton::alert)
+            .on_click(move |_, _, cx| {
+                app.update(cx, |session| set(&mut session.model, &key, next));
+            })
+    }
+
+    fn volume_row(
         &self,
         strip: Strip,
         set_volume: fn(&mut Model, &str, f64),
         set_mute: fn(&mut Model, &str, Switch),
-        cx: &App,
-    ) -> impl IntoElement + use<> {
-        let t = cx.theme();
-        let slider =
-            self.volume_slider("volume", &strip.name, strip.volume, &strip.key, set_volume);
-        let (glyph, verb, next) = if strip.muted {
-            (Icon::SpeakerSlashFill, "Unmute", Switch::Off)
-        } else {
-            (Icon::SpeakerHigh, "Mute", Switch::On)
-        };
-        let mute = {
-            let (app, key) = (self.app.clone(), strip.key.clone());
-            IconButton::new("mute", glyph, format!("{verb} {}", strip.name))
-                .when(strip.muted, IconButton::alert)
-                .on_click(move |_, _, cx| {
-                    app.update(cx, |session| set_mute(&mut session.model, &key, next));
-                })
-        };
-        let selector = strip.key.clone();
-        let (volume_selector, mute_selector) = (selector.clone(), selector);
-        div()
-            .id(SharedString::from(strip.key))
-            .flex()
-            .items_center()
-            .gap(t.space.s12)
-            .child(
+    ) -> SliderRow {
+        let mute = Switch::from(strip.muted);
+        let slider = self.volume_slider(&strip.name, strip.volume, mute, &strip.key, set_volume);
+        let button = self.mute_button(&strip.name, mute, &strip.key, set_mute);
+        let (volume_selector, mute_selector) = (strip.key.clone(), strip.key.clone());
+        SliderRow::new(SharedString::from(strip.key), strip.name)
+            .icon(strip.icon)
+            .when_some(strip.tag, SliderRow::tag)
+            .slider(
                 div()
-                    .flex()
-                    .flex_none()
-                    .justify_center()
-                    .w(t.size.icon_nav)
-                    .child(
-                        icon(strip.icon)
-                            .size(t.size.icon_lg)
-                            .color(strip.icon_color),
-                    ),
+                    .debug_selector(move || format!("volume-{volume_selector}"))
+                    .child(slider),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .h(t.size.icon_button_small)
-                            .gap(t.space.s8)
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_spec(t.role(TextRole::RowTitle))
-                                    .text_color(strip.name_color)
-                                    .child(strip.name),
-                            )
-                            .children(strip.tag)
-                            .child(div().flex_1())
-                            .child(percent(strip.volume, strip.muted.into(), cx)),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(move || format!("volume-{volume_selector}"))
-                            .max_w(t.size.slider_max_w)
-                            .child(slider),
-                    ),
-            )
-            .child(
+            .value(format::volume(strip.volume))
+            .trailing(
                 div()
                     .debug_selector(move || format!("mute-{mute_selector}"))
-                    .child(mute),
+                    .child(button),
             )
+            .when(strip.muted, SliderRow::muted)
     }
 
-    fn applications(&self, state: &DaemonState, cx: &App) -> Card {
-        let t = cx.theme();
-        let card = Card::new()
-            .kicker(Kicker::new("Applications"))
-            .head_right(note("per-app volume", cx))
-            .body_gap(t.space.s6)
-            .flex_1()
-            .min_w_0();
+    fn applications(&self, state: &DaemonState, cx: &App) -> Div {
         if state.apps.is_empty() {
-            return card.child(
-                EmptyState::new(Icon::MusicNotes, "Nothing is playing")
-                    .hint("Applications show up here while they play sound."),
+            return list(cx).child(
+                div()
+                    .debug_selector(|| "no-applications".into())
+                    .child(EmptyState::line("Nothing is playing")),
             );
         }
-        card.children(state.apps.iter().map(|app: &AppStream| {
+        let rows = state.apps.iter().map(|app: &AppStream| {
             let strip = Strip {
                 key: app.key.clone(),
                 icon: app_icon(&app.display_name),
-                icon_color: if app.muted {
-                    t.neutral.s600
-                } else {
-                    t.neutral.s300
-                },
                 name: app.display_name.clone(),
-                name_color: if app.muted {
-                    t.text_muted
-                } else if app.active {
-                    t.text
-                } else {
-                    t.text_secondary
-                },
                 volume: app.volume,
                 muted: app.muted,
                 tag: None,
             };
-            self.strip(strip, Model::set_app_volume, Model::set_app_mute, cx)
-        }))
+            let row = self.volume_row(strip, Model::set_app_volume, Model::set_app_mute);
+            if app.active || app.muted {
+                row
+            } else {
+                row.name_slot(idle_name(&app.display_name, cx))
+            }
+        });
+        list(cx).children(last_without_line(rows))
     }
 
-    fn outputs(&self, state: &DaemonState, cx: &App) -> Card {
-        let t = cx.theme();
-        let card = Card::new()
-            .kicker(Kicker::new("Outputs"))
-            .head_right(note("device volume · two-way synced", cx))
-            .body_gap(t.space.s6)
-            .min_w_0();
+    fn outputs(&self, state: &DaemonState, cx: &App) -> Div {
         if state.sinks.is_empty() {
-            return card.child(
-                EmptyState::new(Icon::SpeakerNone, "No output volumes")
-                    .hint("Outputs show up here when the sound system reports them."),
+            return list(cx).child(
+                div()
+                    .debug_selector(|| "no-outputs".into())
+                    .child(EmptyState::line("No output volumes")),
             );
         }
-        card.children(state.sinks.iter().map(|sink| {
+        let rows = state.sinks.iter().map(|sink| {
             let active = Some(&sink.name) == state.active_output.as_ref();
             let label = output_label(sink);
             let strip = Strip {
                 key: sink.name.clone(),
                 icon: output_icon(&sink.name, label),
-                icon_color: if active { t.accent } else { t.neutral.s400 },
                 name: label.to_owned(),
-                name_color: if sink.muted { t.text_muted } else { t.text },
                 volume: sink.volume,
                 muted: sink.muted,
-                tag: Some(if active {
-                    Tag::new("active").tone(TagTone::Boost)
-                } else {
-                    Tag::new("idle")
+                // Only the one in use says so: a tag on every other row would say nothing.
+                tag: active.then(|| {
+                    div()
+                        .debug_selector(|| "output-active".into())
+                        .child(Tag::new("active").tone(TagTone::Boost))
+                        .into_any_element()
                 }),
             };
-            self.strip(strip, Model::set_sink_volume, Model::set_sink_mute, cx)
-        }))
+            self.volume_row(strip, Model::set_sink_volume, Model::set_sink_mute)
+        });
+        list(cx).children(last_without_line(rows))
     }
 
-    fn channels(&self, state: &DaemonState, cx: &App) -> Card {
+    fn channels(&self, state: &DaemonState, cx: &App) -> Div {
         let t = cx.theme();
         let summary = std::iter::once(labels::channel_count_label(
             state.channels,
@@ -535,17 +508,10 @@ impl Mixer {
         .chain((!state.channel_layout.is_empty()).then(|| state.channel_layout.join(" ")))
         .collect::<Vec<_>>()
         .join(" · ");
-        let card = Card::new()
-            .kicker(Kicker::new("Channels"))
-            .head_right(note(summary, cx))
-            .body_gap(t.space.s12)
-            .flex_1()
-            .min_w_0();
+        let head = SectionHead::new("Channels").note(summary);
         if state.channels < 2 {
-            return card.child(
-                div()
-                    .text_spec(t.role(TextRole::Help))
-                    .child("Stereo or multichannel output required."),
+            return section(head, cx).child(
+                list(cx).child(EmptyState::line("Stereo or multichannel output required.")),
             );
         }
         let swapped = state.routing == Some(RoutingMatrix::swap(state.channels, 0, 1));
@@ -562,18 +528,22 @@ impl Mixer {
                 });
             })
         };
-        let clear = state.routing.is_some().then(|| {
+        let head = if state.routing.is_some() {
             let app = self.app.clone();
-            div().debug_selector(|| "clear-routing".into()).child(
-                Button::new("clear-routing", "Clear routing")
-                    .size(ControlSize::H28)
-                    .icon(Icon::X)
-                    .tooltip("Remove channel routing (straight passthrough)")
-                    .on_click(move |_, _, cx| {
-                        app.update(cx, |session| session.model.clear_routing());
-                    }),
+            head.action(
+                div().debug_selector(|| "clear-routing".into()).child(
+                    Button::new("clear-routing", "Clear routing")
+                        .size(ControlSize::H28)
+                        .icon(Icon::X)
+                        .tooltip("Remove channel routing (straight passthrough)")
+                        .on_click(move |_, _, cx| {
+                            app.update(cx, |session| session.model.clear_routing());
+                        }),
+                ),
             )
-        });
+        } else {
+            head
+        };
         let custom = state.routing.is_some() && !swapped;
         let multichannel = state.channels > 2;
         let per_channel = self.app.model(cx).prefs().per_channel_eq;
@@ -604,22 +574,25 @@ impl Mixer {
             .debug_selector(|| "swap".into())
             .child(swap);
         let swap_hint = "Swap the front-left and front-right channels";
-        card.child(
-            switch_row(
-                kit::with_tooltip(swap, Some(swap_hint.into()), cx),
-                "Swap L / R",
-                custom.then(|| "other routing is active".into()),
-                cx,
-            )
-            .child(div().flex_1())
-            .children(clear),
+        section(head, cx).child(
+            list(cx)
+                .child(switch_row(
+                    kit::with_tooltip(swap, Some(swap_hint.into()), cx),
+                    "Swap L / R",
+                    custom.then(|| "other routing is active".into()),
+                    cx,
+                ))
+                .child(
+                    switch_row(
+                        div().debug_selector(|| "per-channel".into()).child(split),
+                        "Per-channel EQ",
+                        Some(hint.into()),
+                        cx,
+                    )
+                    .border_t(t.size.border)
+                    .border_color(t.border),
+                ),
         )
-        .child(switch_row(
-            div().debug_selector(|| "per-channel".into()).child(split),
-            "Per-channel EQ",
-            Some(hint.into()),
-            cx,
-        ))
     }
 
     /// Whether the channels have curves of their own to show: not while per-channel EQ is off
@@ -634,7 +607,13 @@ impl Mixer {
                         .any(|band| !band.channels.is_global(state.channels))))
     }
 
-    fn response(&self, state: &DaemonState, cx: &mut Context<Self>) -> Card {
+    /// What the EQ does to each channel: the heading, the plot and the legend under it.
+    fn response(
+        &self,
+        state: &DaemonState,
+        layout: Layout,
+        cx: &mut Context<Self>,
+    ) -> (SectionHead, Div, Div) {
         let on = state.enabled && state.eq_enabled;
         let curves = &self.curves;
         let range = curves.range_db;
@@ -665,7 +644,7 @@ impl Mixer {
             .rev()
             .fold(
                 MiniPlot::new("channel-response")
-                    .h(t.size.channel_plot)
+                    .h_full()
                     .range_db(-range as f32, range as f32)
                     .guides([0.233, 0.566, 0.9])
                     .mark(0.233, "100")
@@ -676,36 +655,47 @@ impl Mixer {
                     plot.series(Series::new(curve.points.clone()).color(color(channel)))
                 },
             );
+        let (least, most) = (t.scaled(PLOT_H.0), t.scaled(PLOT_H.1));
+        let plot = div()
+            .debug_selector(|| "channel-plot".into())
+            .map(|frame| match layout {
+                Layout::Single => frame.flex_none().h(least),
+                // The spare height of the column, within limits.
+                Layout::Split => frame
+                    .flex_grow(1.0)
+                    .flex_shrink_0()
+                    .flex_basis(least)
+                    .max_h(most),
+            })
+            .child(plot);
         let legend: Vec<(usize, SharedString, Hsla)> = curves
             .channels
             .iter()
             .enumerate()
             .map(|(channel, curve)| (channel, curve.label.clone().into(), color(channel)))
             .collect();
-        let head = note(format!("{about} · ±{range:.0} dB"), cx);
-        let gaps = (t.space.s12, t.space.s16);
-        Card::new()
-            .kicker(Kicker::new("Per-channel response"))
-            .head_right(head)
-            .body_gap(gaps.0)
-            .child(plot)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(gaps.1)
-                    .children(legend.into_iter().map(|(channel, label, color)| LegendEye {
-                        channel,
-                        label,
-                        color,
-                        shown: Switch::from(!self.hidden.contains(&channel)),
-                        page: cx.entity(),
-                    })),
-            )
+        let legend = div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .gap_x(t.space.s8)
+            // The first eye stands on the plot's left edge; its padding is for the hover.
+            .ml(-t.space.s6)
+            .children(legend.into_iter().map(|(channel, label, color)| LegendEye {
+                channel,
+                label,
+                color,
+                shown: Switch::from(!self.hidden.contains(&channel)),
+                page: cx.entity(),
+            }));
+        let head = SectionHead::new("Per-channel response")
+            .note(format!("{about} \u{b7} \u{b1}{range:.0} dB"));
+        (head, plot, legend)
     }
 }
 
-/// An eye and a channel name: shows or hides that channel's curve.
+/// An eye, a sample of the line and a channel name: shows or hides that channel's curve.
+/// The legend of the graph has the same form.
 #[derive(IntoElement)]
 struct LegendEye {
     channel: usize,
@@ -727,12 +717,20 @@ impl RenderOnce for LegendEye {
         let id = ElementId::from(("eye", channel));
         let focus = kit::focus_handle(&id, window, cx);
         let t = cx.theme();
-        let (glyph, tint, text, verb) = match shown {
-            Switch::On => (Icon::EyeFill, color, t.text, "Hide"),
-            Switch::Off => (Icon::EyeSlash, t.neutral.s600, t.text_muted, "Show"),
+        // The eye stays neutral: the line beside it carries the colour.
+        let (glyph, tone, verb) = match shown {
+            Switch::On => (Icon::Eye, t.text_secondary, "Hide"),
+            Switch::Off => (Icon::EyeSlash, t.text_muted, "Show"),
         };
-        let (radius, lit) = (t.radius.small, t.text);
+        let radius = t.radius.small;
         let tooltip = SharedString::from(format!("{verb} {label}"));
+        let line = div()
+            .flex_none()
+            .w(t.space.s16)
+            .h(t.size.curve)
+            .rounded(t.radius.track)
+            .bg(color)
+            .when(!shown.is_on(), |line| line.opacity(t.disabled_opacity));
         let eye: Stateful<Div> = div()
             .id(id)
             .debug_selector(move || format!("eye-{channel}"))
@@ -741,13 +739,14 @@ impl RenderOnce for LegendEye {
             .flex()
             .items_center()
             .gap(t.space.s6)
-            .px(t.space.s4)
-            .py(t.space.s2)
+            .h(t.size.slider_box)
+            .px(t.space.s6)
             .rounded(radius)
-            .text_spec(t.role(TextRole::Control))
-            .text_color(text)
+            .text_spec(t.role(TextRole::Legend))
+            .text_color(tone)
+            .whitespace_nowrap()
             .cursor_pointer()
-            .hover(|s| s.text_color(lit).bg(t.accent_tint(Tint::Hover)))
+            .hover(|s| s.bg(t.accent_tint(Tint::Hover)))
             .role(Role::Button)
             .aria_label(tooltip.clone())
             .on_click(move |_, _, cx| {
@@ -758,37 +757,52 @@ impl RenderOnce for LegendEye {
                     cx.notify();
                 });
             })
-            .child(icon(glyph).size(t.size.icon_md).color(tint))
+            .child(icon(glyph).size(t.size.icon_sm).color(tone))
+            .child(line)
             .child(label)
             .children(kit::focus_ring(&focus, radius, window, cx));
         kit::with_tooltip(eye, Some(tooltip), cx)
     }
 }
 
-/// The quiet words at the right of a card head.
-fn note(text: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .text_spec(cx.theme().role(TextRole::Caption))
-        .child(text.into())
-}
-
-/// A volume in per cent, lit when it is a boost.
-fn percent(volume: f64, mute: Switch, cx: &App) -> Div {
+/// The rows of a section, under the line that closes its heading.
+fn list(cx: &App) -> Div {
     let t = cx.theme();
     div()
-        .flex_none()
-        .text_spec(t.role(TextRole::MonoSmall))
-        .text_color(if mute.is_on() {
-            t.text_muted
-        } else if volume > FULL {
-            t.boost
-        } else {
-            t.text_secondary
-        })
-        // Padded so that the slider beside it keeps its length.
-        .child(format!("{:>4}", format::volume(volume)))
+        .flex()
+        .flex_col()
+        .border_t(t.size.border)
+        .border_color(t.border)
 }
 
+/// `rows` with the line under the last one left out: nothing follows it.
+fn last_without_line(
+    rows: impl ExactSizeIterator<Item = SliderRow>,
+) -> impl Iterator<Item = SliderRow> {
+    let last = rows.len().saturating_sub(1);
+    rows.enumerate()
+        .map(move |(index, row)| row.when(index == last, SliderRow::last))
+}
+
+/// The name of an application that is listed but plays nothing: quieter than one that
+/// plays. `SliderRow` has no tone for it.
+fn idle_name(name: &str, cx: &App) -> impl IntoElement + use<> {
+    let t = cx.theme();
+    let name = SharedString::from(name.to_owned());
+    kit::with_tooltip(
+        div()
+            .id("name")
+            .truncate()
+            .text_spec(t.role(TextRole::RowTitle))
+            .text_color(t.text_secondary)
+            .child(name.clone()),
+        Some(name),
+        cx,
+    )
+}
+
+/// A row that switches one thing: its name, a quiet note after it on the same line, and
+/// the switch at the right end.
 fn switch_row(
     toggle: impl IntoElement,
     label: &'static str,
@@ -798,17 +812,26 @@ fn switch_row(
     let t = cx.theme();
     div()
         .flex()
+        .flex_none()
         .items_center()
-        .gap(t.space.s10)
-        .min_h(t.size.badge)
-        .child(toggle)
+        .gap(t.space.s12)
+        .h(t.height.row)
+        .px(t.space.s12)
         .child(
             div()
                 .flex_none()
                 .text_spec(t.role(TextRole::RowTitle))
                 .child(label),
         )
-        .children(hint.map(|hint| note(hint, cx).min_w_0().truncate()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_spec(t.role(TextRole::Caption))
+                .children(hint),
+        )
+        .child(toggle)
 }
 
 impl Focusable for Mixer {
@@ -827,51 +850,108 @@ impl Render for Mixer {
         let Some(state) = self.app.model(cx).state().cloned() else {
             return page;
         };
+        let layout = Layout::of(window, cx);
         let advanced = self.app.read(cx).mode() == UiMode::Advanced;
-        let split = advanced && self.has_channel_curves(&state, cx);
-        let gap = cx.theme().space.card_gap;
-        let columns = div().flex().gap(gap).map(|columns| {
-            if card_columns(window, cx) > 1 {
-                columns
-            } else {
-                columns.flex_col()
-            }
-        });
-        let side: AnyElement = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .gap(gap)
-            .child(self.outputs(&state, cx))
-            .children(advanced.then(|| self.channels(&state, cx)))
-            .into_any_element();
-        page.child(
-            ScrollArea::new("mixer").size_full().child(
-                div()
+        let response = (advanced && self.has_channel_curves(&state, cx))
+            .then(|| self.response(&state, layout, cx));
+        let t = cx.theme();
+        let margin = WindowClass::of(window, cx).margin(t);
+        let output = section(
+            SectionHead::new("Output")
+                .note("what plays, and how loud")
+                .action(self.clip.clone()),
+            cx,
+        )
+        .flex_none()
+        .child(
+            list(cx)
+                .child(self.master(&state, cx))
+                .child(self.levels.clone()),
+        );
+        let applications_head = SectionHead::new("Applications").note("per-app volume");
+        let applications = self.applications(&state, cx);
+        let outputs = section(
+            SectionHead::new("Outputs").note("device volume, synced with the system"),
+            cx,
+        )
+        .flex_none()
+        .child(self.outputs(&state, cx));
+        let channels = advanced.then(|| self.channels(&state, cx).flex_none());
+        let sections = || div().flex().flex_col().gap(t.space.section);
+        match layout {
+            Layout::Split => {
+                // Down to the lower edge of the page: a row cut there says that there is more.
+                let scroll = |id: &'static str| ScrollArea::new(id).flex_1().min_h_0().mb(-margin);
+                // The output stays, and the applications scroll under their heading.
+                let left = sections().flex_1().min_h_0().child(output).child(
+                    section(applications_head, cx)
+                        .flex_1()
+                        .min_h_0()
+                        .child(scroll("mixer-applications").child(applications.pb(margin))),
+                );
+                // Sections stand further apart than the parts of one.
+                let (between, apart) = (t.space.s12, t.space.section - t.space.s12);
+                let right = div()
                     .flex()
                     .flex_col()
-                    .gap(gap)
-                    .p(cx.theme().space.page)
-                    .child(self.master(&state, window, cx))
-                    .child(columns.child(self.applications(&state, cx)).child(side))
-                    .children(split.then(|| self.response(&state, cx))),
+                    // At least as high as the column, so that the plot has a spare height.
+                    .min_h_full()
+                    .gap(between)
+                    .pb(margin)
+                    .child(outputs)
+                    .children(channels.map(|channels| channels.mt(apart)))
+                    .children(
+                        response
+                            .map(|(head, plot, legend)| {
+                                [
+                                    div().flex_none().mt(apart).child(head).into_any_element(),
+                                    plot.into_any_element(),
+                                    legend.into_any_element(),
+                                ]
+                            })
+                            .into_iter()
+                            .flatten(),
+                    );
+                page.child(
+                    page_frame(window, cx).child(
+                        Columns::new()
+                            .column(left)
+                            .column(scroll("mixer-side").child(right)),
+                    ),
+                )
+            }
+            Layout::Single => page.child(
+                ScrollArea::new("mixer").size_full().child(
+                    div().p(margin).child(
+                        Columns::new().column(
+                            sections()
+                                .child(output)
+                                .child(section(applications_head, cx).child(applications))
+                                .child(outputs)
+                                .children(channels)
+                                .children(response.map(|(head, plot, legend)| {
+                                    section(head, cx).child(plot).child(legend)
+                                })),
+                        ),
+                    ),
+                ),
             ),
-        )
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use gpui::{
-        Modifiers, MouseButton, MouseDownEvent, TestAppContext, VisualTestContext, px, size,
+        Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollEvent, TestAppContext,
+        VisualTestContext, point, px, size,
     };
     use resonance_ipc::Command;
 
     use super::*;
     use crate::model::demo;
     use crate::model::session::Session;
-    use crate::testing::{self, click, press, shown};
+    use crate::testing::{self, bounds, click, press, shown};
 
     #[test]
     fn the_automatic_output_is_called_that_in_the_list_and_by_its_device_when_closed() {
@@ -901,9 +981,13 @@ mod tests {
         session.model.update_prefs(|prefs| prefs.ui_mode = mode);
         session.connect(state);
         let (app, page, cx) = testing::open(cx, session, Mixer::new);
-        cx.simulate_resize(size(px(1400.0), px(1200.0)));
-        cx.run_until_parked();
+        resize(cx, 1400.0, 1200.0);
         (app, page, cx)
+    }
+
+    fn resize(cx: &mut VisualTestContext, width: f32, height: f32) {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
     }
 
     fn state(app: &AppHandle, cx: &mut VisualTestContext) -> DaemonState {
@@ -986,6 +1070,166 @@ mod tests {
         cx.update(|_, cx| app.update(cx, |session| session.connect(sample)));
         cx.run_until_parked();
         assert!(cx.debug_bounds("master-muted").is_some());
+    }
+
+    #[gpui::test]
+    fn the_master_row_mutes_the_output_in_use(cx: &mut TestAppContext) {
+        let mut sample = demo::state();
+        sample.active_output = Some(sample.sinks[1].name.clone());
+        let (app, _, cx) = open(cx, UiMode::Simple, sample);
+        click(cx, "master-mute");
+        let now = state(&app, cx);
+        assert!(now.sinks[1].muted && !now.sinks[0].muted);
+        assert!(shown(cx, "master-muted"));
+        click(cx, "master-mute");
+        assert!(!state(&app, cx).sinks[1].muted);
+    }
+
+    #[gpui::test]
+    fn only_the_output_in_use_carries_a_tag(cx: &mut TestAppContext) {
+        // The output of the sample has no volume of its own: no row is the one in use.
+        let mut sample = demo::state();
+        let (app, _, cx) = open(cx, UiMode::Simple, sample.clone());
+        assert!(!shown(cx, "output-active"));
+        sample.active_output = Some(sample.sinks[2].name.clone());
+        cx.update(|_, cx| app.update(cx, |session| session.connect(sample)));
+        cx.run_until_parked();
+        let (tag, row) = (bounds(cx, "output-active"), bounds(cx, HDMI_VOLUME));
+        assert!((tag.center().y - row.center().y).abs() < px(1.0));
+        assert!(tag.right() < row.left());
+    }
+
+    #[gpui::test]
+    fn the_page_has_two_columns_in_a_regular_window_and_one_below(cx: &mut TestAppContext) {
+        let (_, _, cx) = open(cx, UiMode::Advanced, demo::state());
+        // What plays at the left, where it goes at the right.
+        resize(cx, 1240.0, 680.0);
+        let (picker, apps) = (bounds(cx, "output-picker"), bounds(cx, "volume-spotify.88"));
+        assert!(picker.bottom() < apps.top());
+        for right in [HDMI_VOLUME, "swap", "channel-plot", "eye-0"] {
+            assert!(bounds(cx, right).left() > apps.right(), "{right}");
+        }
+        // One column: output, applications, outputs, channels, response.
+        resize(cx, 900.0, 600.0);
+        let order = [
+            "output-picker",
+            "volume-spotify.88",
+            HDMI_VOLUME,
+            "swap",
+            "channel-plot",
+            "eye-0",
+        ]
+        .map(|selector| bounds(cx, selector).top());
+        assert!(order.is_sorted(), "{order:?}");
+        assert_eq!(
+            bounds(cx, "volume-spotify.88").left(),
+            bounds(cx, HDMI_VOLUME).left()
+        );
+    }
+
+    #[gpui::test]
+    fn every_volume_and_level_has_its_slider_in_one_column(cx: &mut TestAppContext) {
+        let mut sample = demo::state();
+        sample.active_output = Some(sample.sinks[0].name.clone());
+        let (_, _, cx) = open(cx, UiMode::Simple, sample);
+        let t = cx.update(|_, cx| cx.theme().size);
+        let near = |a: Pixels, b: Pixels| (a - b).abs() < px(0.6);
+        for (width, height) in [(720.0, 480.0), (1240.0, 680.0), (1920.0, 1040.0)] {
+            resize(cx, width, height);
+            let master = bounds(cx, "master-volume");
+            for other in [
+                "volume-firefox.41",
+                "volume-discord.12",
+                "level-in",
+                "level-out",
+            ] {
+                let other = bounds(cx, other);
+                assert!(
+                    near(other.left(), master.left()) && near(other.right(), master.right()),
+                    "{width}: {other:?} under {master:?}"
+                );
+            }
+            // No slider is longer than its limit or shorter than it may get.
+            let long = master.size.width;
+            assert!(
+                long > t.slider_min_w && long < t.slider_max_w + px(0.6),
+                "{long:?}"
+            );
+            // The mute button ends the row inside the window.
+            let mute = bounds(cx, "mute-firefox.41");
+            assert!(master.right() < mute.left() && mute.right() < px(width));
+        }
+        // The widest window gives a slider its full length, and a row no more than its own.
+        assert!(near(bounds(cx, "master-volume").size.width, t.slider_max_w));
+        let outputs = bounds(cx, HDMI_MUTE).right() - bounds(cx, "volume-firefox.41").left();
+        assert!(outputs > t.row_max_w, "two columns: {outputs:?}");
+    }
+
+    #[gpui::test]
+    fn a_section_without_rows_says_so_in_one_line(cx: &mut TestAppContext) {
+        let mut sample = demo::state();
+        sample.apps.clear();
+        sample.sinks.clear();
+        let (_, _, cx) = open(cx, UiMode::Simple, sample);
+        let row = cx.update(|_, cx| cx.theme().height.row);
+        assert_eq!(bounds(cx, "no-applications").size.height, row);
+        assert_eq!(bounds(cx, "no-outputs").size.height, row);
+    }
+
+    #[gpui::test]
+    fn many_applications_scroll_under_the_output_and_their_heading(cx: &mut TestAppContext) {
+        let mut sample = demo::state();
+        sample.apps = (0..15)
+            .map(|n| AppStream {
+                key: format!("app.{n}"),
+                display_name: format!("Application {n}"),
+                pid: None,
+                volume: 1.0,
+                muted: false,
+                active: true,
+            })
+            .collect();
+        let (_, _, cx) = open(cx, UiMode::Simple, sample);
+        resize(cx, 1240.0, 680.0);
+        let places = |cx: &mut VisualTestContext| {
+            ["output-picker", "level-out", HDMI_VOLUME, "volume-app.0"]
+                .map(|selector| bounds(cx, selector).top())
+        };
+        let before = places(cx);
+        assert!(bounds(cx, "volume-app.14").top() > px(680.0));
+        let position = bounds(cx, "volume-app.3").center();
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
+            ..ScrollEvent::default()
+        });
+        cx.run_until_parked();
+        let after = places(cx);
+        assert_eq!(after[..3], before[..3]);
+        assert_eq!(after[3], before[3] - px(120.0));
+    }
+
+    #[gpui::test]
+    fn the_channel_plot_takes_the_spare_height_of_its_column_within_limits(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, _, cx) = open(cx, UiMode::Advanced, demo::state());
+        let (least, most) = PLOT_H;
+        let height = |cx: &mut VisualTestContext| bounds(cx, "channel-plot").size.height;
+        // More room than the plot may take.
+        assert_eq!(height(cx), most);
+        // Some room: the plot takes it, and the legend ends at the page margin.
+        resize(cx, 1240.0, 680.0);
+        let some = height(cx);
+        assert!(least < some && some < most, "{some:?}");
+        let margin = cx.update(|_, cx| cx.theme().space.page);
+        let end = bounds(cx, "eye-0").bottom();
+        assert!((end - (px(680.0) - margin)).abs() < px(1.0), "{end:?}");
+        // No room, or one column: its least height.
+        resize(cx, 1240.0, 480.0);
+        assert_eq!(height(cx), least);
+        resize(cx, 900.0, 600.0);
+        assert_eq!(height(cx), least);
     }
 
     /// What the page sends to a daemon that is in `state`.
