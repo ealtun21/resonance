@@ -241,8 +241,9 @@ the profile menu, the mode switch and undo / redo are available on every page.
 The app also shows the input and output levels, the DSP load and a clip
 warning. When the sound can clip, it offers to lower the preamp for you.
 
-If the daemon is not running, the app shows "Resonance is not running" with a
-**Start daemon** button and a **Start automatically at login** box.
+The app calls the daemon the sound engine. If it is not running, the app shows
+"The sound engine is not running" with a **Start the sound engine** button and
+a **Start automatically at login** box.
 
 Only one window runs at a time; starting the app again brings the open window
 to the front.
@@ -257,39 +258,43 @@ to the front.
     takes you to the Presets page.
   - **Tune by ear**: eight tone sliders (Rumble, Bass, Warmth, Voice, Presence,
     Clarity, Sparkle, Air) and a few starting points.
-- **Advanced** shows the bands on a graph with a band editor (filter type,
-  frequency, gain, Q, solo and listen), the reference curves and Auto-EQ.
+- **Advanced** shows the bands on a graph and in a table beside it (under it
+  in a small window). A row of the table holds one band: its on switch, filter
+  type, frequency, gain and Q. Solo, Listen, Remove and Add band are buttons
+  above the table. The reference curves and Auto-EQ are here too.
 
 ### Pages
 
 | Page | What it does |
 | --- | --- |
 | **Equalize** | The equalizer, in Simple or Advanced mode. |
-| **Effects** | The six effects, each with an on switch and an amount, and "Reset all". Convolution and output dither appear here once they are switched on in Setup. |
-| **Mixer** | Master volume, the output device, volume and mute for each application and each output, and the channel tools (swap left and right, clear routing, per-channel EQ). |
+| **Effects** | The six effects, each with an on switch and an amount, and "Reset all". Convolution and output dither appear here in Advanced mode once they are switched on in Setup. |
+| **Mixer** | Master volume and mute, the output device, volume and mute for each application and each output, and in Advanced mode the channel tools (swap left and right, clear routing, per-channel EQ). |
 | **Presets** | Your profiles, preset files, AutoEq and squig.link, the link between an output device and a profile, and A/B compare. |
-| **Setup** | Theme, interface size, advanced features, EQ phase, daemon and tray control, engine information. |
+| **Setup** | Theme, interface size, advanced features, EQ phase, sound engine and tray control, engine information. |
 
 <div align="center">
 <img src="https://raw.githubusercontent.com/wiki/ealtun21/resonance/gui-nord.png" alt="The Mixer page, Nord theme" width="820">
 </div>
 
-**Presets page.** Click a profile to load it, double-click to rename it,
-right-click for Rename, Duplicate, Export and Delete. "Save current…" saves the
-sound as a new profile. You can load a preset file (`.fac`, `.txt`, `.toml`),
-export a profile as `.toml`, and search AutoEq and squig.link. "Device →
-Profile" links the current output device to a profile. For A/B compare, store
-the current sound in B and hold `Space` to hear the other side.
+**Presets page.** Click a profile to load it, double-click to rename it.
+Right-click it, or press the "···" button at the end of its row, for Load,
+Rename, Duplicate, Export and Delete. "Save as…" saves the sound as a profile
+under the name you give it. Under "Import and export" you can load a preset
+file (`.fac`, `.txt`, `.toml`), export a profile as `.toml`, and search
+headphone measurements with "AutoEq / squig.link…". "Devices" lists the output
+devices and the profile each one loads. For A/B compare, store the current
+sound in B and hold `Space` to hear the other side.
 
 <div align="center">
 <img src="https://raw.githubusercontent.com/wiki/ealtun21/resonance/gui-gruvbox.png" alt="The Presets page, Gruvbox theme" width="820">
 </div>
 
-**Setup page.** Ten themes: Nocturne (the default), Native (auto), Native Dark,
-Native Light, Breeze Dark, Gruvbox, Nord, Matrix, Light and Matugen (auto). The
-interface size goes from 70 % to 200 %. The advanced features (filter slope,
-stereo scope, dynamic EQ, output dither, convolution, per-channel EQ) are hidden
-until you switch them on here; see
+**Setup page.** Eleven themes: Ember (the default), Nocturne, Native (auto),
+Native Dark, Native Light, Breeze Dark, Gruvbox, Nord, Matrix, Light and
+Matugen (auto). The interface size goes from 70 % to 200 %. The advanced
+features (filter slope, stereo scope, dynamic EQ, output dither, convolution,
+per-channel EQ) are hidden until you switch them on here, in Advanced mode; see
 [Configuration](Configuration#advanced-feature-visibility).
 
 If you quit with unsaved changes to a profile, the app asks whether to save or

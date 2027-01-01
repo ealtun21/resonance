@@ -49,8 +49,9 @@ curl -fsSL https://raw.githubusercontent.com/ealtun21/resonance/master/install.s
 Then:
 
 1. Open Resonance from your application menu, or run `resonance-gui`. The
-   desktop app starts the daemon. If the window says Resonance is not running,
-   press Start daemon and tick the box to start it at login.
+   desktop app starts the daemon, which it calls the sound engine. If the
+   window says the sound engine is not running, press Start the sound engine
+   and tick the box to start it at login.
 2. In Simple mode, type your headphone model and pick it from the list. For
    speakers, or a model that is not listed, use the tone sliders or the
    listening test.
