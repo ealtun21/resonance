@@ -30,9 +30,9 @@ const VOLUME: ValueRange = ValueRange::new(0.0, 1.0, 0.01);
 /// The quiet end of the level bars.
 const METER_FLOOR_DB: f32 = -60.0;
 const CURVE_POINTS: usize = 240;
-/// The plot of the channels takes the spare height of its column between these two; in
-/// one column it has the lower one.
-const PLOT_H: (Pixels, Pixels) = (px(120.0), px(320.0));
+/// The plot of the channels takes the spare height of its column from this up to
+/// `size.plot_max_h`; in one column it is this high.
+const PLOT_MIN_H: Pixels = px(120.0);
 
 /// How the page is laid out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -655,7 +655,7 @@ impl Mixer {
                     plot.series(Series::new(curve.points.clone()).color(color(channel)))
                 },
             );
-        let (least, most) = (t.scaled(PLOT_H.0), t.scaled(PLOT_H.1));
+        let (least, most) = (t.scaled(PLOT_MIN_H), t.size.plot_max_h);
         let plot = div()
             .debug_selector(|| "channel-plot".into())
             .map(|frame| match layout {
@@ -1201,7 +1201,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (_, _, cx) = open(cx, UiMode::Advanced, demo::state());
-        let (least, most) = PLOT_H;
+        let (least, most) = (PLOT_MIN_H, px(320.0));
         let height = |cx: &mut VisualTestContext| bounds(cx, "channel-plot").size.height;
         // More room than the plot may take.
         assert_eq!(height(cx), most);

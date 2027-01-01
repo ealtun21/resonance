@@ -39,9 +39,9 @@ const DITHER: [(&str, Option<u32>); 4] = [
     ("24", Some(24)),
 ];
 
-/// A plot beside the rack takes the spare height of its column between these two; under
-/// a row it has the lower one.
-const PLOT_H: (Pixels, Pixels) = (px(140.0), px(320.0));
+/// A plot beside the rack takes the spare height of its column from this up to
+/// `size.plot_max_h`; under a row it is this high.
+const PLOT_MIN_H: Pixels = px(140.0);
 
 /// The row whose picture is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -589,7 +589,7 @@ fn plot_detail(
                 .width(t.size.curve_thin)
                 .fill(fill, Tint::CurveFill.of(line)),
         );
-    let (least, most) = (t.scaled(PLOT_H.0), t.scaled(PLOT_H.1));
+    let (least, most) = (t.scaled(PLOT_MIN_H), t.size.plot_max_h);
     let picture = div()
         .debug_selector(|| "fx-picture".into())
         .map(|frame| match view {
@@ -932,7 +932,7 @@ mod tests {
     #[gpui::test]
     fn a_plot_takes_the_spare_height_of_its_column_within_limits(cx: &mut TestAppContext) {
         let (_, _, cx) = open(cx, UiMode::Simple);
-        let (least, most) = PLOT_H;
+        let (least, most) = (PLOT_MIN_H, px(320.0));
         // More room than a plot may take: it stops, and the levels follow it.
         let tall = bounds(cx, "fx-picture");
         assert_eq!(tall.size.height, most);
