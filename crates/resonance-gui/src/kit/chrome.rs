@@ -29,6 +29,12 @@ pub(crate) fn drag_region(
     cx: &mut App,
 ) -> Stateful<Div> {
     let id = id.into();
+    // Windows draws the title bar itself. A drag area there makes every pointer move over
+    // the bar a title-bar move, which carries no pressed button: a slider on the bar lost
+    // its drag at the first move.
+    if cfg!(target_os = "windows") {
+        return bar.id(id);
+    }
     // Whether a press on the bar is waiting to become a move.
     let armed = window.use_keyed_state(id.clone(), cx, |_, _| false);
     let arm = |to: bool| {
