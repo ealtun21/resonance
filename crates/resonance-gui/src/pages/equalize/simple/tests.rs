@@ -674,3 +674,30 @@ fn the_smallest_window_shows_the_names_of_the_tone_sliders(cx: &mut TestAppConte
     cx.run_until_parked();
     assert!(above_the_sliders(cx) - without_curve >= curve);
 }
+
+#[gpui::test]
+fn a_tall_window_gives_its_height_to_the_curve(cx: &mut TestAppContext) {
+    let (_, _, cx) = open(cx, TuneTab::ForMe);
+    let (least, edge) = cx.read(|cx| {
+        let t = cx.theme();
+        (t.size.simple_hero_plot, t.space.card_y * 3.0)
+    });
+    let curve = |cx: &mut VisualTestContext| {
+        bounds(cx, "hero-note").top() - bounds(cx, "tune-tabs").bottom()
+    };
+
+    cx.simulate_resize(size(px(1681.0), px(1432.0)));
+    cx.run_until_parked();
+    // The last card ends at the bottom of the page: no empty half below it.
+    let (page, banner) = (bounds(cx, "equalize-simple"), bounds(cx, "import-preset"));
+    assert!(page.bottom() - banner.bottom() < edge);
+    assert!(curve(cx) > least * 4.0);
+
+    // Where the cards need the height themselves, the curve keeps its least: what windows
+    // of 900 by 700 and 720 by 480 leave the page.
+    for (width, height) in [(836.0, 622.0), (656.0, 402.0)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        assert!(curve(cx) >= least && curve(cx) < least + edge);
+    }
+}

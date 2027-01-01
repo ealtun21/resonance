@@ -148,11 +148,13 @@ impl Simple {
         div()
             .flex()
             .flex_col()
+            .flex_1()
             .gap(t.space.card_gap)
             .child(self.hero(sound, cx))
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .flex_wrap()
                     .gap(t.space.card_gap)
                     .child(self.listening_card(sound, window, cx))
@@ -187,7 +189,9 @@ impl Simple {
             .mark(curve_x(60.0), "bass")
             .mark(curve_x(800.0), "mids")
             .mark(curve_x(8000.0), "treble")
-            .h(t.size.simple_hero_plot)
+            // The curve takes the height the cards leave in a tall window.
+            .flex_1()
+            .min_h(t.size.simple_hero_plot)
             .border_0()
             .rounded_none()
             .rounded_t(t.radius.card - t.size.border);
@@ -210,6 +214,7 @@ impl Simple {
         let footer = div()
             .debug_selector(|| "hero-note".into())
             .flex()
+            .flex_none()
             .items_center()
             .gap(t.space.s14)
             .px(t.space.card_x)
@@ -232,7 +237,7 @@ impl Simple {
                     .text_spec(t.role(TextRole::Caption))
                     .child("what your EQ is doing right now"),
             );
-        Card::new().flush().child(plot).child(footer)
+        Card::new().flush().flex_1().child(plot).child(footer)
     }
 
     // ── What are you listening on? ───────────────────────────────────────────
