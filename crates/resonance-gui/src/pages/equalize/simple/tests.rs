@@ -1,7 +1,7 @@
 //! The Simple page in a headless test window, on the sample session (no threads).
 
 use gpui::{
-    Entity, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
+    Entity, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
 };
 use resonance_ipc::Command;
 use resonance_reference::download::{Catalog, DlEvent, ModelEntry};
@@ -20,7 +20,9 @@ use crate::model::tone::{
 };
 use crate::model::worker::DaemonEvent;
 use crate::pages::equalize::Equalize;
+use crate::shell::Shell;
 use crate::testing::{self, bounds, click, press, shown};
+use crate::theme::ActiveTheme;
 
 fn sample(tab: TuneTab) -> Session {
     let mut session = Session::sample();
@@ -643,4 +645,32 @@ fn without_a_daemon_the_page_explains_itself(cx: &mut TestAppContext) {
             .abs()
             < 1e-9
     );
+}
+
+#[gpui::test]
+fn the_smallest_window_shows_the_names_of_the_tone_sliders(cx: &mut TestAppContext) {
+    // In the whole frame: the bars around the page take their share of the height.
+    let app = testing::app(cx, sample(TuneTab::ByEar));
+    let (_shell, cx) = cx.add_window_view(|window, cx| Shell::new(app.clone(), window, cx));
+    let curve = cx.read(|cx| cx.theme().size.simple_tone_plot);
+    let above_the_sliders = |cx: &mut VisualTestContext| {
+        bounds(cx, "tone-up-0").top() - bounds(cx, "equalize-simple").top()
+    };
+
+    cx.simulate_resize(size(px(720.0), px(480.0)));
+    cx.run_until_parked();
+    let page = bounds(cx, "equalize-simple");
+    for name in ["tone-name-0", "tone-name-7"] {
+        let name = bounds(cx, name);
+        assert!(
+            page.contains(&name.origin) && page.contains(&name.bottom_right()),
+            "{name:?} is outside {page:?}"
+        );
+    }
+    let without_curve = above_the_sliders(cx);
+
+    // With room for it the curve is back.
+    cx.simulate_resize(size(px(1100.0), px(760.0)));
+    cx.run_until_parked();
+    assert!(above_the_sliders(cx) - without_curve >= curve);
 }
