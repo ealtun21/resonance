@@ -159,7 +159,7 @@ pub(crate) fn open(cx: &mut App) {
         window_decorations: Some(WindowDecorations::Client),
         ..WindowOptions::default()
     };
-    // Sample data: the gallery starts no daemon and reads no settings.
+    // Sample data: the gallery starts no daemon and saves no settings.
     let app = AppHandle::start(
         &Startup {
             run: RunMode::Demo,
