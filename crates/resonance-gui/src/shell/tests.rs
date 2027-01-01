@@ -480,6 +480,8 @@ fn an_error_is_shown_as_a_toast_once(cx: &mut TestAppContext) {
     say(cx, true);
     say(cx, true);
     assert_eq!(toasts(cx), 1);
+    // Above the status bar, which shows the same message and the lamp.
+    assert!(bounds(cx, "toasts").bottom() < bounds(cx, "status-bar").top());
     // Once is enough: the status bar takes over when the toast has gone.
     assert!(!shown(cx, "status"));
     let lifetime = cx.update(|_, cx| cx.theme().motion.toast);

@@ -599,9 +599,11 @@ impl Render for DialogLayer {
             .when(!toasts.is_empty(), |layer| {
                 layer.child(
                     div()
+                        .debug_selector(|| "toasts".into())
                         .absolute()
                         .right(t.space.page)
-                        .bottom(t.space.page)
+                        // Clear of the status bar, which shows the latest message.
+                        .bottom(t.height.status + t.space.s12)
                         .flex()
                         .flex_col()
                         .gap(t.space.s8)
