@@ -1,4 +1,4 @@
-//! The four-step tour of the graph: a scrim over the Equalize page, a ring around the
+//! The three-step tour of the graph: a scrim over the Equalize page, a ring around the
 //! part a step is about and a card that explains it.
 
 use gpui::{
@@ -21,20 +21,18 @@ const CARD_MAX_SHARE: f32 = 0.82;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Part {
     Graph,
-    Editor,
-    Chips,
+    Bands,
     Reference,
 }
 
 impl Part {
-    const ALL: [Self; 4] = [Self::Graph, Self::Editor, Self::Chips, Self::Reference];
+    const ALL: [Self; 3] = [Self::Graph, Self::Bands, Self::Reference];
 
     const fn index(self) -> usize {
         match self {
             Self::Graph => 0,
-            Self::Editor => 1,
-            Self::Chips => 2,
-            Self::Reference => 3,
+            Self::Bands => 1,
+            Self::Reference => 2,
         }
     }
 
@@ -49,8 +47,7 @@ impl Part {
     const fn icon(self) -> Icon {
         match self {
             Self::Graph => Icon::HandGrabbing,
-            Self::Editor => Icon::Faders,
-            Self::Chips => Icon::CirclesThree,
+            Self::Bands => Icon::Faders,
             Self::Reference => Icon::Waveform,
         }
     }
@@ -58,8 +55,7 @@ impl Part {
     const fn title(self) -> &'static str {
         match self {
             Self::Graph => "Shape sound on the graph",
-            Self::Editor => "Fine-tune the selected band",
-            Self::Chips => "Jump between bands",
+            Self::Bands => "Every band in one table",
             Self::Reference => "EQ by eye, or let it fit itself",
         }
     }
@@ -71,14 +67,11 @@ impl Part {
                  gain, right-drag up or down to narrow or widen it (Q), and double-click any \
                  empty spot to add a new band right there."
             }
-            Self::Editor => {
-                "The strip under the graph shows the band you selected: its exact frequency, \
-                 gain, Q and filter type. Slope, Mid/Side scope and dynamic EQ appear here \
-                 once they are switched on in Setup. The ear button plays this band alone."
-            }
-            Self::Chips => {
-                "The chips along the bottom are all your bands at a glance. Click one to \
-                 select it on the graph and in the strip above."
+            Self::Bands => {
+                "Each row is a band: switch it off, pick its filter type, or type an exact \
+                 frequency, gain and Q. Click a row to select its band on the graph. Solo \
+                 plays the selected band alone. Slope, Mid/Side scope and dynamic EQ appear \
+                 here once they are switched on in Setup."
             }
             Self::Reference => {
                 "Reference overlays a target curve and your headphone\u{2019}s measurement. \
@@ -102,8 +95,7 @@ pub(crate) enum Anchor {
 struct Places {
     page: Bounds<Pixels>,
     graph: Bounds<Pixels>,
-    editor: Bounds<Pixels>,
-    chips: Bounds<Pixels>,
+    bands: Bounds<Pixels>,
     reference: Bounds<Pixels>,
 }
 
@@ -112,8 +104,7 @@ impl Places {
         match anchor {
             Anchor::Page => &mut self.page,
             Anchor::Part(Part::Graph) => &mut self.graph,
-            Anchor::Part(Part::Editor) => &mut self.editor,
-            Anchor::Part(Part::Chips) => &mut self.chips,
+            Anchor::Part(Part::Bands) => &mut self.bands,
             Anchor::Part(Part::Reference) => &mut self.reference,
         }
     }
@@ -122,8 +113,7 @@ impl Places {
     fn ring(&self, part: Part, t: &Tokens) -> Bounds<Pixels> {
         let part = match part {
             Part::Graph => self.graph,
-            Part::Editor => self.editor,
-            Part::Chips => self.chips,
+            Part::Bands => self.bands,
             Part::Reference => self.reference,
         };
         Bounds::new(part.origin - self.page.origin, part.size).dilate(t.space.s4)

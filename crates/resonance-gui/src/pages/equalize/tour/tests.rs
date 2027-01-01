@@ -30,7 +30,7 @@ fn the_steps_come_in_order() {
     }
     assert_eq!(steps, Part::ALL);
     assert_eq!(Part::Graph.back(), None);
-    assert_eq!(Part::Reference.back(), Some(Part::Chips));
+    assert_eq!(Part::Reference.back(), Some(Part::Bands));
     for part in Part::ALL {
         assert!(!part.title().is_empty() && !part.text().is_empty());
     }
@@ -101,7 +101,7 @@ fn the_pill_opens_it_and_the_buttons_walk_it(cx: &mut TestAppContext) {
     assert!(page.contains(&card.origin) && page.contains(&card.bottom_right()));
     assert_eq!(bounds(cx, "tour"), page);
 
-    for part in [Part::Editor, Part::Chips, Part::Reference] {
+    for part in [Part::Bands, Part::Reference] {
         assert!(shown(cx, "tour-skip"));
         click(cx, "tour-next");
         assert_eq!(step(&tour, cx), Some(part));
@@ -123,8 +123,7 @@ fn every_part_has_its_place(cx: &mut TestAppContext) {
     let places = tour.read_with(cx, |tour, _| tour.places);
     assert_eq!(places.page, bounds(cx, "page-equalize"));
     assert_eq!(places.graph, bounds(cx, "equalize-graph"));
-    assert_eq!(places.editor, bounds(cx, "equalize-band-editor"));
-    assert_eq!(places.chips, bounds(cx, "equalize-band-strip"));
+    assert_eq!(places.bands, bounds(cx, "equalize-bands"));
     assert_eq!(places.reference, bounds(cx, "reference-controls"));
 }
 
@@ -172,9 +171,9 @@ fn the_keyboard_walks_and_leaves_it(cx: &mut TestAppContext) {
     let (_, tour, cx) = page(cx);
     click(cx, "graph-tour");
     cx.simulate_keystrokes("right");
-    assert_eq!(step(&tour, cx), Some(Part::Editor));
+    assert_eq!(step(&tour, cx), Some(Part::Bands));
     press(cx, "enter");
-    assert_eq!(step(&tour, cx), Some(Part::Chips));
+    assert_eq!(step(&tour, cx), Some(Part::Reference));
     cx.simulate_keystrokes("left left left");
     assert_eq!(step(&tour, cx), Some(Part::Graph));
     cx.simulate_keystrokes("escape");

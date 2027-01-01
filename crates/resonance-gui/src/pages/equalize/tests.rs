@@ -1,10 +1,13 @@
 //! The keys of the Equalize page, in a headless window.
 
-use gpui::{KeyBindingContextPredicate, KeyContext, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{
+    Bounds, KeyBindingContextPredicate, KeyContext, Modifiers, Pixels, TestAppContext,
+    VisualTestContext, point, px, size,
+};
 
 use super::*;
 use crate::model::session::Session;
-use crate::testing::{self, bounds, click, press};
+use crate::testing::{self, bounds, click, press, shown};
 
 fn page(cx: &mut TestAppContext, mode: UiMode) -> (AppHandle, &mut VisualTestContext) {
     let mut session = Session::sample();
@@ -79,12 +82,17 @@ fn a_text_field_keeps_its_keys() {
     };
     assert!(keys.depth_of(&focus_in(&["Equalize"])).is_some());
     assert!(
-        keys.depth_of(&focus_in(&["Equalize", "BandStrip"]))
+        keys.depth_of(&focus_in(&["Equalize", "BandTable"]))
             .is_some()
     );
     assert!(
-        keys.depth_of(&focus_in(&["Equalize", "BandEditor", "TextInput"]))
-            .is_none()
+        keys.depth_of(&focus_in(&[
+            "Equalize",
+            "BandTable",
+            "BandCell",
+            "TextInput"
+        ]))
+        .is_none()
     );
     assert!(keys.depth_of(&focus_in(&["Mixer"])).is_none());
 }
@@ -127,4 +135,140 @@ fn undo_brings_the_selection_back(cx: &mut TestAppContext) {
     assert_eq!(selected(&app, cx), Some(last + 1));
     undo(cx);
     assert_eq!(selected(&app, cx), Some(2));
+}
+
+// ── Where the parts stand ──────────────────────────────────────────────────
+
+fn resize(cx: &mut VisualTestContext, width: f32, height: f32) {
+    cx.simulate_resize(size(px(width), px(height)));
+    cx.run_until_parked();
+}
+
+/// Whether `inner` lies in `outer`, their edges included.
+fn holds(outer: Bounds<Pixels>, inner: Bounds<Pixels>) -> bool {
+    outer.left() <= inner.left()
+        && inner.right() <= outer.right()
+        && outer.top() <= inner.top()
+        && inner.bottom() <= outer.bottom()
+}
+
+#[gpui::test]
+fn the_bands_stand_beside_the_graph_and_under_it_in_a_narrow_window(cx: &mut TestAppContext) {
+    let (_, cx) = page(cx, UiMode::Advanced);
+    let t = cx.read(|cx| cx.theme().clone());
+    let parts = |cx: &mut VisualTestContext| {
+        (
+            bounds(cx, "equalize-reference"),
+            bounds(cx, "equalize-graph"),
+            bounds(cx, "equalize-bands"),
+        )
+    };
+
+    // The bar over the whole page, the graph, and the panel of bands at its right.
+    resize(cx, 1240.0, 760.0);
+    let (bar, graph, bands) = parts(cx);
+    assert_eq!((bar.left(), bar.right()), (graph.left(), bands.right()));
+    assert_eq!(bar.left(), t.space.page);
+    assert_eq!(graph.top(), bar.bottom() + t.space.s12);
+    assert_eq!(bands.size.width, t.size.panel_w);
+    assert_eq!(bands.left(), graph.right() + t.space.gutter);
+    assert_eq!(bands.top(), graph.top());
+    // Under the bands the levels, down to the foot of the graph.
+    let levels = bounds(cx, "levels-block");
+    assert!(levels.top() > bands.bottom());
+    assert_eq!(
+        (levels.left(), levels.right()),
+        (bands.left(), bands.right())
+    );
+    assert_eq!(levels.bottom(), graph.bottom());
+
+    // A window too low for them gives their room to the table.
+    resize(cx, 1240.0, 700.0);
+    assert!(px(700.0) < t.size.dock_min_h && !shown(cx, "levels-block"));
+    let (_, graph, bands) = parts(cx);
+    assert_eq!(bands.bottom(), graph.bottom());
+
+    // A narrow window: the table under the graph, five rows of it, the tools at its right.
+    resize(cx, 900.0, 600.0);
+    let (_, graph, bands) = parts(cx);
+    assert!(!shown(cx, "levels-block"));
+    assert_eq!((bands.left(), bands.right()), (graph.left(), graph.right()));
+    assert_eq!(bands.top(), graph.bottom() + t.space.s12);
+    assert!(graph.size.height >= t.size.graph_min_h);
+    let (tools, table) = (
+        bounds(cx, "equalize-band-editor"),
+        bounds(cx, "equalize-band-strip"),
+    );
+    assert_eq!(table.size.width, t.size.panel_w);
+    assert_eq!(tools.left(), table.right() + t.space.gutter);
+    assert!(holds(table, bounds(cx, "band-chip-4")));
+
+    // Narrower still, and low: the tools over the table, and no less than two rows.
+    resize(cx, 720.0, 480.0);
+    let (_, graph, bands) = parts(cx);
+    assert!(graph.size.height >= t.size.graph_low_h);
+    let (tools, table) = (
+        bounds(cx, "equalize-band-editor"),
+        bounds(cx, "equalize-band-strip"),
+    );
+    assert!(tools.bottom() <= table.top());
+    assert_eq!((tools.left(), tools.right()), (bands.left(), bands.right()));
+    assert!(holds(table, bounds(cx, "band-chip-1")));
+}
+
+#[gpui::test]
+fn every_band_control_is_on_the_page_at_every_size(cx: &mut TestAppContext) {
+    let (app, cx) = page(cx, UiMode::Advanced);
+    cx.update(|_, cx| {
+        app.update(cx, |session| {
+            session.model.update_prefs(|prefs| {
+                prefs.show_slope = true;
+                prefs.show_scope = true;
+                prefs.show_dynamics = true;
+                prefs.per_channel_eq = true;
+            });
+            for _ in 0..14 {
+                session.model.add_default_band();
+            }
+        });
+    });
+    let controls = [
+        "band-solo",
+        "band-listen",
+        "band-remove",
+        "band-add",
+        "bands-remove-all",
+        "band-slope",
+        "band-scope",
+        "band-dynamics",
+        "band-channels",
+        "band-enabled",
+        "band-freq",
+        "band-gain",
+        "band-q",
+    ];
+    // The first is the page of the smallest window, without the bars around it.
+    for (width, height) in [
+        (656.0, 400.0),
+        (720.0, 480.0),
+        (900.0, 600.0),
+        (1240.0, 760.0),
+        (1600.0, 1000.0),
+        (1920.0, 1040.0),
+    ] {
+        resize(cx, width, height);
+        // The row of a band is scrolled to when the band is selected.
+        select(&app, 0, cx);
+        select(&app, 19, cx);
+        let page = Bounds::new(point(px(0.0), px(0.0)), size(px(width), px(height)));
+        for control in controls {
+            let at = bounds(cx, control);
+            assert!(holds(page, at), "{control} at {width}x{height}: {at:?}");
+        }
+        let (table, row) = (
+            bounds(cx, "equalize-band-strip"),
+            bounds(cx, "band-chip-19"),
+        );
+        assert!(holds(table, row), "{width}x{height}: {row:?} in {table:?}");
+    }
 }

@@ -1977,6 +1977,11 @@ impl Render for Graph {
             .size_full()
             .flex()
             .flex_col()
+            .bg(t.well)
+            .border(t.size.border)
+            .border_color(t.border)
+            .rounded(t.radius.card)
+            .overflow_hidden()
             .child(
                 div()
                     .relative()

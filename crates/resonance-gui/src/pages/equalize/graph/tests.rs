@@ -1082,7 +1082,11 @@ fn a_low_window_gives_the_line_under_the_plot_to_the_curve(cx: &mut TestAppConte
     let plot = bounds(bench.cx, "graph-plot");
     assert_eq!(bench.frame().area.top(), plot.top());
     assert!(tall.top() > bounds(bench.cx, "equalize-graph").top());
-    assert_eq!(plot.bottom(), bounds(bench.cx, "equalize-graph").bottom());
+    let border = bench.cx.read(|cx| cx.theme().size.border);
+    assert_eq!(
+        plot.bottom() + border,
+        bounds(bench.cx, "equalize-graph").bottom()
+    );
 
     // The band under the pointer is named on the plot's lower edge.
     let node = bench.node(2);
