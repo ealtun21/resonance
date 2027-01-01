@@ -238,6 +238,24 @@ fn it_starts_by_itself_once(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_low_window_keeps_it_waiting_for_a_taller_one(cx: &mut TestAppContext) {
+    let (app, tour, cx) = page(cx);
+    let seen = |cx: &VisualTestContext| cx.read(|cx| app.model(cx).prefs().tour_seen);
+    cx.simulate_resize(size(px(720.0), px(480.0)));
+    tour.update(cx, |tour, cx| {
+        tour.arm();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(!cx.update(|window, cx| has_room(window, cx)));
+    assert_eq!((step(&tour, cx), seen(cx)), (None, false));
+
+    cx.simulate_resize(size(px(1240.0), px(760.0)));
+    cx.run_until_parked();
+    assert_eq!((step(&tour, cx), seen(cx)), (Some(Part::Graph), true));
+}
+
+#[gpui::test]
 fn started_from_simple_mode_it_ends_there(cx: &mut TestAppContext) {
     let mut session = Session::sample();
     session.set_mode(UiMode::Simple);

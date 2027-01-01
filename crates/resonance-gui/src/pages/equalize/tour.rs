@@ -357,9 +357,10 @@ impl Tour {
         moved && self.is_open()
     }
 
-    /// The first time the page shows in Advanced mode the tour starts by itself.
+    /// The first time the page shows in Advanced mode the tour starts by itself. In a window
+    /// too low for it, it waits for a taller one.
     fn auto_start(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.auto == AutoStart::Done {
+        if self.auto == AutoStart::Done || !has_room(window, cx) {
             return;
         }
         self.auto = AutoStart::Done;
