@@ -10,7 +10,7 @@ use gpui::{
 
 use super::{OnClick, focus_handle, focus_ring};
 use crate::icons::{Icon, icon};
-use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint};
+use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint};
 
 /// What a status tag says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -121,6 +121,61 @@ impl RenderOnce for Kicker {
                     .whitespace_nowrap()
                     .child(note)
             }))
+    }
+}
+
+/// The heading of a section: its title, a quiet note after it and an action at the right.
+///
+/// It is as high as a control with or without the action, so that the headings of
+/// neighbouring columns stand on one line.
+#[derive(IntoElement)]
+pub(crate) struct SectionHead {
+    heading: Kicker,
+    action: Option<AnyElement>,
+}
+
+impl SectionHead {
+    pub(crate) fn new(title: impl Into<SharedString>) -> Self {
+        Self {
+            heading: Kicker::new(title),
+            action: None,
+        }
+    }
+
+    /// A quiet line after the title, on its baseline.
+    #[must_use]
+    pub(crate) fn note(mut self, note: impl Into<SharedString>) -> Self {
+        self.heading = self.heading.note(note);
+        self
+    }
+
+    /// What stands at the right end: a button, a tag, a search box.
+    #[must_use]
+    pub(crate) fn action(mut self, action: impl IntoElement) -> Self {
+        self.action = Some(action.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for SectionHead {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.theme();
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(t.space.s12)
+            .h(ControlSize::default().height(t))
+            // A narrow column cuts the note, not the action.
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(self.heading),
+            )
+            .children(self.action.map(|action| div().flex_none().child(action)))
     }
 }
 
@@ -651,9 +706,11 @@ impl RenderOnce for Spinner {
 }
 
 /// What a list or page shows when it has nothing: an icon, a line, a hint, an action.
+/// A section without rows shows one muted line instead ([`EmptyState::line`]).
 #[derive(IntoElement)]
 pub(crate) struct EmptyState {
-    icon: Icon,
+    /// `None` is the one-line form.
+    icon: Option<Icon>,
     title: SharedString,
     hint: Option<SharedString>,
     action: Option<AnyElement>,
@@ -662,7 +719,17 @@ pub(crate) struct EmptyState {
 impl EmptyState {
     pub(crate) fn new(icon: Icon, title: impl Into<SharedString>) -> Self {
         Self {
-            icon,
+            icon: Some(icon),
+            title: title.into(),
+            hint: None,
+            action: None,
+        }
+    }
+
+    /// One muted line as high as a row, in the place of the rows a section does not have.
+    pub(crate) fn line(title: impl Into<SharedString>) -> Self {
+        Self {
+            icon: None,
             title: title.into(),
             hint: None,
             action: None,
@@ -685,6 +752,16 @@ impl EmptyState {
 impl RenderOnce for EmptyState {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.theme();
+        let Some(glyph) = self.icon else {
+            return div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(t.height.row)
+                .px(t.space.s12)
+                .text_spec(t.role(TextRole::Help))
+                .child(div().min_w_0().truncate().child(self.title));
+        };
         div()
             .flex()
             .flex_col()
@@ -692,11 +769,7 @@ impl RenderOnce for EmptyState {
             .justify_center()
             .gap(t.space.s6)
             .p(t.space.page)
-            .child(
-                icon(self.icon)
-                    .size(t.size.icon_empty)
-                    .color(t.neutral.s600),
-            )
+            .child(icon(glyph).size(t.size.icon_empty).color(t.neutral.s600))
             .child(
                 div()
                     .mt(t.space.s4)
@@ -714,7 +787,8 @@ impl RenderOnce for EmptyState {
     }
 }
 
-/// A settings row: label (and help) at the left, the control at the right.
+/// A settings row: label (and help) at the left, the control at the right. It is as high
+/// as a row and never wider than `size.form_max_w`, so the control stays near its label.
 #[derive(IntoElement)]
 pub(crate) struct FormRow {
     label: SharedString,
@@ -753,7 +827,8 @@ impl RenderOnce for FormRow {
             .items_center()
             .justify_between()
             .gap(t.space.s16)
-            .min_h(t.height.input)
+            .min_h(t.height.row)
+            .max_w(t.size.form_max_w)
             .child(
                 div()
                     .flex()

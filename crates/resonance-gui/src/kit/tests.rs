@@ -13,13 +13,13 @@ use gpui::{
 };
 
 use super::{
-    Accordion, Button, Checkbox, Dialog, DialogAction, DialogLayer, Fill, IconButton, ListRow,
-    Menu, MenuItem, MiniPlot, NumberField, Pill, PlotFill, Popover, ScrollArea, Segmented, Select,
-    SelectItem, Series, Slider, TextInput, TextInputState, ToastTone, Toggle, VSlider, ValueRange,
-    VirtualList, dialog,
+    Accordion, Button, Checkbox, Dialog, DialogAction, DialogLayer, EmptyState, Fill, FormRow,
+    IconButton, ListRow, Menu, MenuItem, MiniPlot, NumberField, Pill, PlotFill, Popover,
+    ScrollArea, SectionHead, Segmented, Select, SelectItem, Series, Slider, TextInput,
+    TextInputState, ToastTone, Toggle, VSlider, ValueRange, VirtualList, dialog,
 };
 use crate::icons::Icon;
-use crate::theme::{self, ActiveTheme, Theme};
+use crate::theme::{self, ActiveTheme, ControlSize, Theme};
 
 type Build<S> = Box<dyn Fn(&S, &mut Window, &mut Context<Host<S>>) -> AnyElement>;
 
@@ -2176,6 +2176,71 @@ fn a_control_that_leaves_while_dragged_ends_its_gesture(cx: &mut TestAppContext)
         }
         cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
     }
+}
+
+#[gpui::test]
+fn a_section_heading_is_as_high_with_an_action_as_without(cx: &mut TestAppContext) {
+    let (_host, cx) = host(
+        cx,
+        |_, _| (),
+        |(), _, _| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .w(px(300.0))
+                .flex()
+                .flex_col()
+                .child(marked("plain", SectionHead::new("Outputs")))
+                .child(marked(
+                    "full",
+                    SectionHead::new("Channels")
+                        .note("a note that is far too long for a column as narrow as this one")
+                        .action(marked("action", Button::new("clear", "Clear routing"))),
+                ))
+                .child(marked("empty", EmptyState::line("Nothing is playing")))
+                .child(marked(
+                    "form",
+                    FormRow::new("Linear phase")
+                        .child(marked("control", Toggle::new("on", "", true))),
+                ))
+                .into_any_element()
+        },
+    );
+    let (control, row) = cx.read(|cx| {
+        let t = cx.theme();
+        (ControlSize::default().height(t), t.height.row)
+    });
+    let (plain, full) = (bounds(cx, "plain"), bounds(cx, "full"));
+    assert_eq!((plain.size.height, full.size.height), (control, control));
+    // The note gives way; the action keeps its place at the right end.
+    assert_eq!(bounds(cx, "action").right(), full.right());
+    assert_eq!(full.size.width, px(300.0));
+    // A section without rows says so in one line of a row's height, and so does a setting.
+    assert_eq!(bounds(cx, "empty").size.height, row);
+    assert_eq!(bounds(cx, "form").size.height, row);
+}
+
+#[gpui::test]
+fn a_form_row_keeps_its_control_near_its_label(cx: &mut TestAppContext) {
+    let (_host, cx) = host(
+        cx,
+        |_, _| (),
+        |(), _, _| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .w(px(900.0))
+                .child(
+                    FormRow::new("Linear phase")
+                        .child(marked("control", Toggle::new("on", "", true))),
+                )
+                .into_any_element()
+        },
+    );
+    let widest = cx.read(|cx| cx.theme().size.form_max_w);
+    assert_eq!(bounds(cx, "control").right(), px(100.0) + widest);
 }
 
 #[gpui::test]

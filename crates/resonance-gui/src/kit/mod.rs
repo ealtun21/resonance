@@ -66,8 +66,8 @@ use gpui::{
 pub(crate) use button::{Button, ButtonStyle, IconButton, Link};
 pub(crate) use dialog::{Dialog, DialogAction, DialogLayer, ToastTone};
 pub(crate) use display::{
-    Badge, Card, Chip, Divider, EmptyState, Field, FormRow, Kicker, Meter, ProgressBar, Spinner,
-    Tag, TagTone,
+    Badge, Card, Chip, Divider, EmptyState, Field, FormRow, Kicker, Meter, ProgressBar,
+    SectionHead, Spinner, Tag, TagTone,
 };
 pub(crate) use list::{Accordion, ListRow, VirtualList};
 pub(crate) use menu::{Menu, MenuItem};

@@ -16,9 +16,10 @@ use crate::kit::{
     Accordion, Align, Badge, Button, ButtonStyle, Card, Checkbox, Chip, Dialog, DialogAction,
     DialogLayer, Divider, EmptyState, Field, Fill, FormRow, IconButton, Kicker, Link, ListRow,
     Menu, MenuItem, Meter, MiniPlot, NumberField, Pill, PlotFill, Popover, PopoverState,
-    ProgressBar, ScrollArea, SearchBox, Segmented, Select, SelectItem, SelectStyle, Series, Side,
-    Sign, Slider, SliderStyle, Spinner, Tag, TagTone, TextInput, TextInputState, ToastTone, Toggle,
-    VSlider, ValueRange, VirtualList, chrome, dialog, format_number, parse_number,
+    ProgressBar, ScrollArea, SearchBox, SectionHead, Segmented, Select, SelectItem, SelectStyle,
+    Series, Side, Sign, Slider, SliderStyle, Spinner, Tag, TagTone, TextInput, TextInputState,
+    ToastTone, Toggle, VSlider, ValueRange, VirtualList, chrome, dialog, format_number,
+    parse_number,
 };
 use crate::theme::{self, ActiveTheme, ControlSize, TextRole, TextStyleExt, Theme, Tint, Tokens};
 
@@ -1726,6 +1727,24 @@ impl Gallery {
             .children(empty)
     }
 
+    /// What a page section is made of: its heading, and the line it shows without rows.
+    fn sections(cx: &Context<Self>) -> impl IntoElement + use<> {
+        let t = cx.theme();
+        Self::card(
+            "Sections",
+            "a heading is 32 high with or without an action",
+            t,
+        )
+        .child(SectionHead::new("Outputs"))
+        .child(SectionHead::new("Applications").note("per-app volume"))
+        .child(
+            SectionHead::new("Channels")
+                .note("2 ch · FL FR")
+                .action(Button::new("section-action", "Clear routing")),
+        )
+        .child(EmptyState::line("Nothing is playing"))
+    }
+
     fn effect(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
         let on = self.fidelity_on;
@@ -2163,6 +2182,7 @@ impl Render for Gallery {
             .child(self.inspector(cx))
             .child(self.curves(cx))
             .child(self.floating(cx))
+            .child(Self::sections(cx))
             .child(self.lists(cx))
             .child(self.applications(cx))
             .child(self.effect(cx))
