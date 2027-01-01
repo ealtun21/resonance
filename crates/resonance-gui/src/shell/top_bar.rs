@@ -87,21 +87,22 @@ impl Squeeze {
     }
 
     /// The width the bar needs, with the device and profile boxes at their smallest.
-    /// `chrome` is what the window buttons take. The text widths are those of the
-    /// bundled font, rounded up.
+    /// `chrome` is what the window buttons take. The widths are those the app lays the
+    /// parts out at with the bundled font: measure them again when a size or a face changes.
     fn needs(self, chrome: f32) -> f32 {
         const PAD: f32 = 16.0;
-        const GLYPH: f32 = 19.0;
-        const WORDMARK: f32 = 9.0 + 76.0;
-        const POWER: f32 = 38.0;
-        const POWER_WORD: f32 = 38.0;
-        const PREAMP_LABEL: f32 = 46.0 + 8.0;
-        const PREAMP_FIELD: f32 = 76.0;
-        const MODE: f32 = 164.0;
-        const HISTORY: f32 = 28.0 + 6.0 + 28.0;
+        const GLYPH: f32 = 20.0;
+        const WORDMARK: f32 = 8.0 + 75.0;
+        const POWER: f32 = 34.0;
+        const POWER_WORD: f32 = 8.0 + 32.0;
+        const PREAMP_LABEL: f32 = 48.0 + 8.0;
+        // With its longest value, "-20.0 dB".
+        const PREAMP_FIELD: f32 = 81.0;
+        const MODE: f32 = 155.0;
+        const HISTORY: f32 = 32.0 + 6.0 + 32.0;
         const DIVIDER: f32 = 1.0;
-        const DEVICE_ICON: f32 = 58.0;
-        const PROFILE_ICON: f32 = 74.0;
+        const DEVICE_ICON: f32 = 59.0;
+        const PROFILE_ICON: f32 = 76.0;
 
         let width = |part: Self, width: f32| if self.keeps(part) { width } else { 0.0 };
         let either = |part: Self, full: Pixels, least: f32| {
@@ -112,7 +113,7 @@ impl Squeeze {
             }
         };
         let gap = if self.keeps(Self::Dividers) {
-            14.0
+            12.0
         } else {
             8.0
         };
@@ -688,7 +689,7 @@ mod tests {
 
     #[test]
     fn a_narrower_window_never_gets_a_fuller_bar() {
-        for chrome in [0.0, 88.0] {
+        for chrome in [0.0, 100.0] {
             let mut last = Squeeze::Nothing;
             for width in (300..=1500).rev().step_by(10) {
                 let width = f32::from(u16::try_from(width).expect("small"));
@@ -701,14 +702,14 @@ mod tests {
 
     #[test]
     fn the_bar_fits_the_smallest_window_and_is_whole_in_the_default_one() {
-        // Our own three buttons take 88 px. With them the smallest window has no room for
+        // Our own three buttons take 100 px. With them the smallest window has no room for
         // the device name; without them it has.
-        let smallest = Squeeze::for_width(720.0, 88.0);
-        assert!(smallest.needs(88.0) <= 720.0);
+        let smallest = Squeeze::for_width(720.0, 100.0);
+        assert!(smallest.needs(100.0) <= 720.0);
         assert_eq!(smallest, Squeeze::DeviceName);
         assert!(Squeeze::for_width(720.0, 0.0).keeps(Squeeze::DeviceName));
-        assert!(Squeeze::for_width(900.0, 88.0).keeps(Squeeze::DeviceName));
-        assert_eq!(Squeeze::for_width(1240.0, 88.0), Squeeze::Nothing);
+        assert!(Squeeze::for_width(900.0, 100.0).keeps(Squeeze::DeviceName));
+        assert_eq!(Squeeze::for_width(1240.0, 100.0), Squeeze::Nothing);
         // Tiled next to another window, undo and redo go last.
         assert_eq!(Squeeze::for_width(400.0, 0.0), Squeeze::History);
     }
