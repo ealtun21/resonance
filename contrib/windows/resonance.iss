@@ -29,7 +29,7 @@ VersionInfoCopyright=Copyright Resonance contributors, licensed under GPL-3.0-or
 VersionInfoOriginalFileName=resonance-setup.exe
 DefaultDirName={autopf}\Resonance
 DefaultGroupName=Resonance
-UninstallDisplayIcon={app}\resonance.ico
+UninstallDisplayIcon={app}\{#AppExe}
 OutputDir=Output
 OutputBaseFilename=resonance-setup
 SetupIconFile=resonance.ico
@@ -59,17 +59,34 @@ Source: "..\..\target\release\resonance-gui.exe";  DestDir: "{app}"; Flags: igno
 Source: "..\..\target\release\resonance-tray.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; The APO DLL is loaded by audiodg.exe from this fixed path (see InprocServer32).
 Source: "..\..\target\release\resonance_apo.dll";  DestDir: "{app}"; Flags: ignoreversion
-Source: "resonance.ico";                           DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\crates\resonance-gui\assets\*LICENSE*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs
 Source: "install-apo.ps1";                         DestDir: "{app}"; Flags: ignoreversion
 Source: "uninstall-apo.ps1";                       DestDir: "{app}"; Flags: ignoreversion
 ; Run by the daemon for a playback device that does not carry the APO yet.
 Source: "attach-endpoint.ps1";                     DestDir: "{app}"; Flags: ignoreversion
 
+[InstallDelete]
+; Up to 0.11.2 the shortcuts took their icon from this file. Windows keeps showing its
+; cached old picture for that path after an update, so they use the icon in the .exe now.
+Type: files; Name: "{app}\resonance.ico"
+
+[UninstallDelete]
+; What the programs and the APO wrote while running. The user's own settings and
+; profiles under {localappdata}\resonance stay.
+Type: filesandordirs; Name: "{commonappdata}\Resonance"
+Type: files; Name: "{%TEMP}\resonanced.pid"
+Type: files; Name: "{%TEMP}\resonanced.lock"
+Type: files; Name: "{%TEMP}\resonance.port"
+Type: files; Name: "{%TEMP}\resonance-gui.pid"
+Type: files; Name: "{%TEMP}\resonance-gui.lock"
+Type: files; Name: "{%TEMP}\resonance-tray.pid"
+Type: files; Name: "{%TEMP}\resonance-tray.lock"
+Type: files; Name: "{%TEMP}\resonance_attach_endpoint.ps1"
+
 [Icons]
-Name: "{group}\Resonance";        Filename: "{app}\{#AppExe}"; IconFilename: "{app}\resonance.ico"
+Name: "{group}\Resonance";        Filename: "{app}\{#AppExe}"
 Name: "{group}\Uninstall Resonance"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\Resonance";  Filename: "{app}\{#AppExe}"; IconFilename: "{app}\resonance.ico"; Tasks: desktopicon
+Name: "{autodesktop}\Resonance";  Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Registry]
 ; Autostart runs ONLY the daemon (GUI-subsystem, no console window) via the same
@@ -86,6 +103,9 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
 Filename: "powershell.exe"; \
     Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\install-apo.ps1"" -DllPath ""{app}\resonance_apo.dll"""; \
     StatusMsg: "Installing the Resonance audio processor..."; Flags: runhidden waituntilterminated
+; An update has just closed the background service: start it again as the user who
+; ran the installer, so the sound is equalized without opening the app first.
+Filename: "{app}\resonanced.exe"; Flags: nowait runasoriginaluser skipifsilent; Tasks: autostart
 Filename: "{app}\{#AppExe}"; Description: "Launch Resonance now"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]

@@ -7,6 +7,7 @@ fn main() -> std::io::Result<()> {
     resource::embed(
         "resonanced",
         "Resonance audio equalizer background service",
-        None,
+        // Task Manager lists the daemon under Startup apps.
+        Some("resonance.ico"),
     )
 }
