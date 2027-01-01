@@ -193,14 +193,16 @@ pub(super) fn output_icon(node: &str, label: &str) -> Icon {
 /// Adds the first entry of an output picker: follow the system's choice, and while that is
 /// so, show what it is. The top bar has the same.
 pub(crate) fn follow_system(select: Select, state: Option<&DaemonState>) -> Select {
-    const AUTOMATIC: &str = "Automatic (follow system)";
+    const AUTOMATIC: &str = "Automatic";
     let followed = state
         .filter(|state| state.preferred_output.is_none())
         .and_then(|state| Some(state.sink_label(state.active_output.as_ref()?)));
     match followed {
-        Some(output) => select
-            .prefix("Auto · ")
-            .item(SelectItem::new(output).meta(AUTOMATIC)),
+        Some(output) => select.prefix("Auto · ").item(
+            SelectItem::new(AUTOMATIC)
+                .meta(format!("Follows the system: {output}"))
+                .closed(output),
+        ),
         None => select.item(SelectItem::new(AUTOMATIC)),
     }
 }
@@ -332,7 +334,10 @@ impl Mixer {
         let select = sinks
             .iter()
             .fold(select, |select, node| {
-                select.item(SelectItem::new(state.sink_label(node)).meta(node.clone()))
+                // How it is connected, not the system's own name for it.
+                select.item(
+                    SelectItem::new(state.sink_label(node)).meta(labels::device_transport(node)),
+                )
             })
             .w_full()
             .on_change(move |index, _, cx| {
@@ -867,6 +872,22 @@ mod tests {
     use crate::model::demo;
     use crate::model::session::Session;
     use crate::testing::{self, click, press, shown};
+
+    #[test]
+    fn the_automatic_output_is_called_that_in_the_list_and_by_its_device_when_closed() {
+        let mut state = demo::state();
+        state.preferred_output = None;
+        let device = state.sink_label(state.active_output.as_deref().expect("an output"));
+        let picker = follow_system(Select::new("output", Some(0)), Some(&state));
+        assert_eq!(
+            picker.closed_text(),
+            (format!("Auto · {device}").into(), true)
+        );
+        // Pinned, the first entry is only the offer.
+        state.preferred_output.clone_from(&state.active_output);
+        let picker = follow_system(Select::new("output", Some(0)), Some(&state));
+        assert_eq!(picker.closed_text(), ("Automatic".into(), true));
+    }
 
     const HDMI_VOLUME: &str = "volume-alsa_output.pci-0000_5c_00.1.hdmi-surround71";
     const HDMI_MUTE: &str = "mute-alsa_output.pci-0000_5c_00.1.hdmi-surround71";

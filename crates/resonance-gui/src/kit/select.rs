@@ -183,6 +183,7 @@ pub(super) fn whole_rows(rows: impl IntoIterator<Item = Pixels>, most: Pixels) -
 /// One choice of a [`Select`].
 pub(crate) struct SelectItem {
     label: SharedString,
+    closed: Option<SharedString>,
     meta: Option<SharedString>,
     icon: Option<Icon>,
     disabled: bool,
@@ -192,10 +193,19 @@ impl SelectItem {
     pub(crate) fn new(label: impl Into<SharedString>) -> Self {
         Self {
             label: label.into(),
+            closed: None,
             meta: None,
             icon: None,
             disabled: false,
         }
+    }
+
+    /// What the closed control shows for this entry, where the name in the list says
+    /// less: "Automatic" in the list, the device it stands for when closed.
+    #[must_use]
+    pub(crate) fn closed(mut self, closed: impl Into<SharedString>) -> Self {
+        self.closed = Some(closed.into());
+        self
     }
 
     /// A quiet second line.
@@ -408,6 +418,21 @@ impl Styled for Select {
     }
 }
 
+impl Select {
+    /// What the closed control reads, and whether that is a choice and not the placeholder.
+    pub(crate) fn closed_text(&self) -> (SharedString, bool) {
+        let current = self.entries.iter().find_map(|entry| match entry {
+            Entry::Item(index, item) if Some(*index) == self.selected => {
+                Some(item.closed.clone().unwrap_or_else(|| item.label.clone()))
+            }
+            Entry::Item(..) | Entry::Header(_) => None,
+        });
+        let chosen = current.is_some();
+        let shown = current.unwrap_or_else(|| self.placeholder.clone());
+        (format!("{}{shown}", self.prefix).into(), chosen)
+    }
+}
+
 /// The closed control.
 fn trigger(
     style: SelectStyle,
@@ -516,17 +541,11 @@ impl RenderOnce for Select {
         let t = cx.theme();
         // A choice from a list is always this shape; a pill says on or off.
         let radius = t.radius.control;
-        let current = self.entries.iter().find_map(|entry| match entry {
-            Entry::Item(index, item) if Some(*index) == selected => Some(item.label.clone()),
-            Entry::Item(..) | Entry::Header(_) => None,
-        });
-        let chosen = current.is_some();
-        let shown = current.unwrap_or_else(|| self.placeholder.clone());
-        let text = SharedString::from(format!("{}{shown}", self.prefix));
+        let (shown, chosen) = self.closed_text();
         let (text, hint) = if self.icon_only {
-            (None, (!open).then_some(text))
+            (None, (!open).then(|| shown.clone()))
         } else {
-            (Some(text), None)
+            (Some(shown.clone()), None)
         };
         let framed = self.framed || focus.is_focused(window);
         let closed = trigger(self.style, text, chosen, self.leading, open, framed, cx);

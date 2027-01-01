@@ -2206,8 +2206,17 @@ impl Gallery {
                     .name_slot(
                         Select::new("row-output", self.device)
                             .label("Output device")
-                            .prefix("Auto \u{b7} ")
+                            .when(self.device == Some(0), |select| {
+                                select.prefix("Auto \u{b7} ")
+                            })
                             .placeholder("No output")
+                            // In the list the entry says what it does, closed what it
+                            // stands for.
+                            .item(
+                                SelectItem::new("Automatic")
+                                    .meta("Follows the system: USB DAC")
+                                    .closed("USB DAC"),
+                            )
                             .items(["Built-in speakers", "USB DAC", "Display audio"])
                             .on_change(cx.listener(|this, index, _, cx| {
                                 this.device = Some(*index);
