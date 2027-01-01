@@ -1274,7 +1274,7 @@ fn print_state(p: &Paint, s: &resonance_ipc::DaemonState) {
 
     if let Some(out) = &s.active_output {
         let tail = match &s.mapped_profile {
-            Some(prof) => format!("  {} {}", p.dim("→ profile"), p.bold(prof)),
+            Some(prof) => format!("  {} {}", p.dim("→ mapped profile"), p.bold(prof)),
             None => String::new(),
         };
         println!("{}{}{tail}", label("output"), p.cyan(&s.sink_label(out)));
