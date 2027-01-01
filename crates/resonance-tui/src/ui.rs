@@ -331,6 +331,8 @@ fn linear_phase_latency_ms(s: &DaemonState) -> Option<f64> {
 fn render_status(app: &App, frame: &mut Frame, area: Rect) {
     /// Label in front of the output's name.
     const OUT: &str = "out ";
+    /// Cells a preset name keeps when the line is too narrow for all of it.
+    const MIN_PRESET: usize = 8;
 
     let power_span = if app.state.as_ref().is_some_and(|s| s.enabled) {
         Span::styled("● ON ", Style::default().fg(Color::Green).bold())
@@ -398,17 +400,26 @@ fn render_status(app: &App, frame: &mut Frame, area: Rect) {
 
     let sep = || Span::styled(" │ ", Style::default().fg(Color::DarkGray));
 
+    // The labels a narrow line gives up, in this order: (span, label).
+    let mut labels = Vec::new();
     let mut spans = vec![
         Span::styled(" ♪ Resonance ", Style::default().fg(Color::Magenta).bold()),
         power_span,
         sep(),
+    ];
+    let preset_span = spans.len();
+    labels.push((preset_span, "preset "));
+    spans.extend([
         Span::styled(format!("preset {preset}"), Style::default().fg(Color::Cyan)),
         sep(),
         Span::styled(sr, Style::default().fg(Color::DarkGray)),
         sep(),
+    ]);
+    labels.push((spans.len(), "preamp "));
+    spans.extend([
         Span::styled(preamp, Style::default().fg(preamp_color)),
         sep(),
-    ];
+    ]);
     // Dither indicator only when its toggle is on (otherwise the advanced-active
     // hint below covers a non-default hidden dither).
     if app.prefs.show_dither {
@@ -461,6 +472,7 @@ fn render_status(app: &App, frame: &mut Frame, area: Rect) {
     spans.push(sep());
     spans.push(Span::styled(out_str, Style::default().fg(level_color)));
     spans.push(sep());
+    labels.push((spans.len(), "DSP "));
     spans.push(Span::styled(dsp_str, Style::default().fg(dsp_color)));
     spans.push(sep());
     // Always reserve the clip slot so it flips OK→CLIP in place without shifting.
@@ -469,7 +481,33 @@ fn render_status(app: &App, frame: &mut Frame, area: Rect) {
     } else {
         spans.push(Span::styled(" OK ", Style::default().fg(Color::DarkGray)));
     }
+    // Too narrow: labels go first, then the end of the preset name, then the end of the output
+    // name, which is cut but not dropped.
+    let name_width = output.as_ref().map_or(0, |name| name.chars().count());
+    let wanted = spans.iter().map(Span::width).sum::<usize>()
+        + output.as_ref().map_or(0, |_| 3 + OUT.len() + name_width);
+    let mut over = wanted.saturating_sub(usize::from(area.width));
+    for (i, label) in labels {
+        if over == 0 {
+            break;
+        }
+        if let Some(span) = spans.get_mut(i)
+            && let Some(value) = span.content.strip_prefix(label).map(str::to_owned)
+        {
+            span.content = value.into();
+            over = over.saturating_sub(label.len());
+        }
+    }
+    if over > 0
+        && let Some(span) = spans.get_mut(preset_span)
+    {
+        let full = span.content.chars().count();
+        let cut = fit_name(&span.content, full.saturating_sub(over).max(MIN_PRESET));
+        over = over.saturating_sub(full.saturating_sub(cut.chars().count()));
+        span.content = cut.into();
+    }
     if let Some(name) = output {
+        let name = fit_name(&name, name_width.saturating_sub(over).max(2));
         spans.push(sep());
         spans.push(Span::styled(OUT, Style::default().fg(Color::DarkGray)));
         spans.push(Span::styled(name, Style::default().fg(Color::Cyan)));
@@ -3020,6 +3058,43 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
         term.draw(|f| render(app, f)).unwrap();
         buffer_text(term.backend().buffer())
+    }
+
+    #[test]
+    fn status_line_keeps_the_output_name_when_narrow() {
+        let mut app = App::new();
+        let mut st = fixture(2);
+        st.current_preset = Some("Headphone correction".into());
+        st.active_output = Some("Living Room Speakers".into());
+        app.state = Some(st);
+        let status = |w: u16| {
+            let text = render_to_text(&app, w, 44);
+            text.lines().next().unwrap().trim_end().to_string()
+        };
+        let full = status(300);
+        assert!(full.contains("│ preset Headphone correction │"), "{full}");
+        assert!(full.ends_with("│ out Living Room Speakers"), "{full}");
+        let fit = full.chars().count() as u16;
+        assert_eq!(status(fit), full);
+        // One cell short: a label goes and every value stays.
+        let tight = status(fit - 1);
+        assert!(tight.contains("ON  │ Headphone correction │"), "{tight}");
+        assert!(tight.contains("preamp") && tight.contains("DSP"), "{tight}");
+        assert!(tight.ends_with("│ out Living Room Speakers"), "{tight}");
+        // "preset ", "preamp " and "DSP " make 18 cells.
+        let bare = status(fit - 18);
+        assert!(!bare.contains("preamp") && !bare.contains("DSP"), "{bare}");
+        assert!(bare.contains("│ Headphone correction │"), "{bare}");
+        assert!(bare.ends_with("│ out Living Room Speakers"), "{bare}");
+        // Then the preset name gives up its end, down to eight cells.
+        let short = status(fit - 18 - 5);
+        assert!(short.contains("│ Headphone corr… │"), "{short}");
+        assert!(short.ends_with("│ out Living Room Speakers"), "{short}");
+        // Only then the output name is cut, and it is still there.
+        let cut = status(fit - 18 - 12 - 3);
+        assert!(cut.contains("│ Headpho… │"), "{cut}");
+        assert!(cut.ends_with("│ out Living Room Spea…"), "{cut}");
+        assert_eq!(cut.chars().count() as u16, fit - 18 - 12 - 3);
     }
 
     #[test]
