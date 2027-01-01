@@ -494,7 +494,8 @@ impl Shell {
                 div()
                     .size(t.size.dot)
                     .rounded(t.size.dot)
-                    .bg(if dirty { t.warn } else { t.neutral.s700 })
+                    // A state, not a warning: the warning colour always comes with its sign.
+                    .bg(if dirty { t.highlight } else { t.neutral.s700 })
                     .when(dirty, |dot| dot.debug_selector(|| "unsaved".into())),
             );
         let dot = kit::with_tooltip(dot, dirty.then(|| "Unsaved changes".into()), cx);
@@ -570,14 +571,10 @@ impl Shell {
         });
         let menu = profiles
             .fold(Menu::new("profile-menu", trigger), Menu::item)
-            .footer(
-                MenuItem::new("Save as…")
-                    .icon(Icon::FloppyDisk)
-                    .on_click({
-                        let app = self.app.clone();
-                        move |window, cx| save::ask_for_name(&app, window, cx)
-                    }),
-            )
+            .footer(MenuItem::new("Save as…").icon(Icon::FloppyDisk).on_click({
+                let app = self.app.clone();
+                move |window, cx| save::ask_for_name(&app, window, cx)
+            }))
             .align(Align::End);
         sized(
             chrome::no_drag(menu.flex_1().min_w_0()),

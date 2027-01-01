@@ -769,6 +769,27 @@ fn the_bar_keeps_the_names_or_their_icons(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_high_load_gets_the_warning_sign_and_a_fine_one_none(cx: &mut TestAppContext) {
+    let (app, _shell, cx) = shell(cx, Session::sample());
+    let load = |cx: &mut VisualTestContext, dsp_load: f32| {
+        let mut state = demo::state();
+        state.meters.dsp_load = dsp_load;
+        let event = AppEvent::Daemon(DaemonEvent::State(Box::new(state)));
+        cx.update(|_, cx| app.update(cx, |session| session.apply_event(event)));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        shown(cx, "load-high")
+    };
+    cx.update(|_, cx| app.update(cx, |session| session.set_mode(UiMode::Advanced)));
+    cx.run_until_parked();
+    assert!(!load(cx, 0.14));
+    assert!(load(cx, 0.6));
+    // Too much is said in the colour of a fault, like a level that clips.
+    assert!(!load(cx, 0.9));
+}
+
+#[gpui::test]
 fn meters_redraw_the_status_bar_only_when_it_shows_them(cx: &mut TestAppContext) {
     let (app, shell, cx) = shell(cx, Session::sample());
     // Feeds a meter frame and says how often the bar has been drawn so far.

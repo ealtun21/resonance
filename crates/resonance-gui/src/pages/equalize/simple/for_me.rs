@@ -1086,10 +1086,11 @@ impl Simple {
                     .debug_selector(|| "import-preset".into())
                     .flex_none()
                     .child(
-                        Button::new("import-preset", "Import it")
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        Button::new("import-preset", "Import it").on_click(cx.listener(
+                            |this, _, _, cx| {
                                 this.app.update(cx, |session| session.go_to(Page::Presets));
-                            })),
+                            },
+                        )),
                     ),
             )
     }
