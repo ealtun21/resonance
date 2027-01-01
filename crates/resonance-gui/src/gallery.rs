@@ -1531,7 +1531,8 @@ impl Gallery {
                     .item(
                         MenuItem::new("Map to this device")
                             .icon(Icon::Usb)
-                            .disabled(),
+                            .disabled()
+                            .tooltip("No device is connected"),
                     )
                     .separator()
                     .item(
