@@ -59,10 +59,10 @@ fn a_window_too_low_for_the_rail_scrolls_it_above_the_status_bar(cx: &mut TestAp
     let status = bounds(cx, "status-bar").top();
     assert!(bounds(cx, "rail-setup").bottom() > status);
     let position = bounds(cx, "rail-equalize").center();
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(gpui::ScrollEvent {
         position,
         delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-400.0))),
-        ..gpui::ScrollWheelEvent::default()
+        ..gpui::ScrollEvent::default()
     });
     cx.run_until_parked();
     assert!(bounds(cx, "rail-setup").bottom() <= status);

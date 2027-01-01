@@ -1254,8 +1254,7 @@ fn capitalized(text: &str) -> String {
     let mut letters = text.chars();
     letters
         .next()
-        .map(|first| first.to_uppercase().chain(letters).collect())
-        .unwrap_or_default()
+        .map_or_default(|first| first.to_uppercase().chain(letters).collect())
 }
 
 #[cfg(test)]

@@ -36,7 +36,7 @@ fn columns_height(track: Pixels, t: &Tokens) -> Pixels {
 }
 
 /// The shortest the tracks get: a low window gives up a part of them before it scrolls.
-fn least_track(class: WindowClass, t: &Tokens) -> Pixels {
+const fn least_track(class: WindowClass, t: &Tokens) -> Pixels {
     match class.height {
         HeightClass::Low => t.size.vtrack_min_h,
         HeightClass::Regular | HeightClass::Tall => t.size.vtrack_h,
