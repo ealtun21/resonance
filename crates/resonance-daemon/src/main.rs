@@ -428,6 +428,11 @@ fn init_windows_control_plane(
 // spawn_blocking's separate pool.
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
+    // Asked for the version only: say it and leave, without starting a second daemon.
+    if std::env::args().any(|a| a == "--version" || a == "-V") {
+        println!("resonanced {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     init_logging();
 
     info!("resonanced starting");
