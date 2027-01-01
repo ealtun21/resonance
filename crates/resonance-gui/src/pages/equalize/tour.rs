@@ -151,12 +151,25 @@ struct Placement {
     edge: Edge,
 }
 
-/// The card goes where there is the most room: under the ring, above it, or, around a
-/// part as tall as the graph, inside its lower edge. It is centred on the ring and stays
-/// inside the page.
+/// The card goes where there is the most room: under the ring or above it, centred on it and
+/// inside the page. A part as tall as the graph gets it at its side, where the page has the
+/// room, so that the part stays whole; else inside its lower edge.
 fn place_card(page: Size<Pixels>, ring: Bounds<Pixels>, width: Pixels, gap: Pixels) -> Placement {
     let (above, inside, below) = (ring.top(), ring.size.height, page.height - ring.bottom());
-    let edge = if inside >= above && inside >= below {
+    let tall = inside >= above && inside >= below;
+    let (before, after) = (ring.left(), page.width - ring.right());
+    if tall && before.max(after) >= width + gap * 2.0 {
+        let left = if after >= before {
+            ring.right() + gap
+        } else {
+            ring.left() - gap - width
+        };
+        return Placement {
+            left,
+            edge: Edge::Top(ring.top().max(gap)),
+        };
+    }
+    let edge = if tall {
         Edge::Bottom(below + gap)
     } else if below >= above {
         Edge::Top(ring.bottom() + gap)
