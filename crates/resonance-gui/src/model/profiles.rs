@@ -30,7 +30,11 @@ const MAX_NAME_BYTES: usize = 255 - ".toml".len();
 pub(crate) enum NameError {
     #[error("Enter a profile name")]
     Empty,
-    #[error("This name is too long: use a shorter one")]
+    #[error(
+        "This name is too long: the limit is {} characters, fewer with accented or non-Latin \
+         letters",
+        MAX_NAME_BYTES
+    )]
     TooLong,
 }
 

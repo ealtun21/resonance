@@ -1164,7 +1164,11 @@ fn a_name_too_long_for_a_file_is_refused_before_it_is_sent() {
     for act in tries {
         rig.model.say("");
         assert_eq!(act(&mut rig.model, &long), Action::Refused);
-        assert_eq!(rig.text(), "This name is too long: use a shorter one");
+        assert_eq!(
+            rig.text(),
+            "This name is too long: the limit is 250 characters, fewer with accented or \
+             non-Latin letters"
+        );
     }
     // A file in another format can have a name that only just does not fit.
     let file = format!("/x/{}.fac", "a".repeat(251));
