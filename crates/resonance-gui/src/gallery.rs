@@ -774,14 +774,14 @@ impl Gallery {
                     .child(Pill::new("pill-off", "Disabled", false).disabled())
                     .child(Pill::new("pill-on", "Disabled on", true).disabled()),
             )
-            .child(Demo::new("Small, 26").children(radio(
+            .child(Demo::new("Pills, 28").children(radio(
                 "dither",
                 &["Off", "16", "20", "24"],
                 self.dither,
                 ControlSize::H28,
                 |this, index| this.dither = index,
             )))
-            .child(Demo::new("Large, 30").children(radio(
+            .child(Demo::new("Pills, 32").children(radio(
                 "listening",
                 &["Headphones", "Speakers"],
                 self.listening,
@@ -1264,7 +1264,7 @@ impl Gallery {
                 Demo::new("Typed").child(div().text_spec(t.role(TextRole::MonoSmall)).child(typed)),
             )
             .child(
-                Demo::new("Large, 34").child(
+                Demo::new("Large, 36").child(
                     TextInput::new(&self.model)
                         .size(ControlSize::H36)
                         .leading_icon(Icon::MagnifyingGlass)
@@ -1276,7 +1276,7 @@ impl Gallery {
                 ),
             )
             .child(
-                Demo::new("Search, 34").child(
+                Demo::new("Search, 36").child(
                     SearchBox::new(&self.search)
                         .size(ControlSize::H36)
                         .placeholder("Search measurements")
@@ -2207,17 +2207,22 @@ impl Gallery {
                 SliderRow::new("row-dither", "Output dither")
                     .leading(div().w(t.size.toggle_w))
                     .icon(Icon::Waveform)
+                    // In a row of its own, so that the switch keeps its width in the
+                    // slider's place instead of filling it.
                     .slider(
-                        ["Off", "16", "20", "24"]
-                            .into_iter()
-                            .fold(
-                                Segmented::new("row-dither-depth", self.dither).label("Bit depth"),
-                                Segmented::option,
-                            )
-                            .on_change(cx.listener(|this, index, _, cx| {
-                                this.dither = *index;
-                                cx.notify();
-                            })),
+                        div().flex().child(
+                            ["Off", "16", "20", "24"]
+                                .into_iter()
+                                .fold(
+                                    Segmented::new("row-dither-depth", self.dither)
+                                        .label("Bit depth"),
+                                    Segmented::option,
+                                )
+                                .on_change(cx.listener(|this, index, _, cx| {
+                                    this.dither = *index;
+                                    cx.notify();
+                                })),
+                        ),
                     ),
             )
             .child(
