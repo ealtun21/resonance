@@ -21,7 +21,6 @@ use crate::model::prefs::UiMode;
 use crate::pages::mixer::follow_system;
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint, Tokens};
 
-const POWER_H: Pixels = px(32.0);
 /// The preamp slider: at the least, and in full.
 const PREAMP_SLIDER_W: (Pixels, Pixels) = (px(64.0), px(120.0));
 const PREAMP_STEP_DB: f64 = 0.1;
@@ -275,7 +274,7 @@ impl Shell {
             .flex_none()
             .items_center()
             .gap(t.space.s8)
-            .h(t.scaled(POWER_H))
+            .h(t.height.input)
             .px(t.space.s12)
             .rounded(t.radius.control)
             .border(t.size.border)

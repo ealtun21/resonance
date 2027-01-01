@@ -8,7 +8,7 @@ use super::Shell;
 use crate::icons::Icon;
 use crate::kit::{self, Button, Checkbox, EmptyState, Spinner};
 use crate::model::service::{ServiceAction, ServiceManager};
-use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint, Tokens};
+use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint, Tokens};
 
 impl Shell {
     fn run_service(&mut self, action: ServiceAction, cx: &mut Context<Self>) {
@@ -95,6 +95,7 @@ impl Shell {
                 },
             )
             .primary()
+            .size(ControlSize::H36)
             .icon(Icon::Play)
             .when(busy.is_some(), Button::disabled)
             .on_click(cx.listener(|this, _, _, cx| {

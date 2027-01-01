@@ -225,6 +225,9 @@ fn the_start_card_starts_the_daemon_and_says_why_it_did_not_come(cx: &mut TestAp
     };
     feed(cx, AppEvent::Daemon(DaemonEvent::Disconnected));
     assert!(shown(cx, "start-daemon") && !shown(cx, "start-error"));
+    // The one thing to do here is the large button.
+    let large = cx.read(|cx| cx.theme().height.input_large);
+    assert_eq!(bounds(cx, "start-daemon").size.height, large);
 
     click(cx, "start-daemon");
     assert_eq!(
@@ -598,6 +601,11 @@ fn a_sound_that_can_clip_gets_a_hint_with_the_way_out(cx: &mut TestAppContext) {
         cx.update(|_, cx| app.update(cx, |session| session.model.set_preamp(6.0)));
         cx.run_until_parked();
         assert!(shown(cx, "clip-hint") && shown(cx, "lamp"));
+        // The way out is as high as the bar: easy to hit.
+        assert_eq!(
+            bounds(cx, "fit-preamp").size.height,
+            bounds(cx, "status-bar").size.height
+        );
         click(cx, "fit-preamp");
         assert!(!shown(cx, "clip-hint"));
         assert!(cx.read(|cx| app.model(cx).state().unwrap().preamp_db) < 0.0);
