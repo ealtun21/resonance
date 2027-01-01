@@ -216,9 +216,9 @@ impl Simple {
             .flex()
             .flex_none()
             .items_center()
-            .gap(t.space.s14)
+            .gap(t.space.s12)
             .px(t.space.card_x)
-            .py(t.space.s11)
+            .py(t.space.s12)
             .border_t(t.size.border)
             .border_color(t.border)
             .child(icon(glyph).size(t.size.icon_md).color(color))
@@ -228,7 +228,7 @@ impl Simple {
                     .min_w_0()
                     .truncate()
                     .text_spec(t.role(TextRole::RowTitle))
-                    .text_color(t.neutral.s300)
+                    .text_color(t.text_secondary)
                     .child(stressed(note.text(), &[stress], t.accent_ramp.s200)),
             )
             .child(
@@ -252,7 +252,7 @@ impl Simple {
         let kind = |id: &'static str, label: &'static str, glyph: Icon, kind: ListeningOn| {
             let pill = Pill::new(id, label, self.listening_on == kind)
                 .icon(glyph)
-                .size(ControlSize::H30)
+                .size(ControlSize::H32)
                 .on_change(cx.listener(move |this, _: &bool, _, cx| {
                     this.listening_on = kind;
                     this.suggesting = None;
@@ -277,7 +277,7 @@ impl Simple {
         Card::new()
             .body_gap(t.space.s12)
             .flex_1()
-            .min_w(t.size.simple_card_min_w)
+            .min_w(t.size.column_min_w)
             .child(card_head(
                 Icon::Headphones,
                 t.accent,
@@ -322,7 +322,7 @@ impl Simple {
         let locked = sound == Sound::Offline || testing || is_busy(stage);
         let view = cx.weak_entity();
         let field = TextInput::new(&self.search)
-            .size(ControlSize::H34)
+            .size(ControlSize::H36)
             .leading_icon(Icon::MagnifyingGlass)
             .placeholder("Type your headphone model")
             .label("Headphone model")
@@ -407,7 +407,7 @@ impl Simple {
             .debug_selector(|| "search-help".into())
             .flex()
             .flex_col()
-            .gap(t.space.s5)
+            .gap(t.space.s4)
             .text_spec(t.role(TextRole::Help))
             .child(format!(
                 "Type your model and pick it from the list. We fetch its measurement from \
@@ -454,7 +454,7 @@ impl Simple {
                         div().debug_selector(|| "tune-cancel".into()).child(
                             Button::new("tune-cancel", "Cancel")
                                 .ghost()
-                                .size(ControlSize::H26)
+                                .size(ControlSize::H28)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     // Empty, it goes back to the headphone the EQ is tuned for.
                                     this.search.update(cx, |search, cx| search.set_text("", cx));
@@ -489,7 +489,7 @@ impl Simple {
             )
             .child(
                 Button::new("tune-retry", "Try again")
-                    .size(ControlSize::H26)
+                    .size(ControlSize::H28)
                     .on_click(cx.listener(|this, _, _, cx| {
                         let text = this.search.read(cx).text();
                         this.app
@@ -670,7 +670,7 @@ impl Simple {
         let card = Card::new()
             .body_gap(t.space.s12)
             .flex_1()
-            .min_w(t.size.simple_card_min_w);
+            .min_w(t.size.column_min_w);
         match session.listening_test() {
             None => self.test_idle(card, sound, cx),
             Some(test) => match test.progress() {
@@ -696,7 +696,7 @@ impl Simple {
         };
         let start = Button::new("test-start", "Start the test")
             .primary()
-            .size(ControlSize::H34)
+            .size(ControlSize::H36)
             .icon(Icon::Play)
             .full_width()
             .when_some(blocked, |button, why| button.tooltip(why).disabled())
@@ -742,7 +742,7 @@ impl Simple {
             .text_spec(t.role(TextRole::MonoMeter))
             .child(format!("{round} / {total}"));
         let same = Button::new("test-same", "Sound the same")
-            .size(ControlSize::H26)
+            .size(ControlSize::H28)
             .tooltip("Key: S")
             .when(away, Button::disabled)
             .on_click(cx.listener(|this, _, window, cx| {
@@ -750,7 +750,7 @@ impl Simple {
             }));
         let stop = Button::new("test-stop", "Stop")
             .ghost()
-            .size(ControlSize::H26)
+            .size(ControlSize::H28)
             .when(away, Button::disabled)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.app.update(cx, Session::stop_listening_test);
@@ -829,7 +829,7 @@ impl Simple {
                 t.border,
                 t.accent.alpha(0.0),
                 t.accent_tint(Tint::Spectrum),
-                t.neutral.s200,
+                t.text,
             )
         };
         let hover_border = t.accent;
@@ -968,7 +968,7 @@ impl Simple {
                 .child(
                     div()
                         .text_spec(t.role(TextRole::RowTitle))
-                        .text_color(t.neutral.s400)
+                        .text_color(t.text_secondary)
                         .child(stressed(
                             summary.to_string(),
                             &stress,
@@ -1055,7 +1055,7 @@ fn suggestion(
         .gap(t.space.s12)
         .h(t.height.menu_row)
         .px(t.space.s10)
-        .rounded(t.radius.field)
+        .rounded(t.radius.control)
         .cursor_pointer()
         .when(marked, |line| line.bg(t.accent_tint(Tint::Active)))
         .hover(|style| style.bg(t.accent_tint(Tint::Hover)))

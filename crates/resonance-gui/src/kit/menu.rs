@@ -260,10 +260,10 @@ impl RenderOnce for Menu {
                 let (text, glyph, tint) = if item.danger {
                     (t.cut, t.cut, Tint::Active.of(t.cut))
                 } else {
-                    (t.neutral.s200, t.neutral.s400, t.accent_tint(Tint::Active))
+                    (t.text, t.text_secondary, t.accent_tint(Tint::Active))
                 };
                 let row = list_row(("item", index), highlight == Some(index), tint, cx)
-                    .pr(t.space.s14)
+                    .pr(t.space.s12)
                     .text_color(text)
                     .role(Role::MenuItem)
                     .aria_label(item.label.clone())
@@ -336,7 +336,7 @@ impl RenderOnce for Menu {
                 .flex_col()
                 .min_w(t.size.menu_min_w)
                 // A name someone typed can be any length: the row cuts it.
-                .max_w(t.size.card_min_w)
+                .max_w(t.size.column_min_w)
                 .py(t.space.s4)
                 .text_spec(t.role(TextRole::Control))
                 .role(Role::Menu)

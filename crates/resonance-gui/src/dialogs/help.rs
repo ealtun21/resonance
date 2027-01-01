@@ -211,7 +211,7 @@ fn cap(text: SharedString, cx: &App) -> gpui::Div {
         .flex_none()
         .px(t.space.s6)
         .py(t.space.s2)
-        .rounded(t.radius.field)
+        .rounded(t.radius.control)
         .border(t.size.border)
         .border_color(t.border_strong)
         .bg(t.surface)

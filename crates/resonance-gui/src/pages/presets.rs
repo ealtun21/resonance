@@ -6,16 +6,15 @@ use gpui::{
     IntoElement, KeyDownEvent, KeyUpEvent, Pixels, Render, Role, SharedString, Stateful, Styled,
     Window, div, prelude::*,
 };
-use resonance_ipc::AbSlot;
 
+use super::levels::slot_controls;
 use crate::app::AppHandle;
 use crate::curve::{Response, ViewRange};
 use crate::dialogs::{confirm, file_browser, squig};
 use crate::icons::{Icon, icon};
 use crate::kit::{
     self, Align, Button, Card, EmptyState, IconButton, Kicker, ListRow, Menu, MenuItem, MiniPlot,
-    PlotFill, ScrollArea, SearchBox, Segmented, Select, SelectStyle, Series, Tag, TagTone,
-    TextInput, TextInputState,
+    PlotFill, ScrollArea, SearchBox, Select, Series, Tag, TagTone, TextInput, TextInputState,
 };
 use crate::model::actions::DeviceRow;
 use crate::model::browser::{ExportSource, Purpose};
@@ -290,7 +289,7 @@ impl Presets {
                         div().debug_selector(|| "save-current".into()).child(
                             Button::new("save-current", "Save current…")
                                 .primary()
-                                .size(ControlSize::H30)
+                                .size(ControlSize::H32)
                                 .icon(Icon::FloppyDisk)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_save_field(window, cx);
@@ -360,7 +359,7 @@ impl Presets {
                     .child(
                         Button::new("save", "Save")
                             .primary()
-                            .size(ControlSize::H30)
+                            .size(ControlSize::H32)
                             .tooltip("Save the current sound as a profile with this name")
                             .when(name.is_none(), Button::disabled)
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
@@ -412,13 +411,13 @@ impl Presets {
                     .min_w_0()
                     .truncate()
                     .text_spec(t.role(TextRole::Help))
-                    .text_color(if dirty { t.neutral.s200 } else { t.text_muted })
+                    .text_color(if dirty { t.text } else { t.text_muted })
                     .child(text),
             )
             .child(
                 Button::new("save-edits", "Save")
                     .ghost()
-                    .size(ControlSize::H26)
+                    .size(ControlSize::H28)
                     .trailing_icon(Icon::ArrowRight)
                     .tooltip("Save the current sound as a profile")
                     .when(!dirty, Button::disabled)
@@ -585,7 +584,7 @@ impl Presets {
             .flex_col()
             .flex_none()
             .gap(t.space.s4)
-            .px(t.space.s14)
+            .px(t.space.s12)
             .py(t.space.s8)
             .bg(t.accent_tint(Tint::Hover))
             .when(!last, |row| {
@@ -767,7 +766,7 @@ impl Presets {
                         div()
                             .flex()
                             .flex_wrap()
-                            .gap_x(t.space.s14)
+                            .gap_x(t.space.s16)
                             .gap_y(t.space.s4)
                             .text_spec(t.role(TextRole::Help))
                             .children(facts.into_iter().flatten())
@@ -982,7 +981,7 @@ impl Presets {
             .items_center()
             .gap(t.space.s10)
             .px(t.space.card_x)
-            .py(t.space.s9)
+            .py(t.space.s8)
             .when(!last, |row| {
                 row.border_b(t.size.border).border_color(t.border)
             })
@@ -1027,7 +1026,6 @@ impl Presets {
             )
             .child(
                 Select::new("profile", Some(selected))
-                    .kind(SelectStyle::Pill)
                     .label(format!("Profile for {label}"))
                     .items(items)
                     .flex_1()
@@ -1041,76 +1039,6 @@ impl Presets {
                     .w(t.size.icon_button_small)
                     .children((!live).then_some(forget)),
             )
-    }
-}
-
-/// The A | B switch, what the slots hold, and the button that fills the other one. The
-/// Presets and Effects pages show the same.
-pub(super) struct SlotControls {
-    pub(super) switch: Segmented,
-    pub(super) hint: String,
-    pub(super) store: Button,
-}
-
-/// `focus` gets the keyboard after a click, so that Space is for the page again and not for
-/// the control.
-pub(super) fn slot_controls(
-    app: &AppHandle,
-    focus: Option<&FocusHandle>,
-    cx: &App,
-) -> SlotControls {
-    let model = app.model(cx);
-    let edited = model.edited_slot();
-    let spare = other_slot(edited);
-    let (here, there) = (slot_name(edited), slot_name(spare));
-    let hint = match model.slot_content(spare) {
-        SlotContent::Stored => format!("{here} = current edits · {there} = stored sound"),
-        SlotContent::Unknown => {
-            format!("{here} = current edits · {there} may hold a sound from before")
-        }
-        SlotContent::Empty => {
-            format!("{there} is empty · store the current sound there to compare")
-        }
-    };
-    let switch = {
-        let (app, focus) = (app.clone(), focus.cloned());
-        Segmented::new("slots", slot_index(model.playing_slot()))
-            .size(ControlSize::H30)
-            .label("Slot that plays")
-            .option("A")
-            .option("B")
-            .on_change(move |index: &usize, window, cx| {
-                let to = if *index == 0 { AbSlot::A } else { AbSlot::B };
-                let action = app.update(cx, |session| session.model.switch_slot(to));
-                confirm::resolve(&app, action, window, cx);
-                if let Some(focus) = &focus {
-                    window.focus(focus, cx);
-                }
-            })
-    };
-    let store = {
-        let (app, focus) = (app.clone(), focus.cloned());
-        Button::new("store", format!("Store in {there}"))
-            .tooltip(format!("Keep the current sound in {there}"))
-            .on_click(move |event: &ClickEvent, window, cx| {
-                if let Some(focus) = focus.as_ref().filter(|_| !event.is_keyboard()) {
-                    window.focus(focus, cx);
-                }
-                let action = app.update(cx, |session| session.model.store_in_other_slot());
-                confirm::resolve(&app, action, window, cx);
-            })
-    };
-    SlotControls {
-        switch,
-        hint,
-        store,
-    }
-}
-
-const fn slot_index(slot: AbSlot) -> usize {
-    match slot {
-        AbSlot::A => 0,
-        AbSlot::B => 1,
     }
 }
 
@@ -1209,7 +1137,7 @@ fn change_row(change: Change, last: bool, t: &Tokens) -> impl IntoElement + use<
         .items_center()
         .gap(t.space.s8)
         .px(t.space.card_x)
-        .py(t.space.s7)
+        .py(t.space.s8)
         .when(!last, |row| {
             row.border_b(t.size.border).border_color(t.border)
         })

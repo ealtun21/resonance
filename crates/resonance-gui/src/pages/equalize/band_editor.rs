@@ -479,7 +479,7 @@ impl BandEditor {
             window.use_keyed_state(("dynamics-open", index), cx, |_, cx| PopoverState::new(cx));
         let t = cx.theme();
         let armed = band.dynamics.is_some();
-        let color = if armed { t.accent } else { t.neutral.s400 };
+        let color = if armed { t.accent } else { t.text_secondary };
         let trigger = opener("band-dynamics", "Dyn", color, DYNAMICS_HELP, &state, cx)
             .when(armed, Button::primary);
         let app = self.app.clone();
@@ -508,7 +508,7 @@ impl BandEditor {
         let state =
             window.use_keyed_state(("channels-open", index), cx, |_, cx| PopoverState::new(cx));
         let t = cx.theme();
-        let color = first.map_or(t.neutral.s400, |channel| t.channel_color(channel));
+        let color = first.map_or(t.text_secondary, |channel| t.channel_color(channel));
         let trigger = opener(
             "band-channels",
             label,
@@ -658,12 +658,12 @@ impl Render for BandEditor {
                 let t = cx.theme();
                 // Clipping just outside the content hides the divider of a group that
                 // wrapped to the start of a line, and leaves room for focus rings.
-                let room = t.space.s5;
+                let room = t.space.s4;
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap_x(t.space.s18)
+                    .gap_x(t.space.s16)
                     .gap_y(t.space.s8)
                     .m(-room)
                     .p(room)
@@ -676,7 +676,7 @@ impl Render for BandEditor {
         let t = cx.theme();
         div()
             .debug_selector(|| "equalize-band-editor".into())
-            .px(t.space.s14)
+            .px(t.space.s16)
             .py(t.space.s10)
             .child(content)
     }

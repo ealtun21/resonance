@@ -65,14 +65,14 @@ const NO_BAND_HINT: &str = "Double-click the graph to add a band";
 
 /// Height of the strip under the plot rectangle that holds the frequency labels.
 fn foot(t: &Tokens) -> Pixels {
-    t.space.s18 + t.space.s4
+    t.space.s16 + t.space.s6
 }
 
 /// The rectangle the dB range spans: the region words go above it, the frequency labels
 /// below.
 fn plot_area(bounds: Bounds<Pixels>, t: &Tokens) -> Bounds<Pixels> {
     Bounds::from_corners(
-        point(bounds.left(), bounds.top() + t.space.s18),
+        point(bounds.left(), bounds.top() + t.space.s16 + t.space.s4),
         point(bounds.right(), bounds.bottom() - foot(t)),
     )
 }
@@ -571,14 +571,14 @@ fn paint_regions(
                 Bounds::from_corners(point(left, bounds.top()), point(right, bounds.bottom()));
             window.paint_quad(fill(band, Tint::Spectrum.of(t.neutral.s500)));
         }
-        let name = shape(region.label, spec, t.neutral.s600, window);
+        let name = shape(region.label, spec, t.text_muted, window);
         regions.push((left.max(gutter), right, name.width()));
         names.push(name);
     }
     let places = place_names(&regions, (gutter, bounds.right()), t.space.s4);
     for (name, x) in names.iter().zip(places) {
         if let Some(x) = x {
-            paint_text(name, point(x, bounds.top() + t.space.s3), spec, window, cx);
+            paint_text(name, point(x, bounds.top() + t.space.s4), spec, window, cx);
         }
     }
 }
@@ -688,7 +688,7 @@ fn paint_node(at: Point<Pixels>, look: NodeLook, t: &Tokens, window: &mut Window
             window.paint_quad(circle(at, large, t.bg, t.size.curve_thin, t.accent));
         }
         NodeLook::Selected => {
-            window.paint_quad(halo(large, t.space.s5));
+            window.paint_quad(halo(large, t.space.s4));
             window.paint_quad(circle(at, large, t.accent, t.size.focus_ring, t.text));
         }
     }
@@ -724,7 +724,7 @@ fn paint_spectrum(
     t: &Tokens,
     window: &mut Window,
 ) {
-    let count = (bounds.size.width / t.space.s14).floor() as usize;
+    let count = (bounds.size.width / t.space.s16).floor() as usize;
     if columns.is_empty() || count == 0 {
         return;
     }
@@ -1335,7 +1335,7 @@ impl Plot {
             let tag = shape("target", spec, color, window);
             let at = point(
                 bounds.right() - t.space.s8 - tag.width(),
-                frame.y(0.0) - line_height(spec) - t.space.s3,
+                frame.y(0.0) - line_height(spec) - t.space.s4,
             );
             paint_text(&tag, at, spec, window, cx);
         }
@@ -1512,11 +1512,8 @@ impl Plot {
         let plot = cx.entity();
         // In a narrow window a column would cover the curves: one strip along the top does not.
         let width = window.viewport_size().width - t.height.rail;
-        let narrow = width < t.size.card_min_w * 3.0;
-        let at = div()
-            .absolute()
-            .top(t.space.s18 + t.space.s6)
-            .right(t.space.s10);
+        let narrow = width < t.size.column_min_w * 3.0;
+        let at = div().absolute().top(t.space.s24).right(t.space.s10);
         if is_low(window, t) || narrow && rows.len() > STRIP_ROWS {
             let button =
                 IconButton::new("legend-open", Icon::Eye, "Show or hide curves").bordered();
@@ -1535,7 +1532,7 @@ impl Plot {
                 at.occlude()
                     .debug_selector(|| "graph-legend-open".into())
                     .bg(t.card)
-                    .rounded(t.radius.field)
+                    .rounded(t.radius.control)
                     .child(list),
             );
         }
@@ -1563,7 +1560,7 @@ impl Plot {
     fn node_tip(&self, t: &Tokens, cx: &App) -> Option<impl IntoElement + use<>> {
         let index = self.hover.filter(|_| self.gesture == Gesture::Idle)?;
         let at = self.frame().node(self.band(index, cx)?) - self.origin;
-        let reach = t.space.s14;
+        let reach = t.space.s16;
         let target = div()
             .id(("node-tip", index))
             .debug_selector(|| "graph-node-tip".into())
@@ -1834,7 +1831,7 @@ impl Graph {
             .items_center()
             .gap(t.space.s16)
             .h(t.height.status)
-            .px(t.space.s14)
+            .px(t.space.s16)
             .border_t(t.size.border)
             .border_color(t.border)
             .overflow_hidden();
@@ -1884,13 +1881,13 @@ impl Graph {
             })
             .when(!band.enabled, |row| {
                 row.child(dot())
-                    .child(div().text_color(t.neutral.s600).child("bypassed"))
+                    .child(div().text_color(t.text_muted).child("bypassed"))
             });
         let lock = model.axis_lock().filter(|lock| lock.band == index);
         let hint = match lock.map(|lock| lock.held) {
             Some(Axis::Frequency) => hint("Frequency locked · drag changes gain only", t.highlight),
             Some(Axis::Gain) => hint("Gain locked · drag changes frequency only", t.highlight),
-            None => hint(HINT, t.neutral.s600),
+            None => hint(HINT, t.text_muted),
         };
         row.child(values).child(hint)
     }

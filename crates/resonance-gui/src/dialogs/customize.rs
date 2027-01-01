@@ -182,6 +182,8 @@ impl Customizer {
                     .pt((t.size.icon_button - t.size.slider_box) / 2.0)
                     .child(
                         Slider::new(adjustment.label(), value, range)
+                            // As long as the scale under it.
+                            .max_w_full()
                             .fill(Fill::FromZero)
                             .default_value(0.0)
                             .label(adjustment.label())

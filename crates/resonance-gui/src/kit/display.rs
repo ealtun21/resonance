@@ -4,13 +4,13 @@
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, Hsla, InteractiveElement,
     IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, TimedTransformation, Transformation, Window, div, linear_color_stop,
-    linear_gradient, prelude::FluentBuilder, svg,
+    StyleRefinement, Styled, TimedTransformation, Transformation, Window, div,
+    prelude::FluentBuilder, svg,
 };
 
 use super::{OnClick, focus_handle, focus_ring};
 use crate::icons::{Icon, icon};
-use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint};
+use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint};
 
 /// What a status tag says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -52,11 +52,17 @@ impl RenderOnce for Tag {
         let (text, border) = match self.tone {
             TagTone::Neutral => (t.text_muted, t.border),
             TagTone::Boost => (t.boost, Tint::TagBorder.of(t.boost)),
-            TagTone::Accent => (t.accent, Tint::TagBorder.of(t.accent)),
-            TagTone::Warn => (t.warn, Tint::TagBorder.of(t.warn)),
+            TagTone::Accent => (t.accent_ink, Tint::TagBorder.of(t.accent)),
+            // The icon says "warning"; the colour alone never does.
+            TagTone::Warn => (t.text, Tint::TagBorder.of(t.warn)),
         };
+        let sign = (self.tone == TagTone::Warn)
+            .then(|| icon(Icon::Warning).size(t.size.icon_xs).color(t.warn));
         div()
+            .flex()
             .flex_none()
+            .items_center()
+            .gap(t.space.s4)
             .px(t.space.s8)
             .py(t.size.border)
             .rounded(t.radius.card)
@@ -65,14 +71,12 @@ impl RenderOnce for Tag {
             .text_spec(t.role(TextRole::Tag))
             .text_color(text)
             .whitespace_nowrap()
+            .children(sign)
             .child(self.label)
     }
 }
 
-/// Width of a word space, as a fraction of the font size.
-const WORD_SPACE_EM: f32 = 0.3;
-
-/// The uppercase, letter-spaced section label, with an optional quiet note after it.
+/// A section heading in sentence case, with an optional quiet note after it.
 #[derive(IntoElement)]
 pub(crate) struct Kicker {
     label: SharedString,
@@ -80,7 +84,6 @@ pub(crate) struct Kicker {
 }
 
 impl Kicker {
-    /// `label` is shown in capitals whatever its case.
     pub(crate) fn new(label: impl Into<SharedString>) -> Self {
         Self {
             label: label.into(),
@@ -98,15 +101,6 @@ impl Kicker {
 impl RenderOnce for Kicker {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.theme();
-        let spec = t.role(TextRole::Kicker);
-        // gpui has no letter spacing: lay the letters out one by one with a gap.
-        let words = self.label.to_uppercase();
-        let words = words.split_whitespace().map(|word| {
-            div().flex().gap(spec.tracking).children(
-                word.chars()
-                    .map(|letter| SharedString::from(letter.to_string())),
-            )
-        });
         div()
             .flex()
             .flex_none()
@@ -115,13 +109,11 @@ impl RenderOnce for Kicker {
             .child(
                 div()
                     .id("kicker")
-                    .flex()
-                    .gap(spec.size * WORD_SPACE_EM + spec.tracking)
-                    .text_spec(spec)
+                    .text_spec(t.role(TextRole::Heading))
                     .whitespace_nowrap()
                     .role(Role::Label)
                     .aria_label(self.label.clone())
-                    .children(words),
+                    .child(self.label),
             )
             .children(self.note.map(|note| {
                 div()
@@ -129,6 +121,61 @@ impl RenderOnce for Kicker {
                     .whitespace_nowrap()
                     .child(note)
             }))
+    }
+}
+
+/// The heading of a section: its title, a quiet note after it and an action at the right.
+///
+/// It is as high as a control with or without the action, so that the headings of
+/// neighbouring columns stand on one line.
+#[derive(IntoElement)]
+pub(crate) struct SectionHead {
+    heading: Kicker,
+    action: Option<AnyElement>,
+}
+
+impl SectionHead {
+    pub(crate) fn new(title: impl Into<SharedString>) -> Self {
+        Self {
+            heading: Kicker::new(title),
+            action: None,
+        }
+    }
+
+    /// A quiet line after the title, on its baseline.
+    #[must_use]
+    pub(crate) fn note(mut self, note: impl Into<SharedString>) -> Self {
+        self.heading = self.heading.note(note);
+        self
+    }
+
+    /// What stands at the right end: a button, a tag, a search box.
+    #[must_use]
+    pub(crate) fn action(mut self, action: impl IntoElement) -> Self {
+        self.action = Some(action.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for SectionHead {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.theme();
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(t.space.s12)
+            .h(ControlSize::default().height(t))
+            // A narrow column cuts the note, not the action.
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(self.heading),
+            )
+            .children(self.action.map(|action| div().flex_none().child(action)))
     }
 }
 
@@ -182,7 +229,7 @@ impl Card {
         self
     }
 
-    /// The 44 px head of the graph card.
+    /// The head of the graph card: its right side takes the free width.
     #[must_use]
     pub(crate) const fn tall_head(mut self) -> Self {
         self.tall = true;
@@ -233,16 +280,8 @@ impl RenderOnce for Card {
                 .items_center()
                 .justify_between()
                 .gap(t.space.s8)
-                .h(if self.tall {
-                    t.height.head_tall
-                } else {
-                    t.height.head
-                })
-                .px(if self.tall {
-                    t.space.s14
-                } else {
-                    t.space.card_x
-                })
+                .h(t.height.head)
+                .px(t.space.card_x)
                 .border_b(t.size.border)
                 .border_color(t.border)
                 .children(self.kicker)
@@ -355,7 +394,7 @@ impl RenderOnce for Badge {
             .items_center()
             .justify_center()
             .size(t.size.badge)
-            .rounded(t.radius.field)
+            .rounded(t.radius.control)
             .bg(t.accent)
             .text_spec(t.role(TextRole::Badge))
             .child(self.label)
@@ -450,7 +489,7 @@ impl RenderOnce for Chip {
         let (border, fill, text) = if self.selected {
             (t.accent, t.accent_tint(Tint::Active), t.text)
         } else {
-            (t.border, t.card, t.neutral.s300)
+            (t.border, t.card, t.text_secondary)
         };
         let hover_border = if self.selected {
             t.accent
@@ -465,9 +504,9 @@ impl RenderOnce for Chip {
             .flex()
             .flex_none()
             .items_center()
-            .gap(t.space.s7)
+            .gap(t.space.s8)
             .h(t.height.input)
-            .px(t.space.s11)
+            .px(t.space.s12)
             .rounded(radius)
             .border(t.size.border)
             .border_color(border)
@@ -511,7 +550,7 @@ impl RenderOnce for Chip {
     }
 }
 
-/// A 5 px level bar with the accent gradient and an optional peak-hold tick.
+/// A 6 px level bar in the accent colour, with an optional peak-hold tick.
 #[derive(IntoElement)]
 pub(crate) struct Meter {
     base: Div,
@@ -550,7 +589,7 @@ impl RenderOnce for Meter {
         self.base
             .relative()
             .h(t.size.meter)
-            .rounded(t.radius.meter)
+            .rounded(t.radius.track)
             .bg(t.border)
             .child(
                 div()
@@ -559,12 +598,8 @@ impl RenderOnce for Meter {
                     .bottom_0()
                     .left_0()
                     .w(gpui::relative(level))
-                    .rounded(t.radius.meter)
-                    .bg(linear_gradient(
-                        90.0,
-                        linear_color_stop(t.accent_ramp.s700, 0.0),
-                        linear_color_stop(t.accent, 1.0),
-                    )),
+                    .rounded(t.radius.track)
+                    .bg(t.accent),
             )
             .children(self.peak.map(|peak| {
                 div()
@@ -671,9 +706,11 @@ impl RenderOnce for Spinner {
 }
 
 /// What a list or page shows when it has nothing: an icon, a line, a hint, an action.
+/// A section without rows shows one muted line instead ([`EmptyState::line`]).
 #[derive(IntoElement)]
 pub(crate) struct EmptyState {
-    icon: Icon,
+    /// `None` is the one-line form.
+    icon: Option<Icon>,
     title: SharedString,
     hint: Option<SharedString>,
     action: Option<AnyElement>,
@@ -682,7 +719,17 @@ pub(crate) struct EmptyState {
 impl EmptyState {
     pub(crate) fn new(icon: Icon, title: impl Into<SharedString>) -> Self {
         Self {
-            icon,
+            icon: Some(icon),
+            title: title.into(),
+            hint: None,
+            action: None,
+        }
+    }
+
+    /// One muted line as high as a row, in the place of the rows a section does not have.
+    pub(crate) fn line(title: impl Into<SharedString>) -> Self {
+        Self {
+            icon: None,
             title: title.into(),
             hint: None,
             action: None,
@@ -705,6 +752,16 @@ impl EmptyState {
 impl RenderOnce for EmptyState {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.theme();
+        let Some(glyph) = self.icon else {
+            return div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(t.height.row)
+                .px(t.space.s12)
+                .text_spec(t.role(TextRole::Help))
+                .child(div().min_w_0().truncate().child(self.title));
+        };
         div()
             .flex()
             .flex_col()
@@ -712,16 +769,11 @@ impl RenderOnce for EmptyState {
             .justify_center()
             .gap(t.space.s6)
             .p(t.space.page)
-            .child(
-                icon(self.icon)
-                    .size(t.size.icon_empty)
-                    .color(t.neutral.s600),
-            )
+            .child(icon(glyph).size(t.size.icon_empty).color(t.neutral.s600))
             .child(
                 div()
                     .mt(t.space.s4)
                     .text_spec(t.role(TextRole::RowTitle))
-                    .text_color(t.neutral.s200)
                     .child(self.title),
             )
             .children(self.hint.map(|hint| {
@@ -735,7 +787,8 @@ impl RenderOnce for EmptyState {
     }
 }
 
-/// A settings row: label (and help) at the left, the control at the right.
+/// A settings row: label (and help) at the left, the control at the right. It is as high
+/// as a row and never wider than `size.form_max_w`, so the control stays near its label.
 #[derive(IntoElement)]
 pub(crate) struct FormRow {
     label: SharedString,
@@ -774,7 +827,8 @@ impl RenderOnce for FormRow {
             .items_center()
             .justify_between()
             .gap(t.space.s16)
-            .min_h(t.height.input)
+            .min_h(t.height.row)
+            .max_w(t.size.form_max_w)
             .child(
                 div()
                     .flex()
@@ -838,14 +892,14 @@ impl RenderOnce for Field {
         let t = cx.theme();
         let label = div()
             .text_spec(t.role(TextRole::Caption))
-            .text_color(t.neutral.s400)
+            .text_color(t.text_secondary)
             .whitespace_nowrap()
             .child(self.label);
         div()
             .flex()
             .map(|field| {
                 if self.stacked {
-                    field.flex_col().gap(t.space.s5)
+                    field.flex_col().gap(t.space.s4)
                 } else {
                     field.flex_none().items_center().gap(t.space.s6)
                 }

@@ -88,6 +88,25 @@ pub(crate) struct Palette {
     pub(crate) highlight: Srgb,
     pub(crate) neutral: Ramp<Srgb>,
     pub(crate) accent_ramp: Ramp<Srgb>,
+    /// The warning icon and the unsaved-changes dot.
+    pub(crate) warning: Srgb,
+}
+
+/// The warning colour of a theme whose accent is not near it.
+const WARN: Srgb = Srgb::hex(0x00c9_a15c);
+/// The warning colour beside an amber accent, which `WARN` cannot be told from.
+const WARN_BESIDE_AMBER: Srgb = Srgb::hex(0x00f8_6e42);
+/// How near `WARN` an accent's hue may come, in degrees, before the warning moves away.
+const WARN_HUE_REACH: f64 = 45.0;
+
+/// The warning colour that can be told from `accent`.
+fn warning_beside(accent: Srgb) -> Srgb {
+    let apart = (accent.to_oklch().h - WARN.to_oklch().h).abs() % 360.0;
+    if apart.min(360.0 - apart) < WARN_HUE_REACH {
+        WARN_BESIDE_AMBER
+    } else {
+        WARN
+    }
 }
 
 /// What a dynamic theme knows; everything else is derived.
@@ -162,6 +181,7 @@ impl Palette {
             highlight: seeds.highlight,
             neutral: oklch_ramp(NEUTRAL_C, tint, seeds.scheme),
             accent_ramp: oklch_ramp(ACCENT_C.map(|f| f * accent.c), accent.h, seeds.scheme),
+            warning: warning_beside(seeds.accent),
         }
     }
 
@@ -219,6 +239,27 @@ pub(crate) const NOCTURNE: Palette = Palette {
         0x0042_3a6a,
         0x002b_2741,
     ]),
+    warning: WARN,
+};
+
+/// Nocturne with the amber of the icon and the website as its accent; the two curve
+/// colours swap, so that they still differ.
+pub(crate) const EMBER: Palette = Palette {
+    accent: Srgb::hex(0x00d8_a35c),
+    highlight: Srgb::hex(0x0091_84d9),
+    accent_ramp: ramp([
+        0x00fb_f4ec,
+        0x00f4_e5d3,
+        0x00eb_cfac,
+        0x00de_ad6d,
+        0x00c1_8d46,
+        0x00a1_6f23,
+        0x007c_5519,
+        0x0059_3c12,
+        0x0038_2813,
+    ]),
+    warning: WARN_BESIDE_AMBER,
+    ..NOCTURNE
 };
 
 pub(crate) const NATIVE_DARK: Palette = Palette {
@@ -253,6 +294,7 @@ pub(crate) const NATIVE_DARK: Palette = Palette {
         0x0008_3f87,
         0x0010_2a51,
     ]),
+    warning: WARN,
 };
 
 pub(crate) const NATIVE_LIGHT: Palette = Palette {
@@ -277,6 +319,7 @@ pub(crate) const NATIVE_LIGHT: Palette = Palette {
         0x00d1_eaff,
         0x00ec_f6ff,
     ]),
+    warning: WARN,
 };
 
 const LIGHT_NEUTRAL: Ramp<Srgb> = ramp([
@@ -323,6 +366,7 @@ pub(crate) const BREEZE_DARK: Palette = Palette {
         0x0000_4869,
         0x000e_2f40,
     ]),
+    warning: WARN,
 };
 
 pub(crate) const GRUVBOX: Palette = Palette {
@@ -357,6 +401,7 @@ pub(crate) const GRUVBOX: Palette = Palette {
         0x0034_4740,
         0x0024_2e2a,
     ]),
+    warning: WARN,
 };
 
 pub(crate) const NORD: Palette = Palette {
@@ -391,6 +436,7 @@ pub(crate) const NORD: Palette = Palette {
         0x0028_4851,
         0x001e_2e33,
     ]),
+    warning: WARN,
 };
 
 pub(crate) const MATRIX: Palette = Palette {
@@ -425,6 +471,7 @@ pub(crate) const MATRIX: Palette = Palette {
         0x0000_5700,
         0x0000_3700,
     ]),
+    warning: WARN,
 };
 
 pub(crate) const LIGHT: Palette = Palette {
@@ -449,6 +496,7 @@ pub(crate) const LIGHT: Palette = Palette {
         0x00d4_ebff,
         0x00ed_f7ff,
     ]),
+    warning: WARN,
 };
 
 #[cfg(test)]
@@ -481,6 +529,7 @@ mod tests {
     fn deriving_from_a_fixed_themes_seeds_lands_on_its_table() {
         for (name, table) in [
             ("nocturne", NOCTURNE),
+            ("ember", EMBER),
             ("breeze", BREEZE_DARK),
             ("gruvbox", GRUVBOX),
             ("nord", NORD),
@@ -504,6 +553,31 @@ mod tests {
                 assert!(off < 0.012, "{name} {what}: {off}");
             }
         }
+    }
+
+    #[test]
+    fn the_warning_can_be_told_from_the_accent() {
+        for (name, table) in [
+            ("nocturne", NOCTURNE),
+            ("ember", EMBER),
+            ("native dark", NATIVE_DARK),
+            ("native light", NATIVE_LIGHT),
+            ("breeze", BREEZE_DARK),
+            ("gruvbox", GRUVBOX),
+            ("nord", NORD),
+            ("matrix", MATRIX),
+            ("light", LIGHT),
+        ] {
+            let apart = table.warning.to_oklab().distance(table.accent.to_oklab());
+            assert!(apart > 0.1, "{name}: {apart:.3}");
+        }
+        // A desktop accent near the warning moves the warning; any other leaves it.
+        let amber = Palette::native(Scheme::Dark, EMBER.accent);
+        assert_eq!(amber.warning, EMBER.warning);
+        let yellow = Palette::native(Scheme::Light, Srgb::hex(0x00e5_c07b));
+        assert_eq!(yellow.warning, EMBER.warning);
+        let blue = Palette::native(Scheme::Dark, NATIVE_DARK.accent);
+        assert_eq!(blue.warning, NOCTURNE.warning);
     }
 
     #[test]

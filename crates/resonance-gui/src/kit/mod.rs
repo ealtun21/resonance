@@ -66,10 +66,10 @@ use gpui::{
 pub(crate) use button::{Button, ButtonStyle, IconButton, Link};
 pub(crate) use dialog::{Dialog, DialogAction, DialogLayer, ToastTone};
 pub(crate) use display::{
-    Badge, Card, Chip, Divider, EmptyState, Field, FormRow, Kicker, Meter, ProgressBar, Spinner,
-    Tag, TagTone,
+    Badge, Card, Chip, Divider, EmptyState, Field, FormRow, Kicker, Meter, ProgressBar,
+    SectionHead, Spinner, Tag, TagTone,
 };
-pub(crate) use list::{Accordion, ListRow, VirtualList};
+pub(crate) use list::{Accordion, ListRow, SliderRow, VirtualList};
 pub(crate) use menu::{Menu, MenuItem};
 pub(crate) use number::{NumberField, Sign, format_number, parse_number};
 pub(crate) use plot::{MiniPlot, PlotFill, Series};
@@ -222,19 +222,23 @@ struct TooltipView(SharedString);
 impl Render for TooltipView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.theme();
-        div()
-            .debug_selector(|| "tooltip".into())
-            .max_w(t.size.tooltip_max_w)
-            .px(t.space.s8)
-            .py(t.space.s5)
-            .bg(t.popover)
-            .border(t.size.border)
-            .border_color(t.border_strong)
-            .rounded(t.radius.readout)
-            .shadow(t.shadow_popover())
-            .text_spec(t.role(TextRole::Help))
-            .text_color(t.neutral.s200)
-            .child(self.0.clone())
+        // The box starts below and right of the pointer, so that the pointer does not
+        // hide its first letters and it does not cover what it describes.
+        div().pl(t.space.s8).pt(t.space.s16).child(
+            div()
+                .debug_selector(|| "tooltip".into())
+                .max_w(t.size.tooltip_max_w)
+                .px(t.space.s8)
+                .py(t.space.s4)
+                .bg(t.popover)
+                .border(t.size.border)
+                .border_color(t.border_strong)
+                .rounded(t.radius.control)
+                .shadow(t.shadow_popover())
+                .text_spec(t.role(TextRole::Help))
+                .text_color(t.text)
+                .child(self.0.clone()),
+        )
     }
 }
 

@@ -14,7 +14,7 @@ use super::{
     Handler, ScrollArea, TextInput, TextInputState, focus_handle, focus_ring, with_tooltip,
 };
 use crate::icons::{Icon, icon};
-use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint, Tokens};
+use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint, Tokens};
 
 /// Keyboard position in an open list, kept while the list's owner is on screen.
 pub(super) struct ListNav {
@@ -162,7 +162,7 @@ pub(super) fn list_row(
         .gap(t.space.s8)
         .min_h(t.height.menu_row)
         .px(t.space.s8)
-        .rounded(t.radius.readout)
+        .rounded(t.radius.control)
         .cursor_pointer()
         .when(highlighted, |row| row.bg(tint))
 }
@@ -183,6 +183,7 @@ pub(super) fn whole_rows(rows: impl IntoIterator<Item = Pixels>, most: Pixels) -
 /// One choice of a [`Select`].
 pub(crate) struct SelectItem {
     label: SharedString,
+    closed: Option<SharedString>,
     meta: Option<SharedString>,
     icon: Option<Icon>,
     disabled: bool,
@@ -192,10 +193,19 @@ impl SelectItem {
     pub(crate) fn new(label: impl Into<SharedString>) -> Self {
         Self {
             label: label.into(),
+            closed: None,
             meta: None,
             icon: None,
             disabled: false,
         }
+    }
+
+    /// What the closed control shows for this entry, where the name in the list says
+    /// less: "Automatic" in the list, the device it stands for when closed.
+    #[must_use]
+    pub(crate) fn closed(mut self, closed: impl Into<SharedString>) -> Self {
+        self.closed = Some(closed.into());
+        self
     }
 
     /// A quiet second line.
@@ -234,7 +244,7 @@ impl Entry {
             Self::Header(_) => t.space.s8 + t.space.s4 + line(TextRole::Caption),
             Self::Item(_, item) if item.meta.is_some() => {
                 let lines = line(TextRole::Control) + line(TextRole::RowMeta);
-                t.height.menu_row.max(lines + t.space.s5 * 2.0)
+                t.height.menu_row.max(lines + t.space.s4 * 2.0)
             }
             Self::Item(..) => t.height.menu_row,
         }
@@ -247,12 +257,13 @@ pub(crate) enum SelectStyle {
     /// 32 high, radius 8: the device selector.
     #[default]
     Field,
-    /// 28 high, fully rounded: dropdown pills in card heads.
-    Pill,
-    /// 28 high, accent outline, mono text: the band type box.
+    /// 32 high, accent outline, mono text: the band type box.
     Mono,
     /// The same box with a neutral outline: secondary band settings.
     MonoQuiet,
+    /// A cell of a table: 28 high, and without a border until it is hovered, focused,
+    /// open or [`framed`](Select::framed).
+    Quiet,
 }
 
 struct SelectState {
@@ -275,6 +286,7 @@ pub(crate) struct Select {
     prefix: SharedString,
     label: Option<SharedString>,
     style: SelectStyle,
+    framed: bool,
     leading: Option<Icon>,
     icon_only: bool,
     searchable: bool,
@@ -295,6 +307,7 @@ impl Select {
             prefix: SharedString::default(),
             label: None,
             style: SelectStyle::default(),
+            framed: false,
             leading: None,
             icon_only: false,
             searchable: false,
@@ -352,6 +365,14 @@ impl Select {
         self
     }
 
+    /// Shows the border of a [`SelectStyle::Quiet`] select all the time: its row is the
+    /// selected one.
+    #[must_use]
+    pub(crate) const fn framed(mut self) -> Self {
+        self.framed = true;
+        self
+    }
+
     /// An icon at the start of the trigger.
     #[must_use]
     pub(crate) const fn leading_icon(mut self, icon: Icon) -> Self {
@@ -397,6 +418,21 @@ impl Styled for Select {
     }
 }
 
+impl Select {
+    /// What the closed control reads, and whether that is a choice and not the placeholder.
+    pub(crate) fn closed_text(&self) -> (SharedString, bool) {
+        let current = self.entries.iter().find_map(|entry| match entry {
+            Entry::Item(index, item) if Some(*index) == self.selected => {
+                Some(item.closed.clone().unwrap_or_else(|| item.label.clone()))
+            }
+            Entry::Item(..) | Entry::Header(_) => None,
+        });
+        let chosen = current.is_some();
+        let shown = current.unwrap_or_else(|| self.placeholder.clone());
+        (format!("{}{shown}", self.prefix).into(), chosen)
+    }
+}
+
 /// The closed control.
 fn trigger(
     style: SelectStyle,
@@ -404,30 +440,23 @@ fn trigger(
     chosen: bool,
     leading: Option<Icon>,
     open: bool,
-    radius: Pixels,
+    // Whether a quiet select draws its border now.
+    framed: bool,
     cx: &App,
 ) -> Div {
     let t = cx.theme();
     let (height, pad, role, border, color, caret) = match style {
         SelectStyle::Field => (
-            t.height.input + t.space.s2,
+            t.height.input,
             t.space.s10,
             TextRole::Control,
             t.border,
-            t.neutral.s200,
+            t.text,
             t.size.icon_xs + t.size.border,
-        ),
-        SelectStyle::Pill => (
-            t.size.icon_button,
-            t.space.s10,
-            TextRole::Control,
-            t.border,
-            t.neutral.s200,
-            t.size.icon_xs,
         ),
         SelectStyle::Mono => (
             t.size.icon_button,
-            t.space.s9,
+            t.space.s8,
             TextRole::MonoControl,
             t.accent_ramp.s800,
             t.accent_ramp.s200,
@@ -435,10 +464,22 @@ fn trigger(
         ),
         SelectStyle::MonoQuiet => (
             t.size.icon_button,
-            t.space.s9,
+            t.space.s8,
             TextRole::MonoControl,
             t.border,
-            t.neutral.s200,
+            t.text,
+            t.size.icon_xs,
+        ),
+        SelectStyle::Quiet => (
+            ControlSize::H28.height(t),
+            t.space.s8,
+            TextRole::Control,
+            if framed {
+                t.border
+            } else {
+                t.border.alpha(0.0)
+            },
+            t.text,
             t.size.icon_xs,
         ),
     };
@@ -451,13 +492,13 @@ fn trigger(
         .gap(t.space.s8)
         .h(height)
         .px(pad)
-        .rounded(radius)
+        .rounded(t.radius.control)
         .border(t.size.border)
         .border_color(if open { t.accent } else { border })
         .text_spec(t.role(role))
         .text_color(if chosen { color } else { t.text_muted })
         .when(!open, |trigger| trigger.hover(|s| s.border_color(hover)))
-        .children(leading.map(|glyph| icon(glyph).size(t.size.icon_md).color(t.neutral.s400)))
+        .children(leading.map(|glyph| icon(glyph).size(t.size.icon_md).color(t.text_secondary)))
         .children(text.map(|text| div().flex_1().min_w_0().truncate().child(text)))
         .child(
             icon(if open { Icon::CaretUp } else { Icon::CaretDown })
@@ -498,24 +539,16 @@ impl RenderOnce for Select {
         let highlight = state.read(cx).nav.highlight;
         let scroll = state.read(cx).nav.scroll.clone();
         let t = cx.theme();
-        let radius = match self.style {
-            SelectStyle::Field => t.radius.control,
-            SelectStyle::Pill => t.size.icon_button / 2.0,
-            SelectStyle::Mono | SelectStyle::MonoQuiet => t.radius.field,
-        };
-        let current = self.entries.iter().find_map(|entry| match entry {
-            Entry::Item(index, item) if Some(*index) == selected => Some(item.label.clone()),
-            Entry::Item(..) | Entry::Header(_) => None,
-        });
-        let chosen = current.is_some();
-        let shown = current.unwrap_or_else(|| self.placeholder.clone());
-        let text = SharedString::from(format!("{}{shown}", self.prefix));
+        // A choice from a list is always this shape; a pill says on or off.
+        let radius = t.radius.control;
+        let (shown, chosen) = self.closed_text();
         let (text, hint) = if self.icon_only {
-            (None, (!open).then_some(text))
+            (None, (!open).then(|| shown.clone()))
         } else {
-            (Some(text), None)
+            (Some(shown.clone()), None)
         };
-        let closed = trigger(self.style, text, chosen, self.leading, open, radius, cx);
+        let framed = self.framed || focus.is_focused(window);
+        let closed = trigger(self.style, text, chosen, self.leading, open, framed, cx);
         let control = div()
             .id("trigger")
             .relative()
@@ -650,7 +683,7 @@ impl RenderOnce for Select {
                                 .aria_label(item.label.clone())
                                 .aria_selected(on)
                                 .children(item.icon.map(|glyph| {
-                                    icon(glyph).size(t.size.icon_md).color(t.neutral.s400)
+                                    icon(glyph).size(t.size.icon_md).color(t.text_secondary)
                                 }))
                                 .child(
                                     div()
@@ -658,16 +691,9 @@ impl RenderOnce for Select {
                                         .flex_col()
                                         .flex_1()
                                         .min_w_0()
-                                        .when(item.meta.is_some(), |text| text.py(t.space.s5))
+                                        .when(item.meta.is_some(), |text| text.py(t.space.s4))
                                         .child(
-                                            div()
-                                                .truncate()
-                                                .text_color(if on {
-                                                    t.text
-                                                } else {
-                                                    t.neutral.s200
-                                                })
-                                                .child(item.label),
+                                            div().truncate().text_color(t.text).child(item.label),
                                         )
                                         .children(item.meta.map(|meta| {
                                             div()
@@ -704,7 +730,7 @@ impl RenderOnce for Select {
                         // Always focused while the list is open: no box and no ring of its own.
                         div()
                             .flex_none()
-                            .h(t.height.input + t.space.s2)
+                            .h(t.height.input_large)
                             .px(t.space.s12)
                             .border_b(t.size.border)
                             .border_color(t.divider)

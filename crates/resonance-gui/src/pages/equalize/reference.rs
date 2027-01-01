@@ -14,7 +14,7 @@ use crate::dialogs::customize::Customizer;
 use crate::icons::Icon;
 use crate::kit::{
     Align, Button, Dialog, DialogAction, IconButton, Kicker, Menu, MenuItem, Pill, Popover,
-    PopoverState, Select, SelectItem, SelectStyle, TextInput, TextInputState, dialog, with_tooltip,
+    PopoverState, Select, SelectItem, TextInput, TextInputState, dialog, with_tooltip,
 };
 use crate::model::browser::Purpose;
 use crate::model::event::Changes;
@@ -266,7 +266,6 @@ impl ReferenceBar {
         };
         let first_added = options.iter().position(|(label, _)| is_added(label));
         let mut select = Select::new("target", selected)
-            .kind(SelectStyle::Pill)
             .label("Target curve")
             .prefix(if squeeze == Squeeze::None {
                 "Target · "
@@ -328,9 +327,7 @@ impl ReferenceBar {
         };
         let app = &self.app;
         let menu = if squeeze == Squeeze::Icon {
-            let button = IconButton::new("chip", Icon::Headphones, tooltip)
-                .bordered()
-                .round();
+            let button = IconButton::new("chip", Icon::Headphones, tooltip).bordered();
             Menu::new("measurement", button)
         } else {
             let chip = Pill::new("chip", label, false)
@@ -397,7 +394,6 @@ impl ReferenceBar {
                     "Manage targets: add curves or measurements from squig.link, or remove them",
                 )
                 .bordered()
-                .round()
                 .on_click(move |_, window, cx| open(window, cx))
                 .into_any_element()
             }
@@ -442,7 +438,7 @@ impl ReferenceBar {
     }
 
     fn auto_eq(&self, cx: &App) -> AnyElement {
-        let button = |label: &'static str| Button::new("auto-eq", label).primary().pill();
+        let button = |label: &'static str| Button::new("auto-eq", label).primary();
         match AutoEq::of(self.app.read(cx)) {
             AutoEq::Ready => {
                 let start = change(&self.app, Session::auto_eq);
@@ -486,7 +482,7 @@ impl ReferenceBar {
                             .min_h_0()
                             .gap(t.space.s8)
                             .w(t.size.dialog_w)
-                            .p(t.space.s14)
+                            .p(t.space.s16)
                             .child(Kicker::new("Customize target"))
                             .child(customizer)
                     })
@@ -621,9 +617,8 @@ impl ReferenceBar {
             .filter(|control| !kept.contains(control))
             .collect();
         let overflow = (!collapsed.is_empty()).then(|| {
-            let button = IconButton::new("more", Icon::DotsThree, "More reference controls")
-                .bordered()
-                .round();
+            let button =
+                IconButton::new("more", Icon::DotsThree, "More reference controls").bordered();
             let menu = collapsed.iter().fold(
                 Menu::new("overflow", button).align(Align::End),
                 |menu, control| menu.item(self.menu_item(*control, cx)),
@@ -730,7 +725,7 @@ impl Render for CaptureName {
             TextInput::new(&self.0)
                 .placeholder("target name…")
                 .label("Target name")
-                .size(ControlSize::H30)
+                .size(ControlSize::H32)
                 .w_full(),
         )
     }

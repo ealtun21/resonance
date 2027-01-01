@@ -11,21 +11,25 @@ use gpui::{
     WindowOptions, div, point, prelude::FluentBuilder, px, size,
 };
 
+use crate::app::AppHandle;
 use crate::icons::{Icon, icon};
 use crate::kit::{
     Accordion, Align, Badge, Button, ButtonStyle, Card, Checkbox, Chip, Dialog, DialogAction,
     DialogLayer, Divider, EmptyState, Field, Fill, FormRow, IconButton, Kicker, Link, ListRow,
     Menu, MenuItem, Meter, MiniPlot, NumberField, Pill, PlotFill, Popover, PopoverState,
-    ProgressBar, ScrollArea, SearchBox, Segmented, Select, SelectItem, SelectStyle, Series, Side,
-    Sign, Slider, SliderStyle, Spinner, Tag, TagTone, TextInput, TextInputState, ToastTone, Toggle,
-    VSlider, ValueRange, VirtualList, chrome, dialog, format_number, parse_number,
+    ProgressBar, ScrollArea, SearchBox, SectionHead, Segmented, Select, SelectItem, SelectStyle,
+    Series, Side, Sign, Slider, SliderRow, SliderStyle, Spinner, Tag, TagTone, TextInput,
+    TextInputState, ToastTone, Toggle, VSlider, ValueRange, VirtualList, chrome, dialog,
+    format_number, parse_number,
 };
+use crate::model::session::Startup;
+use crate::model::startup::RunMode;
+use crate::pages::levels::Levels;
+use crate::pages::{Columns, WidthClass, WindowClass, columns_that_fit, page_frame, section};
 use crate::theme::{self, ActiveTheme, ControlSize, TextRole, TextStyleExt, Theme, Tint, Tokens};
 
 /// The mockup's render size.
 const DEFAULT_SIZE: Size<Pixels> = size(px(1400.0), px(900.0));
-/// Below this the two columns become one.
-const TWO_COLUMNS_FROM: Pixels = px(1100.0);
 /// Width of the caption at the left of a demo row.
 const CAPTION_W: Pixels = px(92.0);
 /// Height of the long lists.
@@ -124,12 +128,10 @@ const IN_EAR: [&str; 8] = [
     "Apple AirPods Pro 2",
 ];
 
-const SIZES: [(ControlSize, &str); 5] = [
-    (ControlSize::H26, "Replace…"),
+const SIZES: [(ControlSize, &str); 3] = [
     (ControlSize::H28, "Add band"),
-    (ControlSize::H30, "Save current…"),
-    (ControlSize::H32, "Use it"),
-    (ControlSize::H34, "Start the test"),
+    (ControlSize::H32, "Save current…"),
+    (ControlSize::H36, "Start the test"),
 ];
 
 /// Parses `WxH`, as given in `RESONANCE_WINDOW_SIZE`.
@@ -157,8 +159,18 @@ pub(crate) fn open(cx: &mut App) {
         window_decorations: Some(WindowDecorations::Client),
         ..WindowOptions::default()
     };
-    cx.open_window(options, |window, cx| cx.new(|cx| Gallery::new(window, cx)))
-        .detach_and_log_err(cx);
+    // Sample data: the gallery starts no daemon and saves no settings.
+    let app = AppHandle::start(
+        &Startup {
+            run: RunMode::Demo,
+            ..Startup::from_env()
+        },
+        cx,
+    );
+    cx.open_window(options, |window, cx| {
+        cx.new(|cx| Gallery::new(app, window, cx))
+    })
+    .detach_and_log_err(cx);
 }
 
 /// Where a frequency sits across a plot: 20 Hz at the left edge, 20 kHz at the right.
@@ -328,10 +340,12 @@ struct Gallery {
     page: ScrollHandle,
     /// Kept here so the trigger can show whether its popover is open.
     width_popover: Entity<PopoverState>,
+    /// The shared Levels and A/B block, on sample data.
+    levels: Entity<Levels>,
 }
 
 impl Gallery {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(app: AppHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut field =
             |text: &'static str| cx.new(|cx| TextInputState::new(window, cx).with_text(text));
         let name = field("HD 650 · evening");
@@ -384,6 +398,7 @@ impl Gallery {
             measurements: UniformListScrollHandle::new(),
             page: ScrollHandle::new(),
             width_popover: cx.new(PopoverState::new),
+            levels: cx.new(|cx| Levels::new(app, None, cx)),
         }
     }
 
@@ -406,6 +421,7 @@ impl Gallery {
     fn type_roles(cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
         let roles: [(TextRole, &str, &str); 21] = [
+            (TextRole::Heading, "Heading", "Levels and A/B"),
             (TextRole::Wordmark, "Wordmark", "Resonance"),
             (TextRole::Power, "Power", "ON"),
             (TextRole::Caption, "Caption", "10 bands · minimum phase"),
@@ -422,7 +438,6 @@ impl Gallery {
                 "10 bands · −6.9 dB preamp · measurement bundled",
             ),
             (TextRole::Control, "Control", "Reference"),
-            (TextRole::ControlLarge, "ControlLarge", "Tune for me"),
             (
                 TextRole::Help,
                 "Help",
@@ -445,8 +460,11 @@ impl Gallery {
             (TextRole::Badge, "Badge", "6"),
         ];
         Self::card("Type", "one role per row of the type table", t)
-            .body_gap(t.space.s7)
-            .child(Demo::new("Kicker").child(Kicker::new("Equalizer").note("the Kicker widget")))
+            .body_gap(t.space.s8)
+            .child(
+                Demo::new("Kicker")
+                    .child(Kicker::new("Equalizer").note("a section name and its note")),
+            )
             .children(roles.map(|(role, name, sample)| {
                 // The badge role is dark text for an accent fill: shown on one.
                 if role == TextRole::Badge {
@@ -463,11 +481,11 @@ impl Gallery {
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(t.space.s3)
+                .gap(t.space.s4)
                 .child(
                     div()
                         .w(t.size.toggle_w)
-                        .h(t.size.icon_md + t.space.s7)
+                        .h(t.size.icon_md + t.space.s8)
                         .rounded(t.radius.small)
                         .border(t.size.border)
                         .border_color(t.border)
@@ -522,8 +540,27 @@ impl Gallery {
                 ("strong", t.border_strong),
                 ("divider", t.divider),
                 ("text", t.text),
+                ("secondary", t.text_secondary),
                 ("muted", t.text_muted),
+                ("accent ink", t.accent_ink),
             ])))
+            // Each of them reads on the card and on the page at 4.5 to 1 or better.
+            .child(
+                Demo::new("Text colours").children(
+                    [
+                        ("Names and values", t.text),
+                        ("Labels and help", t.text_secondary),
+                        ("Off, empty, placeholder", t.text_muted),
+                        ("Accent as text", t.accent_ink),
+                    ]
+                    .map(|(words, color)| {
+                        div()
+                            .text_spec(t.role(TextRole::Body))
+                            .text_color(color)
+                            .child(words)
+                    }),
+                ),
+            )
             .child(
                 Demo::new("Accent tints")
                     .children(tints.map(|(name, tint)| swatch(name.into(), t.accent_tint(tint)))),
@@ -565,11 +602,13 @@ impl Gallery {
             ("Secondary", ButtonStyle::Secondary),
             ("Ghost", ButtonStyle::Ghost),
             ("Danger", ButtonStyle::Danger),
+            // An action inside a line of text: the clip line, the status bar.
+            ("Text", ButtonStyle::Text),
         ];
         let said = |what: &'static str| {
             cx.listener(move |this, _: &gpui::ClickEvent, _, cx| this.log(what, cx))
         };
-        Self::card("Buttons", "four styles · heights 26 to 34", t)
+        Self::card("Buttons", "five styles · heights 28, 32 and 36", t)
             .children(styles.map(|(name, style)| {
                 Demo::new(name).children(SIZES.into_iter().enumerate().map(
                     |(index, (size, label))| {
@@ -591,7 +630,7 @@ impl Gallery {
                     .child(
                         Button::new("save", "Save current…")
                             .primary()
-                            .size(ControlSize::H30)
+                            .size(ControlSize::H32)
                             .icon(Icon::FloppyDisk)
                             .on_click(said("Save current")),
                     )
@@ -602,7 +641,7 @@ impl Gallery {
                     )
                     .child(
                         Button::new("effects", "Effects")
-                            .size(ControlSize::H30)
+                            .size(ControlSize::H32)
                             .icon(Icon::SlidersHorizontal)
                             .tooltip("Open the Effects page")
                             .on_click(said("Effects")),
@@ -622,7 +661,7 @@ impl Gallery {
                     div().flex_1().child(
                         Button::new("start", "Start the test")
                             .primary()
-                            .size(ControlSize::H34)
+                            .size(ControlSize::H36)
                             .icon(Icon::Play)
                             .full_width()
                             .on_click(said("Start the test")),
@@ -735,18 +774,18 @@ impl Gallery {
                     .child(Pill::new("pill-off", "Disabled", false).disabled())
                     .child(Pill::new("pill-on", "Disabled on", true).disabled()),
             )
-            .child(Demo::new("Small, 26").children(radio(
+            .child(Demo::new("Pills, 28").children(radio(
                 "dither",
                 &["Off", "16", "20", "24"],
                 self.dither,
-                ControlSize::H26,
+                ControlSize::H28,
                 |this, index| this.dither = index,
             )))
-            .child(Demo::new("Large, 30").children(radio(
+            .child(Demo::new("Pills, 32").children(radio(
                 "listening",
                 &["Headphones", "Speakers"],
                 self.listening,
-                ControlSize::H30,
+                ControlSize::H32,
                 |this, index| this.listening = index,
             )))
             .child(
@@ -867,7 +906,7 @@ impl Gallery {
                     .flex_col()
                     .flex_1()
                     .items_center()
-                    .gap(t.space.s7)
+                    .gap(t.space.s8)
                     .child(
                         div()
                             .text_spec(t.role(TextRole::MonoMeter))
@@ -906,7 +945,7 @@ impl Gallery {
                     .child(
                         div()
                             .text_spec(t.role(TextRole::Control))
-                            .text_color(t.neutral.s200)
+                            .text_color(t.text)
                             .child(name),
                     )
                     .child(div().text_spec(t.role(TextRole::MonoAxis)).child(frequency))
@@ -917,7 +956,6 @@ impl Gallery {
                 Demo::new("Preamp")
                     .child(
                         Slider::new("preamp", self.preamp, PREAMP)
-                            .kind(SliderStyle::Glow)
                             .fill(Fill::FromZero)
                             .default_value(0.0)
                             .label("Preamp")
@@ -1020,7 +1058,7 @@ impl Gallery {
                             .flex_col()
                             .flex_1()
                             .items_center()
-                            .gap(t.space.s7)
+                            .gap(t.space.s8)
                             .child(VSlider::new("tone-off", -3.0, TONE).disabled())
                             .child(div().text_spec(t.role(TextRole::Caption)).child("Disabled")),
                     ),
@@ -1226,9 +1264,9 @@ impl Gallery {
                 Demo::new("Typed").child(div().text_spec(t.role(TextRole::MonoSmall)).child(typed)),
             )
             .child(
-                Demo::new("Large, 34").child(
+                Demo::new("Large, 36").child(
                     TextInput::new(&self.model)
-                        .size(ControlSize::H34)
+                        .size(ControlSize::H36)
                         .leading_icon(Icon::MagnifyingGlass)
                         .placeholder("Type your headphone model")
                         .label("Headphone model")
@@ -1238,9 +1276,9 @@ impl Gallery {
                 ),
             )
             .child(
-                Demo::new("Search, 34").child(
+                Demo::new("Search, 36").child(
                     SearchBox::new(&self.search)
-                        .size(ControlSize::H34)
+                        .size(ControlSize::H36)
                         .placeholder("Search measurements")
                         .on_submit(cx.listener(|this, text, _, cx| {
                             this.log(format!("Search submit “{text}”"), cx);
@@ -1432,7 +1470,6 @@ impl Gallery {
             move |_: &mut Window, cx: &mut App| this.update(cx, |this, cx| this.log(what, cx))
         };
         let mut targets = Select::new("target", self.target)
-            .kind(SelectStyle::Pill)
             .label("Headphone")
             .leading_icon(Icon::Headphones)
             .placeholder("Pick a headphone")
@@ -1715,7 +1752,7 @@ impl Gallery {
                     .child(
                         Button::new("save-current", "Save current…")
                             .primary()
-                            .size(ControlSize::H30)
+                            .size(ControlSize::H32)
                             .icon(Icon::FloppyDisk)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.save_dialog(window, cx);
@@ -1724,6 +1761,88 @@ impl Gallery {
             )
             .children(rows)
             .children(empty)
+    }
+
+    /// What a page section is made of: its heading, and the line it shows without rows.
+    /// The block Equalize, Effects and Presets share, as wide as the narrowest column.
+    fn levels_block(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let t = cx.theme();
+        Self::card(
+            "Levels and A/B",
+            "pages::levels::Levels, a view of its own",
+            t,
+        )
+        .child(div().max_w(t.size.column_min_w).child(self.levels.clone()))
+    }
+
+    fn sections(cx: &Context<Self>) -> impl IntoElement + use<> {
+        let t = cx.theme();
+        Self::card(
+            "Sections",
+            "a heading is 32 high with or without an action",
+            t,
+        )
+        .child(SectionHead::new("Outputs"))
+        .child(
+            SectionHead::new("Channels")
+                .note("2 ch · FL FR")
+                .action(Button::new("section-action", "Clear routing")),
+        )
+        // A section: its heading and, 12 px under it, its rows or the line that says it has none.
+        .child(
+            section(SectionHead::new("Applications").note("per-app volume"), cx)
+                .child(EmptyState::line("Nothing is playing")),
+        )
+        .child(SectionHead::new("Rows").note("44 · 52 with a meta line · 32 compact"))
+        .child(ListRow::new("row-plain", "Built-in speakers").icon(Icon::SpeakerHigh))
+        .child(
+            ListRow::new("row-current", "HD 650 · evening")
+                .meta("the current row: tinted fill and a mark")
+                .icon(Icon::BookmarkSimpleFill)
+                .active(),
+        )
+        .child(
+            ListRow::new("row-compact", "A compact row")
+                .compact()
+                .last(),
+        )
+        .child(
+            SectionHead::new("Table cells")
+                .note("quiet until hovered or focused; the selected row shows them"),
+        )
+        .children([false, true].map(|selected| {
+            let row = usize::from(selected);
+            let cell = |id: &'static str, value: f64, range: ValueRange| {
+                NumberField::new((id, row), value, range)
+                    .quiet()
+                    .when(selected, NumberField::framed)
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(t.space.s4)
+                .h(t.height.row_compact)
+                .px(t.space.s12)
+                .when(selected, |row| row.bg(t.accent_tint(Tint::Hover)))
+                .child(
+                    Select::new(("cell-kind", row), Some(row))
+                        .kind(SelectStyle::Quiet)
+                        .when(selected, Select::framed)
+                        .label("Filter type")
+                        .items(KINDS.map(|(name, _)| name)),
+                )
+                .child(
+                    cell("cell-hz", 105.0, HZ)
+                        .format(hz_text)
+                        .label("Frequency"),
+                )
+                .child(
+                    cell("cell-gain", 4.5, GAIN)
+                        .unit("dB")
+                        .signed()
+                        .label("Gain"),
+                )
+        }))
     }
 
     fn effect(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -1751,7 +1870,7 @@ impl Gallery {
                     .child(
                         div()
                             .text_spec(t.role(TextRole::MonoControl))
-                            .text_color(t.neutral.s400)
+                            .text_color(t.text_secondary)
                             .child(percent_text(self.fidelity)),
                     )
                     .child(
@@ -1802,7 +1921,7 @@ impl Gallery {
             .title("Measurements")
             .head_right(
                 Button::new("jump", "Jump to #250")
-                    .size(ControlSize::H26)
+                    .size(ControlSize::H28)
                     .on_click(move |_, window, _| {
                         handle.scroll_to_item(250, ScrollStrategy::Center);
                         window.refresh();
@@ -2043,6 +2162,166 @@ impl Gallery {
         )
     }
 
+    /// The row of Effects and of the Mixer: an effect, a volume and a level share its columns.
+    fn slider_rows(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let t = cx.theme();
+        let (on, muted) = (self.fidelity_on, self.speech_muted);
+        Card::new()
+            .kicker(
+                Kicker::new("Slider rows")
+                    .note("the name gets 180, then the slider grows from 160 to 360"),
+            )
+            .flush()
+            .child(
+                SliderRow::new("row-fidelity", "Fidelity")
+                    .leading(
+                        Toggle::new("row-fidelity-on", "Fidelity", on).on_change(cx.listener(
+                            |this, on, _, cx| {
+                                this.fidelity_on = *on;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .icon(Icon::Lightning)
+                    .slider(
+                        Slider::new("row-fidelity-amount", self.fidelity, PERCENT)
+                            .kind(SliderStyle::Large)
+                            .label("Fidelity")
+                            .when(!on, Slider::muted)
+                            .on_change(cx.listener(|this, value, _, cx| {
+                                this.fidelity = *value;
+                                cx.notify();
+                            })),
+                    )
+                    .value(percent_text(self.fidelity))
+                    .trailing(IconButton::new(
+                        "row-fidelity-detail",
+                        Icon::CaretRight,
+                        "Show what Fidelity does",
+                    ))
+                    .note("Restores the sparkle lost to lossy compression.")
+                    .when(!on, SliderRow::muted)
+                    .current(),
+            )
+            .child(
+                SliderRow::new("row-dither", "Output dither")
+                    .leading(div().w(t.size.toggle_w))
+                    .icon(Icon::Waveform)
+                    // In a row of its own, so that the switch keeps its width in the
+                    // slider's place instead of filling it.
+                    .slider(
+                        div().flex().child(
+                            ["Off", "16", "20", "24"]
+                                .into_iter()
+                                .fold(
+                                    Segmented::new("row-dither-depth", self.dither)
+                                        .label("Bit depth"),
+                                    Segmented::option,
+                                )
+                                .on_change(cx.listener(|this, index, _, cx| {
+                                    this.dither = *index;
+                                    cx.notify();
+                                })),
+                        ),
+                    ),
+            )
+            .child(
+                // A picker in the name's place: the master row of the mixer.
+                SliderRow::new("row-master", "Output")
+                    .icon(Icon::SpeakerHigh)
+                    .name_slot(
+                        Select::new("row-output", self.device)
+                            .label("Output device")
+                            .when(self.device == Some(0), |select| {
+                                select.prefix("Auto \u{b7} ")
+                            })
+                            .placeholder("No output")
+                            // In the list the entry says what it does, closed what it
+                            // stands for.
+                            .item(
+                                SelectItem::new("Automatic")
+                                    .meta("Follows the system: USB DAC")
+                                    .closed("USB DAC"),
+                            )
+                            .items(["Built-in speakers", "USB DAC", "Display audio"])
+                            .on_change(cx.listener(|this, index, _, cx| {
+                                this.device = Some(*index);
+                                cx.notify();
+                            })),
+                    )
+                    .slider(
+                        Slider::new("row-master-volume", self.volume, PERCENT)
+                            .label("Output volume")
+                            .on_change(cx.listener(|this, value, _, cx| {
+                                this.volume = *value;
+                                cx.notify();
+                            })),
+                    )
+                    .value(percent_text(self.volume))
+                    .trailing(IconButton::new(
+                        "row-master-mute",
+                        Icon::SpeakerHigh,
+                        "Mute the output",
+                    )),
+            )
+            .child(
+                SliderRow::new("row-spotify", "Spotify")
+                    .icon(Icon::MusicNotes)
+                    .slider(
+                        Slider::new("row-spotify-volume", self.volume, PERCENT)
+                            .default_value(100.0)
+                            .label("Spotify volume")
+                            .on_change(cx.listener(|this, value, _, cx| {
+                                this.volume = *value;
+                                cx.notify();
+                            })),
+                    )
+                    .value(percent_text(self.volume))
+                    .trailing(IconButton::new(
+                        "row-spotify-mute",
+                        Icon::SpeakerHigh,
+                        "Mute Spotify",
+                    )),
+            )
+            .child(
+                SliderRow::new("row-speech", "speech-dispatcher")
+                    .icon(Icon::ChatCircleText)
+                    .when(muted, |row| row.muted().tag(Tag::new("muted")))
+                    .slider(
+                        Slider::new("row-speech-volume", 40.0, PERCENT)
+                            .label("speech-dispatcher volume")
+                            .when(muted, Slider::muted),
+                    )
+                    .value(percent_text(40.0))
+                    .trailing(
+                        IconButton::new(
+                            "row-speech-mute",
+                            if muted {
+                                Icon::SpeakerSlashFill
+                            } else {
+                                Icon::SpeakerHigh
+                            },
+                            "Mute or unmute speech-dispatcher",
+                        )
+                        .when(muted, IconButton::alert)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.speech_muted = !this.speech_muted;
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .child(
+                // A level under its row: blank slots keep its columns under the others.
+                SliderRow::new("row-level", "Level out")
+                    .leading(div().w(t.size.icon_nav))
+                    .slider(Meter::new(0.62).peak(0.8))
+                    .value("\u{2212}9 dB")
+                    .trailing(div().w(t.size.icon_button))
+                    .compact()
+                    .last(),
+            )
+    }
+
     fn applications(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
         let muted = self.speech_muted;
@@ -2121,14 +2400,21 @@ impl Gallery {
 
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let wide = window.viewport_size().width >= TWO_COLUMNS_FROM;
+        let class = WindowClass::of(window, cx);
+        let wide = class.width != WidthClass::Compact;
+        let frame = format!(
+            "{:?} wide \u{b7} {:?} high \u{b7} {} columns of 360 fit",
+            class.width,
+            class.height,
+            columns_that_fit(window, cx, 3),
+        );
         let bar = {
             let t = cx.theme();
             div()
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(t.space.s9)
+                .gap(t.space.s8)
                 .h(t.height.top_bar)
                 .px(t.space.card_x)
                 .border_b(t.size.border)
@@ -2163,7 +2449,10 @@ impl Render for Gallery {
             .child(self.inspector(cx))
             .child(self.curves(cx))
             .child(self.floating(cx))
+            .child(Self::sections(cx))
+            .child(self.levels_block(cx))
             .child(self.lists(cx))
+            .child(self.slider_rows(cx))
             .child(self.applications(cx))
             .child(self.effect(cx))
             .child(self.long_list(cx))
@@ -2208,6 +2497,7 @@ impl Render for Gallery {
                     .child(Kicker::new("Theme"))
                     .children(themes)
                     .child(div().flex_1())
+                    .child(div().text_spec(t.role(TextRole::Caption)).child(frame))
                     .child(
                         IconButton::new("to-top", Icon::ArrowUp, "Back to the top").on_click({
                             let page = self.page.clone();
@@ -2223,15 +2513,12 @@ impl Render for Gallery {
                     .track(&self.page)
                     .flex_1()
                     .min_h_0()
-                    .child(
-                        div()
-                            .flex()
-                            .when(!wide, Styled::flex_col)
-                            .gap(t.space.card_gap)
-                            .p(t.space.page)
-                            .child(left)
-                            .child(right),
-                    ),
+                    // The page frame and the block of columns every page is laid out with.
+                    .child(page_frame(window, cx).child(if wide {
+                        Columns::new().column(left).column(right)
+                    } else {
+                        Columns::new().column(column().child(left).child(right))
+                    })),
             )
             .child(self.dialogs.clone())
     }
@@ -2254,11 +2541,9 @@ mod tests {
     /// panics or a theme that fails to resolve, not how anything looks.
     #[gpui::test]
     fn every_specimen_draws_in_every_theme(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| {
-            theme::init(Theme::default(), cx).expect("fonts");
-            crate::kit::init(cx);
-        });
-        let (gallery, cx) = cx.add_window_view(Gallery::new);
+        // The theme and the kit bindings come with the handle.
+        let app = crate::testing::app(cx, crate::model::session::Session::sample());
+        let (gallery, cx) = cx.add_window_view(|window, cx| Gallery::new(app, window, cx));
         for theme in Theme::ALL {
             cx.update(|window, cx| {
                 theme::set_theme(theme, cx);

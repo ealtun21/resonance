@@ -21,6 +21,8 @@ pub(crate) enum ButtonStyle {
     Ghost,
     /// Outline in the cut colour: delete, reset.
     Danger,
+    /// Accent text without a frame: the action at the end of a line of text.
+    Text,
 }
 
 /// Colours of one control across its states.
@@ -40,16 +42,16 @@ impl ButtonStyle {
         match self {
             Self::Primary => Paint {
                 border: t.accent,
-                text: t.accent,
+                text: t.accent_ink,
                 fill: clear,
                 hover_border: t.accent,
-                hover_text: t.accent,
+                hover_text: t.accent_ink,
                 hover_fill: t.accent_tint(Tint::Active),
                 pressed_fill: t.accent_tint(Tint::Halo),
             },
             Self::Secondary => Paint {
                 border: t.border,
-                text: t.neutral.s200,
+                text: t.text,
                 fill: clear,
                 hover_border: t.accent_ramp.s700,
                 hover_text: t.accent_ramp.s200,
@@ -58,12 +60,21 @@ impl ButtonStyle {
             },
             Self::Ghost => Paint {
                 border: clear,
-                text: t.neutral.s300,
+                text: t.text_secondary,
                 fill: clear,
                 hover_border: clear,
                 hover_text: t.text,
                 hover_fill: Tint::Active.of(t.neutral.s400),
                 pressed_fill: Tint::Halo.of(t.neutral.s400),
+            },
+            Self::Text => Paint {
+                border: clear,
+                text: t.accent_ink,
+                fill: clear,
+                hover_border: clear,
+                hover_text: t.accent_ink,
+                hover_fill: t.accent_tint(Tint::Active),
+                pressed_fill: t.accent_tint(Tint::Halo),
             },
             Self::Danger => Paint {
                 border: Tint::TagBorder.of(t.cut),
@@ -89,7 +100,6 @@ pub(crate) struct Button {
     trailing: Option<Icon>,
     mono: Option<Hsla>,
     full_width: bool,
-    pill: bool,
     busy: bool,
     disabled: bool,
     tooltip: Option<SharedString>,
@@ -107,7 +117,6 @@ impl Button {
             trailing: None,
             mono: None,
             full_width: false,
-            pill: false,
             busy: false,
             disabled: false,
             tooltip: None,
@@ -137,6 +146,11 @@ impl Button {
     }
 
     #[must_use]
+    pub(crate) const fn text(self) -> Self {
+        self.style(ButtonStyle::Text)
+    }
+
+    #[must_use]
     pub(crate) const fn size(mut self, size: ControlSize) -> Self {
         self.size = size;
         self
@@ -160,13 +174,6 @@ impl Button {
     #[must_use]
     pub(crate) const fn mono(mut self, color: Hsla) -> Self {
         self.mono = Some(color);
-        self
-    }
-
-    /// Fully rounded, to sit in a row of pills.
-    #[must_use]
-    pub(crate) const fn pill(mut self) -> Self {
-        self.pill = true;
         self
     }
 
@@ -210,11 +217,8 @@ impl RenderOnce for Button {
         let focus = focus_handle(&self.id, window, cx);
         let t = cx.theme();
         let paint = self.style.paint(t);
-        let radius = if self.pill {
-            self.size.height(t) / 2.0
-        } else {
-            self.size.radius(&t.radius)
-        };
+        // An action is always this shape; a pill says on or off.
+        let radius = t.radius.control;
         // A value button stands next to selects: same caret.
         let glyph_size = if self.mono.is_some() {
             t.size.icon_xs
@@ -243,7 +247,7 @@ impl RenderOnce for Button {
             .text_spec(t.role(if self.mono.is_some() {
                 TextRole::MonoControl
             } else {
-                self.size.text()
+                TextRole::Control
             }))
             .text_color(self.mono.unwrap_or(paint.text))
             .whitespace_nowrap()
@@ -295,7 +299,6 @@ pub(crate) struct IconButton {
     icon: Icon,
     tooltip: SharedString,
     style: IconButtonStyle,
-    round: bool,
     small: bool,
     selected: bool,
     alert: bool,
@@ -315,7 +318,6 @@ impl IconButton {
             icon,
             tooltip: tooltip.into(),
             style: IconButtonStyle::default(),
-            round: false,
             small: false,
             selected: false,
             alert: false,
@@ -331,14 +333,7 @@ impl IconButton {
         self
     }
 
-    /// A circle, to sit in a row of pills.
-    #[must_use]
-    pub(crate) const fn round(mut self) -> Self {
-        self.round = true;
-        self
-    }
-
-    /// The 24 px stepper size.
+    /// The 28 px size, for the inside of a row.
     #[must_use]
     pub(crate) const fn small(mut self) -> Self {
         self.small = true;
@@ -408,7 +403,7 @@ impl RenderOnce for IconButton {
         } else if self.alert {
             (frame, t.cut, clear)
         } else {
-            (frame, t.neutral.s300, clear)
+            (frame, t.text_secondary, clear)
         };
         let (hover_border, hover_text, hover_fill) = match (self.danger, self.style) {
             (true, IconButtonStyle::Ghost) => (clear, t.cut, Tint::Active.of(t.cut)),
@@ -419,11 +414,7 @@ impl RenderOnce for IconButton {
             (false, IconButtonStyle::Bordered) => (t.accent_ramp.s700, t.accent_ramp.s200, fill),
         };
         let pressed = Tint::Halo.of(if self.danger { t.cut } else { t.neutral.s400 });
-        let radius = if self.round {
-            side / 2.0
-        } else {
-            t.radius.field
-        };
+        let radius = t.radius.control;
         let control = div()
             .id(self.id)
             .relative()
@@ -498,7 +489,7 @@ impl RenderOnce for Link {
             .flex_none()
             .track_focus(&focus)
             .cursor_pointer()
-            .text_color(t.accent)
+            .text_color(t.accent_ink)
             .hover(|s| s.text_color(hover))
             .role(Role::Link)
             .aria_label(self.label.clone())

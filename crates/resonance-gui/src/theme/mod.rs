@@ -25,8 +25,10 @@ pub(crate) use tokens::{ControlSize, TextRole, TextSpec, TextStyleExt, Tint, Tok
 /// A selectable look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub(crate) enum Theme {
-    /// The mockup's own look; what a fresh install starts with.
+    /// The amber of the icon on ink; what a fresh install starts with.
     #[default]
+    Ember,
+    /// The same ink with a periwinkle accent; the default before Ember.
     Nocturne,
     /// Desktop accent, following the desktop's light / dark setting live.
     NativeAuto,
@@ -43,7 +45,8 @@ pub(crate) enum Theme {
 
 impl Theme {
     /// Every theme, in menu order.
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 11] = [
+        Self::Ember,
         Self::Nocturne,
         Self::NativeAuto,
         Self::NativeDark,
@@ -59,6 +62,7 @@ impl Theme {
     /// The name shown in Setup and stored in settings (the old GUI's labels, unchanged).
     pub(crate) const fn label(self) -> &'static str {
         match self {
+            Self::Ember => "Ember",
             Self::Nocturne => "Nocturne",
             Self::NativeAuto => "Native (auto)",
             Self::NativeDark => "Native Dark",
@@ -75,6 +79,7 @@ impl Theme {
     /// The dot shown next to the theme's name in the picker.
     pub(crate) fn swatch(self) -> Hsla {
         match self {
+            Self::Ember => palette::EMBER.accent,
             Self::Nocturne => palette::NOCTURNE.accent,
             Self::NativeAuto => palette::NOCTURNE.neutral.s500,
             Self::NativeDark | Self::NativeLight => Srgb::hex(0x000a_6eeb),
@@ -92,7 +97,8 @@ impl Theme {
     const fn is_live(self) -> bool {
         match self {
             Self::NativeAuto | Self::MatugenAuto => true,
-            Self::Nocturne
+            Self::Ember
+            | Self::Nocturne
             | Self::NativeDark
             | Self::NativeLight
             | Self::BreezeDark
@@ -105,6 +111,7 @@ impl Theme {
 
     fn palette(self, cx: &App) -> Palette {
         match self {
+            Self::Ember => palette::EMBER,
             Self::Nocturne => palette::NOCTURNE,
             Self::NativeAuto => Palette::native(native::scheme(cx), native::accent()),
             Self::NativeDark => Palette::native(Scheme::Dark, native::accent()),
@@ -187,7 +194,8 @@ pub(crate) fn current(cx: &App) -> Theme {
 pub(crate) fn problem(cx: &App) -> Option<String> {
     match current(cx) {
         Theme::MatugenAuto => matugen::problem(),
-        Theme::Nocturne
+        Theme::Ember
+        | Theme::Nocturne
         | Theme::NativeAuto
         | Theme::NativeDark
         | Theme::NativeLight

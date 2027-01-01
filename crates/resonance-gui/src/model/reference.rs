@@ -1047,7 +1047,8 @@ impl ReferenceModel {
 
     // ── Downloads ──────────────────────────────────────────────────────────
 
-    /// Start the download worker and load the catalogue from the cache.
+    /// Start the download worker. It asks no site for anything until a screen that shows
+    /// measurements wants the catalogue ([`Self::ensure_catalogue`]) or a curve.
     pub(crate) fn start_downloader(&mut self) -> Result<(), RefError> {
         let (commands, events) = download::spawn(Arc::new(|| {}));
         let emit = Arc::clone(&self.emit);
@@ -1060,7 +1061,7 @@ impl ReferenceModel {
             })
             .map_err(RefError::Spawn)?;
         self.downloads = Some(commands);
-        self.ensure_catalogue()
+        Ok(())
     }
 
     fn send(&mut self, command: DlCmd, job: Job) -> Result<(), RefError> {

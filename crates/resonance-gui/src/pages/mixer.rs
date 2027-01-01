@@ -193,14 +193,16 @@ pub(super) fn output_icon(node: &str, label: &str) -> Icon {
 /// Adds the first entry of an output picker: follow the system's choice, and while that is
 /// so, show what it is. The top bar has the same.
 pub(crate) fn follow_system(select: Select, state: Option<&DaemonState>) -> Select {
-    const AUTOMATIC: &str = "Automatic (follow system)";
+    const AUTOMATIC: &str = "Automatic";
     let followed = state
         .filter(|state| state.preferred_output.is_none())
         .and_then(|state| Some(state.sink_label(state.active_output.as_ref()?)));
     match followed {
-        Some(output) => select
-            .prefix("Auto · ")
-            .item(SelectItem::new(output).meta(AUTOMATIC)),
+        Some(output) => select.prefix("Auto · ").item(
+            SelectItem::new(AUTOMATIC)
+                .meta(format!("Follows the system: {output}"))
+                .closed(output),
+        ),
         None => select.item(SelectItem::new(AUTOMATIC)),
     }
 }
@@ -273,6 +275,7 @@ impl Mixer {
                     div()
                         .debug_selector(|| "master-volume".into())
                         .flex_1()
+                        .max_w(t.size.slider_max_w)
                         .child(self.volume_slider(
                             "master",
                             output_label(sink),
@@ -294,7 +297,7 @@ impl Mixer {
                 .child("This output has no volume control"),
         };
         // The narrowest page area that holds everything in one row.
-        let one_row = window.viewport_size().width - t.height.rail >= t.size.card_min_w * 2.5;
+        let one_row = window.viewport_size().width - t.height.rail >= t.size.column_min_w * 2.5;
         Card::new().child(
             div()
                 .flex()
@@ -331,7 +334,10 @@ impl Mixer {
         let select = sinks
             .iter()
             .fold(select, |select, node| {
-                select.item(SelectItem::new(state.sink_label(node)).meta(node.clone()))
+                // How it is connected, not the system's own name for it.
+                select.item(
+                    SelectItem::new(state.sink_label(node)).meta(labels::device_transport(node)),
+                )
             })
             .w_full()
             .on_change(move |index, _, cx| {
@@ -436,6 +442,7 @@ impl Mixer {
                     .child(
                         div()
                             .debug_selector(move || format!("volume-{volume_selector}"))
+                            .max_w(t.size.slider_max_w)
                             .child(slider),
                     ),
             )
@@ -475,7 +482,7 @@ impl Mixer {
                 } else if app.active {
                     t.text
                 } else {
-                    t.neutral.s400
+                    t.text_secondary
                 },
                 volume: app.volume,
                 muted: app.muted,
@@ -559,7 +566,7 @@ impl Mixer {
             let app = self.app.clone();
             div().debug_selector(|| "clear-routing".into()).child(
                 Button::new("clear-routing", "Clear routing")
-                    .size(ControlSize::H26)
+                    .size(ControlSize::H28)
                     .icon(Icon::X)
                     .tooltip("Remove channel routing (straight passthrough)")
                     .on_click(move |_, _, cx| {
@@ -721,7 +728,7 @@ impl RenderOnce for LegendEye {
         let focus = kit::focus_handle(&id, window, cx);
         let t = cx.theme();
         let (glyph, tint, text, verb) = match shown {
-            Switch::On => (Icon::EyeFill, color, t.neutral.s200, "Hide"),
+            Switch::On => (Icon::EyeFill, color, t.text, "Hide"),
             Switch::Off => (Icon::EyeSlash, t.neutral.s600, t.text_muted, "Show"),
         };
         let (radius, lit) = (t.radius.small, t.text);
@@ -776,7 +783,7 @@ fn percent(volume: f64, mute: Switch, cx: &App) -> Div {
         } else if volume > FULL {
             t.boost
         } else {
-            t.neutral.s400
+            t.text_secondary
         })
         // Padded so that the slider beside it keeps its length.
         .child(format!("{:>4}", format::volume(volume)))
@@ -865,6 +872,22 @@ mod tests {
     use crate::model::demo;
     use crate::model::session::Session;
     use crate::testing::{self, click, press, shown};
+
+    #[test]
+    fn the_automatic_output_is_called_that_in_the_list_and_by_its_device_when_closed() {
+        let mut state = demo::state();
+        state.preferred_output = None;
+        let device = state.sink_label(state.active_output.as_deref().expect("an output"));
+        let picker = follow_system(Select::new("output", Some(0)), Some(&state));
+        assert_eq!(
+            picker.closed_text(),
+            (format!("Auto · {device}").into(), true)
+        );
+        // Pinned, the first entry is only the offer.
+        state.preferred_output.clone_from(&state.active_output);
+        let picker = follow_system(Select::new("output", Some(0)), Some(&state));
+        assert_eq!(picker.closed_text(), ("Automatic".into(), true));
+    }
 
     const HDMI_VOLUME: &str = "volume-alsa_output.pci-0000_5c_00.1.hdmi-surround71";
     const HDMI_MUTE: &str = "mute-alsa_output.pci-0000_5c_00.1.hdmi-surround71";

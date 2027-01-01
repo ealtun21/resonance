@@ -35,7 +35,7 @@ impl Pill {
             id: id.into(),
             label: label.into(),
             on,
-            size: ControlSize::H28,
+            size: ControlSize::default(),
             icon: None,
             trailing: None,
             swatch: None,
@@ -45,7 +45,7 @@ impl Pill {
         }
     }
 
-    /// 26 for preset pills, 28 by default, 30 for the gear pills.
+    /// 32 by default; 28 inside a row.
     #[must_use]
     pub(crate) const fn size(mut self, size: ControlSize) -> Self {
         self.size = size;
@@ -104,7 +104,7 @@ impl RenderOnce for Pill {
         let (border, text, fill) = if self.on {
             (t.accent, t.accent_ramp.s200, t.accent_tint(Tint::Active))
         } else {
-            (t.border, t.neutral.s300, t.accent.alpha(0.0))
+            (t.border, t.text_secondary, t.accent.alpha(0.0))
         };
         let (hover_border, hover_text) = (
             if self.on {
@@ -115,12 +115,6 @@ impl RenderOnce for Pill {
             t.accent_ramp.s200,
         );
         let pressed = t.accent_tint(if self.on { Tint::Halo } else { Tint::Hover });
-        let role = match self.size {
-            ControlSize::H26 => TextRole::Help,
-            ControlSize::H28 | ControlSize::H30 | ControlSize::H32 | ControlSize::H34 => {
-                self.size.text()
-            }
-        };
         let on = self.on;
         let control = div()
             .id(self.id)
@@ -130,12 +124,12 @@ impl RenderOnce for Pill {
             .items_center()
             .gap(t.space.s6)
             .h(height)
-            .px(self.size.pill_pad_x(t))
+            .px(self.size.pad_x(t))
             .rounded(radius)
             .border(t.size.border)
             .border_color(border)
             .bg(fill)
-            .text_spec(t.role(role))
+            .text_spec(t.role(TextRole::Control))
             .text_color(text)
             .whitespace_nowrap()
             .role(Role::Button)
@@ -190,7 +184,7 @@ impl Segmented {
             id: id.into(),
             selected,
             options: Vec::new(),
-            size: ControlSize::H30,
+            size: ControlSize::default(),
             label: None,
             full_width: false,
             disabled: false,
@@ -210,7 +204,7 @@ impl Segmented {
         self
     }
 
-    /// 30 by default; 32 for page tabs.
+    /// 32 by default; 28 inside a row, 36 for the tabs of a Simple panel.
     #[must_use]
     pub(crate) const fn size(mut self, size: ControlSize) -> Self {
         self.size = size;
@@ -275,7 +269,7 @@ impl RenderOnce for Segmented {
             t.accent_ramp.s200,
             t.accent_ramp.s200,
             t.accent_tint(Tint::Segment),
-            t.neutral.s400,
+            t.text_secondary,
         );
         let segments = self
             .options
@@ -288,9 +282,8 @@ impl RenderOnce for Segmented {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .gap(t.space.s7)
-                    .h(self.size.height(t))
-                    .px(t.space.s14)
+                    .gap(t.space.s8)
+                    .px(self.size.pad_x(t))
                     .when(full_width, Styled::flex_1)
                     .when(index == 0, |s| s.rounded_l(inner))
                     .when(index + 1 == count, |s| s.rounded_r(inner))
@@ -319,10 +312,12 @@ impl RenderOnce for Segmented {
             .relative()
             .flex()
             .when(!full_width, Styled::flex_none)
+            // The border is part of the height: the group is as high as a button.
+            .h(self.size.height(t))
             .rounded(radius)
             .border(t.size.border)
             .border_color(t.border)
-            .text_spec(t.role(self.size.text()))
+            .text_spec(t.role(TextRole::Control))
             .whitespace_nowrap()
             .role(Role::RadioGroup)
             .when_some(self.label, StatefulInteractiveElement::aria_label)
@@ -342,7 +337,7 @@ impl RenderOnce for Segmented {
     }
 }
 
-/// The 34 x 19 switch.
+/// The 36 x 20 switch.
 #[derive(IntoElement)]
 pub(crate) struct Toggle {
     id: ElementId,
@@ -390,9 +385,9 @@ impl RenderOnce for Toggle {
         let (track, knob) = if on {
             (t.accent, t.knob_on)
         } else {
-            (t.border, t.neutral.s400)
+            (t.border, t.text_secondary)
         };
-        let radius = t.radius.card;
+        let radius = t.size.toggle_h / 2.0;
         let control = div()
             .id(self.id)
             .relative()
@@ -431,7 +426,7 @@ impl RenderOnce for Toggle {
     }
 }
 
-/// A 15 px check box with its label to the right; the label is part of the target.
+/// A 16 px check box with its label to the right; the label is part of the target.
 #[derive(IntoElement)]
 pub(crate) struct Checkbox {
     id: ElementId,
@@ -493,7 +488,7 @@ impl RenderOnce for Checkbox {
             .flex()
             .flex_none()
             .items_center()
-            .gap(t.space.s9)
+            .gap(t.space.s8)
             .text_spec(t.role(TextRole::RowTitle))
             .role(Role::CheckBox)
             .aria_label(self.label.clone())

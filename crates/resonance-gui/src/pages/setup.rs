@@ -12,7 +12,7 @@ use resonance_ipc::tray::{LeftClick, RECENT_MAX};
 use resonance_ipc::{DaemonState, service};
 
 use crate::app::AppHandle;
-use crate::icons::Icon;
+use crate::icons::{Icon, icon};
 use crate::kit::{
     self, Button, Card, Checkbox, IconButton, Kicker, Link, NumberField, Pill, ScrollArea, Select,
     Toggle, ValueRange,
@@ -223,9 +223,12 @@ impl Setup {
             .child(self.zoom(cx))
             .child(div().flex().flex_wrap().gap(t.space.s8).children(pills))
             .children(theme::problem(cx).map(|problem| {
-                note(problem, cx)
+                div()
                     .debug_selector(|| "theme-problem".into())
-                    .text_color(t.warn)
+                    .flex()
+                    .gap(t.space.s8)
+                    .child(icon(Icon::Warning).size(t.size.icon_md).color(t.warn))
+                    .child(note(problem, cx).min_w_0().text_color(t.text))
             }))
             .child(note(
                 "Native follows your desktop's accent and light/dark mode; Matugen live-reloads \
@@ -863,7 +866,7 @@ impl Focusable for Setup {
 impl Render for Setup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.theme();
-        let (page, gap, min) = (t.space.page, t.space.card_gap, t.size.setup_card_min_w);
+        let (page, gap, min) = (t.space.page, t.space.card_gap, t.size.column_min_w);
         let width = window.viewport_size().width - t.height.rail - page * 2.0;
         let columns: u16 = match ((width + gap) / (min + gap)) as u32 {
             0 | 1 => 1,

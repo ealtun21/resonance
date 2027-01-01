@@ -13,13 +13,13 @@ use gpui::{
 };
 
 use super::{
-    Accordion, Button, Checkbox, Dialog, DialogAction, DialogLayer, Fill, IconButton, ListRow,
-    Menu, MenuItem, MiniPlot, NumberField, Pill, PlotFill, Popover, ScrollArea, Segmented, Select,
-    SelectItem, Series, Slider, TextInput, TextInputState, ToastTone, Toggle, VSlider, ValueRange,
-    VirtualList, dialog,
+    Accordion, Button, Checkbox, Dialog, DialogAction, DialogLayer, EmptyState, Fill, FormRow,
+    IconButton, ListRow, Menu, MenuItem, MiniPlot, NumberField, Pill, PlotFill, Popover,
+    ScrollArea, SectionHead, Segmented, Select, SelectItem, SelectStyle, Series, Slider, SliderRow,
+    TextInput, TextInputState, ToastTone, Toggle, VSlider, ValueRange, VirtualList, dialog,
 };
 use crate::icons::Icon;
-use crate::theme::{self, ActiveTheme, Theme};
+use crate::theme::{self, ActiveTheme, ControlSize, Theme};
 
 type Build<S> = Box<dyn Fn(&S, &mut Window, &mut Context<Host<S>>) -> AnyElement>;
 
@@ -119,6 +119,8 @@ struct Gesture {
 }
 
 const PERCENT: ValueRange = ValueRange::new(0.0, 100.0, 1.0);
+/// A slider this wide has a 240 px track: the knob is 14 px and stays inside it.
+const SLIDER_W: f32 = 254.0;
 
 #[gpui::test]
 fn slider_takes_its_value_from_the_press_and_the_total_travel(cx: &mut TestAppContext) {
@@ -129,12 +131,12 @@ fn slider_takes_its_value_from_the_press_and_the_total_travel(cx: &mut TestAppCo
             ..Gesture::default()
         },
         |state, _, cx| {
-            // A 12 px knob on a 252 px slider leaves a 240 px track: 2.4 px per unit.
+            // 240 px of track: 2.4 px per unit.
             div()
                 .absolute()
                 .left(px(100.0))
                 .top(px(100.0))
-                .w(px(252.0))
+                .w(px(SLIDER_W))
                 .child(marked(
                     "slider",
                     Slider::new("slider", state.value, PERCENT)
@@ -158,8 +160,8 @@ fn slider_takes_its_value_from_the_press_and_the_total_travel(cx: &mut TestAppCo
         },
     );
     let track = bounds(cx, "slider");
-    assert_eq!(track.size.width, px(252.0));
-    let at = |value: f32| point(px(106.0 + 2.4 * value), track.center().y);
+    assert_eq!(track.size.width, px(SLIDER_W));
+    let at = |value: f32| point(px(107.0 + 2.4 * value), track.center().y);
     let value = |cx: &mut VisualTestContext| host.read_with(cx, |host, _| host.state.value);
 
     // A press on the track jumps there and goes on as a drag.
@@ -750,12 +752,12 @@ fn select_opens_chooses_and_gives_focus_back(cx: &mut TestAppContext) {
     cx.simulate_click(point(px(900.0), px(700.0)), Modifiers::none());
     cx.simulate_keystrokes("end enter escape");
     assert_eq!(chosen(cx), vec![1, 3, 0]);
-    // A click on a row chooses it: the rows are 30 high, under a 4 px gap and padding.
+    // A click on a row chooses it: the rows are 32 high, under a 4 px gap and padding.
     click(cx, "select");
     let trigger = bounds(cx, "select");
     let third = point(
         trigger.center().x,
-        trigger.bottom() + px(4.0 + 1.0 + 4.0 + 2.5 * 30.0),
+        trigger.bottom() + px(4.0 + 1.0 + 4.0 + 2.5 * LIST_ROW),
     );
     cx.simulate_mouse_move(third, None, Modifiers::none());
     cx.simulate_click(third, Modifiers::none());
@@ -1217,7 +1219,7 @@ fn searchable_select_filters_and_chooses(cx: &mut TestAppContext) {
     let trigger = bounds(cx, "select");
     let row = point(
         trigger.center().x,
-        trigger.bottom() + px(4.0 + 1.0 + 30.0 + 4.0 + 15.0),
+        trigger.bottom() + px(4.0 + 1.0 + LIST_ROW + 4.0 + 15.0),
     );
     cx.simulate_mouse_move(row, None, Modifiers::none());
     cx.simulate_click(row, Modifiers::none());
@@ -1805,7 +1807,7 @@ fn pair(
                 .absolute()
                 .left(px(100.0))
                 .top(px(100.0))
-                .w(px(252.0))
+                .w(px(SLIDER_W))
                 .flex()
                 .flex_col()
                 .gap(px(40.0))
@@ -2177,6 +2179,330 @@ fn a_control_that_leaves_while_dragged_ends_its_gesture(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn a_section_heading_is_as_high_with_an_action_as_without(cx: &mut TestAppContext) {
+    let (_host, cx) = host(
+        cx,
+        |_, _| (),
+        |(), _, _| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .w(px(300.0))
+                .flex()
+                .flex_col()
+                .child(marked("plain", SectionHead::new("Outputs")))
+                .child(marked(
+                    "full",
+                    SectionHead::new("Channels")
+                        .note("a note that is far too long for a column as narrow as this one")
+                        .action(marked("action", Button::new("clear", "Clear routing"))),
+                ))
+                .child(marked("empty", EmptyState::line("Nothing is playing")))
+                .child(marked(
+                    "form",
+                    FormRow::new("Linear phase")
+                        .child(marked("control", Toggle::new("on", "", true))),
+                ))
+                .into_any_element()
+        },
+    );
+    let (control, row) = cx.read(|cx| {
+        let t = cx.theme();
+        (ControlSize::default().height(t), t.height.row)
+    });
+    let (plain, full) = (bounds(cx, "plain"), bounds(cx, "full"));
+    assert_eq!((plain.size.height, full.size.height), (control, control));
+    // The note gives way; the action keeps its place at the right end.
+    assert_eq!(bounds(cx, "action").right(), full.right());
+    assert_eq!(full.size.width, px(300.0));
+    // A section without rows says so in one line of a row's height, and so does a setting.
+    assert_eq!(bounds(cx, "empty").size.height, row);
+    assert_eq!(bounds(cx, "form").size.height, row);
+}
+
+#[gpui::test]
+fn a_list_row_has_one_of_three_heights(cx: &mut TestAppContext) {
+    let (_host, cx) = host(
+        cx,
+        |_, _| (),
+        |(), _, _| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .w(px(300.0))
+                .flex()
+                .flex_col()
+                .child(marked("plain", ListRow::new("plain", "A row")))
+                .child(marked(
+                    "meta",
+                    ListRow::new("meta", "A row").meta("with a line under it"),
+                ))
+                .child(marked(
+                    "compact",
+                    ListRow::new("compact", "A row").compact().last(),
+                ))
+                .into_any_element()
+        },
+    );
+    let heights = cx.read(|cx| cx.theme().height);
+    let height = |cx: &mut VisualTestContext, row| bounds(cx, row).size.height;
+    assert_eq!(height(cx, "plain"), heights.row);
+    assert_eq!(height(cx, "meta"), heights.row_two_line);
+    assert_eq!(height(cx, "compact"), heights.row_compact);
+}
+
+#[gpui::test]
+fn a_table_cell_is_lower_than_a_field_and_works_like_one(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| 0_usize,
+        |chosen, _, cx| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(marked("field", NumberField::new("field", 1.0, PERCENT)))
+                .child(marked(
+                    "cell",
+                    NumberField::new("cell", 1.0, PERCENT).quiet(),
+                ))
+                .child(marked(
+                    "framed",
+                    NumberField::new("framed", 1.0, PERCENT).quiet().framed(),
+                ))
+                .child(marked(
+                    "select",
+                    Select::new("select", Some(0)).items(["One", "Two"]),
+                ))
+                .child(marked(
+                    "quiet",
+                    Select::new("quiet", Some(*chosen))
+                        .kind(SelectStyle::Quiet)
+                        .items(["One", "Two"])
+                        .on_change(cx.listener(|host, index, _, cx| {
+                            host.state = *index;
+                            cx.notify();
+                        })),
+                ))
+                .into_any_element()
+        },
+    );
+    let (cell, field) = cx.read(|cx| {
+        let t = cx.theme();
+        (ControlSize::H28.height(t), ControlSize::H32.height(t))
+    });
+    let height = |cx: &mut VisualTestContext, what| bounds(cx, what).size.height;
+    assert_eq!((height(cx, "field"), height(cx, "select")), (field, field));
+    assert_eq!((height(cx, "cell"), height(cx, "framed")), (cell, cell));
+    assert_eq!(height(cx, "quiet"), cell);
+    click(cx, "quiet");
+    cx.simulate_keystrokes("down enter");
+    host.read_with(cx, |host, _| assert_eq!(host.state, 1));
+}
+
+#[gpui::test]
+fn controls_of_one_size_are_one_height(cx: &mut TestAppContext) {
+    const SIZES: [ControlSize; 3] = [ControlSize::H28, ControlSize::H32, ControlSize::H36];
+    let (_host, cx) = host(
+        cx,
+        |window, cx| cx.new(|cx| TextInputState::new(window, cx)),
+        |input, _, _| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .flex()
+                .flex_col()
+                .items_start()
+                .children(SIZES.into_iter().enumerate().map(|(row, size)| {
+                    div()
+                        .flex()
+                        .items_start()
+                        .debug_selector(move || format!("size-{row}"))
+                        .child(Button::new(("button", row), "Button").size(size))
+                        .child(Pill::new(("pill", row), "Pill", true).size(size))
+                        .child(
+                            Segmented::new(("segments", row), 0)
+                                .option("One")
+                                .option("Two")
+                                .size(size),
+                        )
+                        .child(TextInput::new(input).size(size).w(px(120.0)))
+                }))
+                .child(marked("icon", IconButton::new("icon", Icon::Gear, "Icon")))
+                .child(marked(
+                    "small",
+                    IconButton::new("small", Icon::Gear, "Small").small(),
+                ))
+                .child(marked(
+                    "select",
+                    Select::new("select", Some(0)).items(["One"]),
+                ))
+                .child(marked("number", NumberField::new("number", 1.0, PERCENT)))
+                .into_any_element()
+        },
+    );
+    let heights = cx.read(|cx| SIZES.map(|size| size.height(cx.theme())));
+    // A row is as high as its highest control: none of the four is higher than its size.
+    for (row, height) in heights.into_iter().enumerate() {
+        let selector: &'static str = ["size-0", "size-1", "size-2"][row];
+        assert_eq!(bounds(cx, selector).size.height, height, "{selector}");
+    }
+    let [small, default, _] = heights;
+    for control in ["icon", "select", "number"] {
+        assert_eq!(bounds(cx, control).size.height, default, "{control}");
+    }
+    assert_eq!(bounds(cx, "small").size.height, small);
+}
+
+#[gpui::test]
+fn a_slider_row_gives_the_name_its_width_first_and_then_grows_the_slider(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| 539.0_f32,
+        |width, _, _| {
+            let row = |id: &'static str| {
+                SliderRow::new(id, "Built-in speakers")
+                    .icon(Icon::SpeakerHigh)
+                    .value("85%")
+                    .trailing(IconButton::new("mute", Icon::SpeakerHigh, "Mute"))
+            };
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .w(px(*width))
+                .flex()
+                .flex_col()
+                .child(marked(
+                    "plain",
+                    row("plain").slider(marked("slider", Slider::new("volume", 85.0, PERCENT))),
+                ))
+                .child(marked(
+                    "noted",
+                    row("noted")
+                        .slider(marked("other", Slider::new("other", 85.0, PERCENT)))
+                        .note("One line about it."),
+                ))
+                .child(marked(
+                    "compact",
+                    SliderRow::new("compact", "Level out").compact().last(),
+                ))
+                .into_any_element()
+        },
+    );
+    let (size, height) = cx.read(|cx| (cx.theme().size, cx.theme().height));
+    // Icon, value, button, the gaps and the padding at both ends.
+    let fixed = px(176.0);
+    for (row, slider) in [
+        (539.0, 183.0),
+        (624.0, 268.0),
+        (719.0, 360.0),
+        (900.0, 360.0),
+    ] {
+        host.update(cx, |host, cx| {
+            host.state = row;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let got = bounds(cx, "slider").size.width;
+        assert!((got - px(slider)).abs() < px(0.5), "{row}: {got:?}");
+        // What is left is the name's: never less than its own width.
+        let name = px(row) - fixed - got;
+        assert!(name >= size.name_w - px(0.5), "{row}: {name:?}");
+        // The columns of two rows stand under each other.
+        assert_eq!(bounds(cx, "slider").left(), bounds(cx, "other").left());
+    }
+    assert_eq!(bounds(cx, "plain").size.height, height.row);
+    assert_eq!(bounds(cx, "compact").size.height, height.row_compact);
+    // One line of description: 2 above it, the line, 12 under it.
+    assert_eq!(
+        bounds(cx, "noted").size.height,
+        height.row + px(2.0 + 20.0 + 12.0)
+    );
+}
+
+#[gpui::test]
+fn a_form_row_keeps_its_control_near_its_label(cx: &mut TestAppContext) {
+    let (_host, cx) = host(
+        cx,
+        |_, _| (),
+        |(), _, _| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .w(px(900.0))
+                .child(
+                    FormRow::new("Linear phase")
+                        .child(marked("control", Toggle::new("on", "", true))),
+                )
+                .into_any_element()
+        },
+    );
+    let widest = cx.read(|cx| cx.theme().size.form_max_w);
+    assert_eq!(bounds(cx, "control").right(), px(100.0) + widest);
+}
+
+#[gpui::test]
+fn a_slider_stops_at_its_longest_unless_told_otherwise(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| (0.0_f64, 0.0_f64),
+        |&(capped, free), _, cx| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .w(px(2.0 * SLIDER_W))
+                .child(marked(
+                    "capped",
+                    Slider::new("capped", capped, PERCENT)
+                        .w_full()
+                        .on_change(cx.listener(|host, value, _, cx| {
+                            host.state.0 = *value;
+                            cx.notify();
+                        })),
+                ))
+                .child(marked(
+                    "free",
+                    Slider::new("free", free, PERCENT)
+                        .w_full()
+                        .max_w_full()
+                        .on_change(cx.listener(|host, value, _, cx| {
+                            host.state.1 = *value;
+                            cx.notify();
+                        })),
+                ))
+                .into_any_element()
+        },
+    );
+    let cap = cx.read(|cx| cx.theme().size.slider_max_w);
+    let values = |cx: &mut VisualTestContext| host.read_with(cx, |host, _| host.state);
+    // The row is wider than the longest slider: its right end is not part of the slider.
+    let row = bounds(cx, "capped");
+    assert!(row.size.width > cap);
+    cx.simulate_click(
+        point(row.right() - px(20.0), row.center().y),
+        Modifiers::none(),
+    );
+    assert!(close(values(cx).0, 0.0), "{:?}", values(cx));
+    cx.simulate_click(
+        point(row.left() + cap / 2.0, row.center().y),
+        Modifiers::none(),
+    );
+    assert!(close(values(cx).0, 50.0), "{:?}", values(cx));
+    // One that is told to may take the whole row.
+    click(cx, "free");
+    assert!(close(values(cx).1, 50.0), "{:?}", values(cx));
+}
+
+#[gpui::test]
 fn a_two_way_slider_holds_on_to_zero(cx: &mut TestAppContext) {
     // 240 px of track from -1 to 1: 1.2 px per step of 0.01.
     let (host, cx) = pair(cx, 0.5, ValueRange::new(-1.0, 1.0, 0.01), Fill::FromZero);
@@ -2465,14 +2791,14 @@ fn tab_scrolls_to_the_list_row_it_lands_on(cx: &mut TestAppContext) {
     );
 }
 
-/// The tallest a floating list gets, and the height of its rows.
-const LIST_HEIGHT: f32 = 288.0;
-const LIST_ROW: f32 = 30.0;
+/// The height of the rows of a floating list.
+const LIST_ROW: f32 = 32.0;
 
 /// Clicks the row `up` rows above the lowest one a long list shows under its trigger.
 fn click_from_the_bottom(cx: &mut VisualTestContext, trigger: &'static str, up: f32) {
     let trigger = bounds(cx, trigger);
-    let bottom = trigger.bottom() + px(4.0 + 1.0 + LIST_HEIGHT);
+    // The bar is inset by 2 px from the part that scrolls.
+    let bottom = bounds(cx, "scrollbar").bottom() + px(2.0);
     let at = point(
         trigger.left() + px(20.0),
         bottom - px(LIST_ROW * (up + 0.5)),
@@ -2581,6 +2907,12 @@ fn a_list_row_shows_text_that_is_cut_off_in_a_tooltip(cx: &mut TestAppContext) {
     };
     assert!(!shows(cx, 16.0), "the title fits");
     assert!(shows(cx, 38.0), "the second line is cut off");
+    // The box starts clear of the pointer: it hides neither its first letters nor the row.
+    let (pointer, tip) = (
+        point(row.left() + px(30.0), row.top() + px(38.0)),
+        bounds(cx, "tooltip"),
+    );
+    assert!(tip.left() >= pointer.x + px(8.0) && tip.top() >= pointer.y + px(16.0));
 }
 
 #[gpui::test]
