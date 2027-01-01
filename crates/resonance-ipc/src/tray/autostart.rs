@@ -137,12 +137,12 @@ mod imp {
     }
 
     pub(super) fn is_enabled() -> bool {
-        AUTOSTART.exists()
+        AUTOSTART.runs_at_logon()
     }
 
     pub(super) fn enable() -> io::Result<()> {
-        // Quoted like the daemon's value. `is_enabled` only asks whether the
-        // value exists, so an unquoted one written by an older version still counts.
+        // Quoted like the daemon's value. `is_enabled` does not read the
+        // command, so an unquoted one written by an older version still counts.
         AUTOSTART.set(&run_command(&crate::tray::tray_bin()))
     }
 

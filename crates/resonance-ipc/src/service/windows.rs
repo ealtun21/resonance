@@ -13,7 +13,7 @@
 //!   - start/stop/restart → spawn / kill `resonanced.exe`.
 //!   - `is_installed` → the daemon binary is resolvable (it's what the installer ships).
 //!   - `is_active`  → a `resonanced.exe` process is running.
-//!   - `is_enabled` → the Run key value is present.
+//!   - `is_enabled` → the Run key value is present and not switched off under Startup apps.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -50,6 +50,11 @@ const AUTOSTART: UserValue = UserValue {
     name: "Resonance",
 };
 
+/// Where Windows keeps the on/off switch of each Run value (Settings → Apps →
+/// Startup, and the Startup tab of Task Manager).
+const STARTUP_APPROVED: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
 /// One string value under an `HKCU` key (a logon command in the Run key), read
 /// and written in-process. The status polls ask for it every few seconds: a
 /// `reg.exe` child per question is slow, and a program that keeps spawning it
@@ -74,10 +79,29 @@ impl UserValue {
             .is_ok()
     }
 
+    /// Whether Windows runs it at logon: the value exists and the user has not
+    /// switched it off under Startup apps (Windows marks "off" with an odd
+    /// first byte in its own value there; no value means "on").
+    pub(crate) fn runs_at_logon(&self) -> bool {
+        self.exists()
+            && !CURRENT_USER
+                .open(STARTUP_APPROVED)
+                .and_then(|key| key.get_value(self.name))
+                .is_ok_and(|switch| switch.first().is_some_and(|flag| flag % 2 == 1))
+    }
+
     /// Write `data` as `REG_SZ`, creating the key when it is missing and
-    /// replacing a value of any other type.
+    /// replacing a value of any other type. Also takes back an "off" under
+    /// Startup apps: switching autostart on here has to mean it starts.
     pub(crate) fn set(&self, data: &str) -> io::Result<()> {
         CURRENT_USER.create(self.key)?.set_string(self.name, data)?;
+        if let Ok(switches) = CURRENT_USER.options().write().open(STARTUP_APPROVED) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best effort: there is no switch to delete unless the user turned it off"
+            )]
+            let _ = switches.remove_value(self.name);
+        }
         Ok(())
     }
 
@@ -122,9 +146,9 @@ pub(crate) fn is_active() -> bool {
     crate::transport::is_reachable()
 }
 
-/// Enabled = the Run key value exists.
+/// Enabled = the Run key value exists and Startup apps has not switched it off.
 pub(crate) fn is_enabled() -> bool {
-    AUTOSTART.exists()
+    AUTOSTART.runs_at_logon()
 }
 
 /// Nothing to install: there is no unit file, and the daemon binary is placed
