@@ -2907,6 +2907,12 @@ fn a_list_row_shows_text_that_is_cut_off_in_a_tooltip(cx: &mut TestAppContext) {
     };
     assert!(!shows(cx, 16.0), "the title fits");
     assert!(shows(cx, 38.0), "the second line is cut off");
+    // The box starts clear of the pointer: it hides neither its first letters nor the row.
+    let (pointer, tip) = (
+        point(row.left() + px(30.0), row.top() + px(38.0)),
+        bounds(cx, "tooltip"),
+    );
+    assert!(tip.left() >= pointer.x + px(8.0) && tip.top() >= pointer.y + px(16.0));
 }
 
 #[gpui::test]
