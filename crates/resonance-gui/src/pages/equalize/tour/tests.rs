@@ -30,7 +30,7 @@ fn the_steps_come_in_order() {
     }
     assert_eq!(steps, Part::ALL);
     assert_eq!(Part::Graph.back(), None);
-    assert_eq!(Part::Reference.back(), Some(Part::Chips));
+    assert_eq!(Part::Reference.back(), Some(Part::Bands));
     for part in Part::ALL {
         assert!(!part.title().is_empty() && !part.text().is_empty());
     }
@@ -101,7 +101,7 @@ fn the_pill_opens_it_and_the_buttons_walk_it(cx: &mut TestAppContext) {
     assert!(page.contains(&card.origin) && page.contains(&card.bottom_right()));
     assert_eq!(bounds(cx, "tour"), page);
 
-    for part in [Part::Editor, Part::Chips, Part::Reference] {
+    for part in [Part::Bands, Part::Reference] {
         assert!(shown(cx, "tour-skip"));
         click(cx, "tour-next");
         assert_eq!(step(&tour, cx), Some(part));
@@ -123,8 +123,7 @@ fn every_part_has_its_place(cx: &mut TestAppContext) {
     let places = tour.read_with(cx, |tour, _| tour.places);
     assert_eq!(places.page, bounds(cx, "page-equalize"));
     assert_eq!(places.graph, bounds(cx, "equalize-graph"));
-    assert_eq!(places.editor, bounds(cx, "equalize-band-editor"));
-    assert_eq!(places.chips, bounds(cx, "equalize-band-strip"));
+    assert_eq!(places.bands, bounds(cx, "equalize-bands"));
     assert_eq!(places.reference, bounds(cx, "reference-controls"));
 }
 
@@ -145,14 +144,20 @@ fn the_last_step_frames_only_the_controls_that_are_there(cx: &mut TestAppContext
     cx.simulate_resize(size(px(1400.0), px(900.0)));
     let (off, on) = (framed(cx, false), framed(cx, true));
     let room = bounds(cx, "equalize-reference");
-    assert!(off.size.width < on.size.width && on.size.width < room.size.width);
-    assert_eq!((off.right(), on.right()), (room.right(), room.right()));
+    // The switch alone, or the bar from the switch to Auto-EQ at its end.
+    assert!(off.size.width < on.size.width);
+    assert_eq!((off.left(), on.left()), (room.left(), room.left()));
+    assert_eq!(on.right(), room.right());
 }
 
 #[gpui::test]
-fn a_low_window_hides_the_pill_once_the_tour_was_seen(cx: &mut TestAppContext) {
+fn the_way_in_goes_once_the_tour_was_seen(cx: &mut TestAppContext) {
     let (app, _, cx) = page(cx);
+    // A low window has no way in: the tour has no room there.
     cx.simulate_resize(size(px(720.0), px(480.0)));
+    assert!(!cx.update(|window, cx| has_room(window, cx)));
+    assert!(!shown(cx, "graph-tour"));
+    cx.simulate_resize(size(px(1400.0), px(900.0)));
     assert!(shown(cx, "graph-tour"));
     cx.update(|_, cx| {
         app.update(cx, |session| {
@@ -161,8 +166,6 @@ fn a_low_window_hides_the_pill_once_the_tour_was_seen(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(!shown(cx, "graph-tour"));
-    cx.simulate_resize(size(px(1400.0), px(900.0)));
-    assert!(shown(cx, "graph-tour"));
 }
 
 #[gpui::test]
@@ -170,9 +173,9 @@ fn the_keyboard_walks_and_leaves_it(cx: &mut TestAppContext) {
     let (_, tour, cx) = page(cx);
     click(cx, "graph-tour");
     cx.simulate_keystrokes("right");
-    assert_eq!(step(&tour, cx), Some(Part::Editor));
+    assert_eq!(step(&tour, cx), Some(Part::Bands));
     press(cx, "enter");
-    assert_eq!(step(&tour, cx), Some(Part::Chips));
+    assert_eq!(step(&tour, cx), Some(Part::Reference));
     cx.simulate_keystrokes("left left left");
     assert_eq!(step(&tour, cx), Some(Part::Graph));
     cx.simulate_keystrokes("escape");
@@ -235,6 +238,24 @@ fn it_starts_by_itself_once(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     arm(cx);
     assert_eq!(step(&tour, cx), None);
+}
+
+#[gpui::test]
+fn a_low_window_keeps_it_waiting_for_a_taller_one(cx: &mut TestAppContext) {
+    let (app, tour, cx) = page(cx);
+    let seen = |cx: &VisualTestContext| cx.read(|cx| app.model(cx).prefs().tour_seen);
+    cx.simulate_resize(size(px(720.0), px(480.0)));
+    tour.update(cx, |tour, cx| {
+        tour.arm();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(!cx.update(|window, cx| has_room(window, cx)));
+    assert_eq!((step(&tour, cx), seen(cx)), (None, false));
+
+    cx.simulate_resize(size(px(1240.0), px(760.0)));
+    cx.run_until_parked();
+    assert_eq!((step(&tour, cx), seen(cx)), (Some(Part::Graph), true));
 }
 
 #[gpui::test]

@@ -156,7 +156,9 @@ fn the_spectrum_is_smooth_between_its_columns() {
 
 #[test]
 fn region_names_make_room_for_each_other_and_never_overlap() {
-    // The regions of an 800 px plot, with the names' widths in the axis font.
+    // The regions of an 800 px plot, with the widths of their names.
+    let t = Tokens::default();
+    let gap = name_gap(&t);
     let width = [48.0, 48.0, 36.0, 36.0, 48.0, 60.0, 18.0];
     let mut left = 32.0;
     let spans = [129.0, 153.0, 140.0, 161.0, 47.0, 59.0, 80.0];
@@ -171,29 +173,33 @@ fn region_names_make_room_for_each_other_and_never_overlap() {
         .collect();
     let limits = (px(32.0), px(left));
     let check = |regions: &[(Pixels, Pixels, Pixels)], limits| {
-        let places = place_names(regions, limits, px(4.0));
+        let places = place_names(regions, limits, gap);
         let shown: Vec<_> = places
             .iter()
             .zip(regions)
             .filter_map(|(at, region)| at.map(|at| (at, at + region.2)))
             .collect();
+        // As far apart as the columns of a row, or two names read as one phrase.
         assert!(
             shown
                 .windows(2)
-                .all(|w| w[0].1 + px(4.0) <= w[1].0 + px(0.01))
+                .all(|w| w[0].1 + t.space.s12 <= w[1].0 + px(0.01)),
+            "{shown:?}"
         );
         places
     };
     assert!(check(&regions, limits).iter().all(Option::is_some));
 
-    // Squeezed to half, the narrow regions lose their names before the wide ones.
+    // Squeezed to half, the wide regions keep their names, and of the narrow ones the name
+    // that cannot keep its distance goes.
     let half: Vec<_> = regions
         .iter()
         .map(|&(a, b, name)| (a / 2.0, b / 2.0, name))
         .collect();
     let places = check(&half, (limits.0 / 2.0, limits.1 / 2.0));
-    assert!(places[0].is_some() && places[1].is_some() && places[3].is_some());
-    assert!(places[4].is_none());
+    assert!(places[..4].iter().all(Option::is_some));
+    assert!(places[5].is_none());
+    assert!(places[4].is_some() && places[6].is_some());
 }
 
 fn lines(curves: &Curves) -> Vec<Line> {
@@ -250,7 +256,7 @@ fn the_reference_adds_its_curves_under_the_eq() {
 fn the_lock_guide_keeps_off_the_labels() {
     let t = Tokens::default();
     let bounds = Bounds::new(point(px(80.0), px(110.0)), size(px(800.0), px(400.0)));
-    let area = plot_area(bounds, &t);
+    let area = plot_area(bounds, HeightClass::Regular, &t);
     let node = area.center();
     let (top, bottom) = lock_guide(Axis::Frequency, node, area, &t);
     assert!(top.y >= area.top() && bottom.y + t.size.curve <= area.bottom());
@@ -394,6 +400,14 @@ fn page(cx: &mut TestAppContext, mut session: Session) -> Bench<'_> {
 
 fn offset(x: f32, y: f32) -> Point<Pixels> {
     point(px(x), px(y))
+}
+
+/// Whether `inner` lies in `outer`, their edges included.
+fn holds(outer: Bounds<Pixels>, inner: Bounds<Pixels>) -> bool {
+    outer.left() <= inner.left()
+        && inner.right() <= outer.right()
+        && outer.top() <= inner.top()
+        && inner.bottom() <= outer.bottom()
 }
 
 #[gpui::test]
@@ -903,6 +917,9 @@ fn a_drag_stays_on_its_band_and_ends_with_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_double_click_that_starts_on_a_control_adds_no_band(cx: &mut TestAppContext) {
     let mut bench = bench(cx, Session::sample());
+    // In a low window the zoom readout lies on the plot.
+    bench.cx.simulate_resize(size(px(1400.0), px(500.0)));
+    bench.cx.run_until_parked();
     let before = bench.bands();
     let middle = bench.frame().at((log_freq(1000.0), 0.0));
     bench.wheel(middle, 3.0);
@@ -919,10 +936,14 @@ fn a_double_click_that_starts_on_a_control_adds_no_band(cx: &mut TestAppContext)
 
 /// Eight channels with a reference: a legend of eleven rows.
 fn surround() -> Session {
+    many_channels(8)
+}
+
+fn many_channels(channels: usize) -> Session {
     let mut session = Session::sample();
     session.connect(DaemonState {
-        channels: 8,
-        channel_layout: resonance_ipc::default_channel_layout(8),
+        channels,
+        channel_layout: resonance_ipc::default_channel_layout(channels),
         ..demo::state()
     });
     session.set_mode(UiMode::Advanced);
@@ -944,7 +965,8 @@ fn hides_measured(bench: &Bench) -> bool {
 
 #[gpui::test]
 fn a_long_legend_scrolls_inside_the_plot(cx: &mut TestAppContext) {
-    let mut bench = page(cx, surround());
+    // Sixteen channels: more rows than the plot of this window is high.
+    let mut bench = page(cx, many_channels(16));
     resize(&mut bench, 1400.0, 560.0);
     let plot = bounds(bench.cx, "graph-plot");
     let legend = bounds(bench.cx, "graph-legend");
@@ -953,18 +975,20 @@ fn a_long_legend_scrolls_inside_the_plot(cx: &mut TestAppContext) {
         "{legend:?} {plot:?}"
     );
 
-    // The last row comes into view with the wheel, and its eye works.
+    // The last row is out of view, comes into it with the wheel, and its eye works.
+    let last = bounds(bench.cx, "legend-18");
+    assert!(last.bottom() > legend.bottom(), "{last:?} {legend:?}");
     for _ in 0..10 {
         bench.wheel(legend.center(), -3.0);
     }
     bench.cx.run_until_parked();
     assert_eq!(bench.view(), ViewRange::FULL);
-    let last = bounds(bench.cx, "legend-10");
+    let last = bounds(bench.cx, "legend-18");
     assert!(
         last.top() >= legend.top() && last.bottom() <= legend.bottom(),
         "{last:?} {legend:?}"
     );
-    click(bench.cx, "legend-10");
+    click(bench.cx, "legend-18");
     assert!(hides_measured(&bench));
 }
 
@@ -1010,6 +1034,100 @@ fn the_bounds_go_with_the_target(cx: &mut TestAppContext) {
             assert_eq!(shown(&bench), visible, "{key:?}");
         }
     }
+}
+
+#[gpui::test]
+fn the_line_under_the_plot_names_the_band_under_the_pointer(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, Session::sample());
+    // At rest it tells what the pointer can do, whatever band is selected.
+    assert_eq!(bench.selected(), Some(0));
+    assert!(shown(bench.cx, "graph-readout") && !shown(bench.cx, "graph-band-values"));
+
+    let node = bench.node(2);
+    bench.cx.simulate_mouse_move(node, None, Modifiers::none());
+    let (line, values) = (
+        bounds(bench.cx, "graph-readout"),
+        bounds(bench.cx, "graph-band-values"),
+    );
+    assert!(holds(line, values), "{line:?} {values:?}");
+    // It starts the line: the hint it replaces was on the left as well.
+    assert!(values.left() - line.left() < px(20.0));
+
+    // It stays while the node is held, also where the pointer is not on it any more.
+    bench.down(node, MouseButton::Left, 1, Modifiers::none());
+    bench.drag(node + offset(80.0, -40.0), MouseButton::Left);
+    assert!(shown(bench.cx, "graph-band-values"));
+    bench.up(node + offset(80.0, -40.0), MouseButton::Left);
+    bench
+        .cx
+        .simulate_mouse_move(node + offset(0.0, 90.0), None, Modifiers::none());
+    assert!(!shown(bench.cx, "graph-band-values"));
+}
+
+#[gpui::test]
+fn the_zoom_readout_ends_the_line_under_the_plot(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, Session::sample());
+    let middle = bench.frame().at((log_freq(1000.0), 0.0));
+    bench.wheel(middle, 3.0);
+    let (line, zoom, plot) = (
+        bounds(bench.cx, "graph-readout"),
+        bounds(bench.cx, "graph-zoom"),
+        bounds(bench.cx, "graph-plot"),
+    );
+    assert!(holds(line, zoom), "{line:?} {zoom:?}");
+    assert!(zoom.top() >= plot.bottom());
+    assert!(zoom.center().x > line.center().x);
+}
+
+#[gpui::test]
+fn a_low_window_gives_the_line_under_the_plot_to_the_curve(cx: &mut TestAppContext) {
+    let mut bench = bench(cx, Session::sample());
+    let tall = bench.frame().area;
+    resize(&mut bench, 1400.0, 500.0);
+    // Nothing under the plot, nothing on it, and no strip of region names over it.
+    assert!(!shown(bench.cx, "graph-readout") && !shown(bench.cx, "graph-tour"));
+    let plot = bounds(bench.cx, "graph-plot");
+    assert_eq!(bench.frame().area.top(), plot.top());
+    assert!(tall.top() > bounds(bench.cx, "equalize-graph").top());
+    let border = bench.cx.read(|cx| cx.theme().size.border);
+    assert_eq!(
+        plot.bottom() + border,
+        bounds(bench.cx, "equalize-graph").bottom()
+    );
+
+    // The band under the pointer is named on the plot's lower edge.
+    let node = bench.node(2);
+    bench.cx.simulate_mouse_move(node, None, Modifiers::none());
+    let values = bounds(bench.cx, "graph-readout");
+    assert!(holds(plot, values), "{plot:?} {values:?}");
+    assert!(values.top() > plot.center().y);
+    bench
+        .cx
+        .simulate_mouse_move(node + offset(0.0, -60.0), None, Modifiers::none());
+    assert!(!shown(bench.cx, "graph-readout"));
+
+    // And so is the zoom.
+    bench.wheel(bench.frame().at((log_freq(1000.0), 0.0)), 3.0);
+    let zoom = bounds(bench.cx, "graph-zoom");
+    assert!(holds(plot, zoom), "{plot:?} {zoom:?}");
+}
+
+#[gpui::test]
+fn the_way_into_the_tour_goes_once_it_was_seen(cx: &mut TestAppContext) {
+    let bench = bench(cx, Session::sample());
+    let (line, tour) = (
+        bounds(bench.cx, "graph-readout"),
+        bounds(bench.cx, "graph-tour"),
+    );
+    // In the line under the plot, not on the curve.
+    assert!(holds(line, tour), "{line:?} {tour:?}");
+    bench.cx.update(|_, cx| {
+        bench.app.update(cx, |session| {
+            session.model.update_prefs(|prefs| prefs.tour_seen = true);
+        });
+    });
+    bench.cx.run_until_parked();
+    assert!(!shown(bench.cx, "graph-tour"));
 }
 
 #[test]

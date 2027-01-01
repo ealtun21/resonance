@@ -1,8 +1,7 @@
-//! The Equalize page. The composition is final; the band editor, the chip strip, the
-//! reference controls and the Simple view are placeholders until their packages land.
+//! The Equalize page. Advanced mode: the reference controls in a bar, the graph, and the
+//! bands in a table beside it, or under it in a narrow window.
 
-pub(crate) mod band_editor;
-pub(crate) mod band_strip;
+pub(crate) mod band_table;
 pub(crate) mod graph;
 pub(crate) mod reference;
 pub(crate) mod simple;
@@ -18,14 +17,15 @@ use gpui::{
 use resonance_ipc::BandState;
 
 use crate::app::AppHandle;
-use crate::kit::{Card, Kicker};
+use crate::kit::Divider;
 use crate::model::Model;
 use crate::model::event::Changes;
 use crate::model::prefs::UiMode;
+use crate::pages::levels::Levels;
+use crate::pages::{HeightClass, WidthClass, WindowClass, page_frame};
 use crate::theme::ActiveTheme;
 
-use band_editor::BandEditor;
-use band_strip::BandStrip;
+use band_table::BandTable;
 use graph::Graph;
 use reference::ReferenceBar;
 use simple::Simple;
@@ -62,8 +62,8 @@ pub(crate) struct Equalize {
     focus: FocusHandle,
     graph: Entity<Graph>,
     reference: Entity<ReferenceBar>,
-    editor: Entity<BandEditor>,
-    strip: Entity<BandStrip>,
+    bands: Entity<BandTable>,
+    levels: Entity<Levels>,
     simple: Entity<Simple>,
     tour: Entity<Tour>,
 }
@@ -82,18 +82,19 @@ impl Equalize {
         })
         .detach();
         let tour = cx.new(|cx| Tour::new(app.clone(), window, cx));
+        let focus = cx.focus_handle();
         Self {
             selection: Selection::of(app.model(cx)),
             past_selections: VecDeque::new(),
-            focus: cx.focus_handle(),
+            levels: cx.new(|cx| Levels::new(app.clone(), Some(focus.clone()), cx)),
+            focus,
             graph: cx.new(|cx| Graph::new(app.clone(), tour.clone(), window, cx)),
             reference: cx.new(|cx| {
                 let mut bar = ReferenceBar::new(app.clone(), window, cx);
                 bar.show_to(tour.clone());
                 bar
             }),
-            editor: cx.new(|cx| BandEditor::new(app.clone(), window, cx)),
-            strip: cx.new(|cx| BandStrip::new(app.clone(), window, cx)),
+            bands: cx.new(|cx| BandTable::new(app.clone(), cx)),
             simple: cx.new(|cx| Simple::new(app.clone(), window, cx)),
             tour,
             app,
@@ -151,77 +152,62 @@ impl Equalize {
         });
     }
 
-    /// How many bands there are and how their phase is kept.
-    fn head_note(&self, cx: &App) -> String {
-        let Some(state) = self.app.model(cx).state() else {
-            return String::new();
-        };
-        let bands = match state.bands.len() {
-            1 => "1 band".to_owned(),
-            count => format!("{count} bands"),
-        };
-        let phase = if state.phase_mode_linear {
-            "linear phase"
-        } else {
-            "minimum phase"
-        };
-        format!("{bands} · {phase}")
-    }
-
-    /// The graph card with the band editor at its foot, then the chip strip. Each part
-    /// carries an anchor, so that the tour can point at it.
+    /// The reference controls in a bar, under it the graph, and the bands beside the graph or,
+    /// in a narrow window, under it. The tour can point at each: they carry an anchor.
     fn advanced(&self, window: &Window, cx: &App) -> impl IntoElement + use<> {
         let t = cx.theme();
+        let class = WindowClass::of(window, cx);
         let anchor = |part| tour::anchor(&self.tour, Anchor::Part(part));
-        let kicker = Kicker::new("Equalizer");
-        // The reference controls need the room of the note when there is little.
-        let narrow = window.viewport_size().width < t.size.column_min_w * 2.5;
-        let card = Card::new()
-            .kicker(if narrow {
-                kicker
-            } else {
-                kicker.note(self.head_note(cx))
-            })
-            .tall_head()
-            .head_right(self.reference.clone())
-            .flush()
+        // A low window has less to give to the space between the parts, and to the graph.
+        let (gap, graph_min) = match class.height {
+            HeightClass::Low => (t.space.s8, t.size.graph_low_h),
+            HeightClass::Regular | HeightClass::Tall => (t.space.s12, t.size.graph_min_h),
+        };
+        let graph = div()
+            .relative()
             .flex_1()
-            .min_h_0()
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.graph.clone())
-                    .child(anchor(Part::Graph)),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .border_t(t.size.border)
-                    .border_color(t.border)
-                    .child(self.editor.clone())
-                    .child(anchor(Part::Editor)),
-            );
-        div()
-            .size_full()
+            .min_w_0()
+            .min_h(graph_min)
+            .child(self.graph.clone())
+            .child(anchor(Part::Graph));
+        let bands = div()
+            .relative()
             .flex()
             .flex_col()
-            .gap(t.space.card_gap)
-            .px(t.space.card_x)
-            .py(t.space.card_y)
-            .child(card)
-            .child(
-                // A flex box: in a plain block the strip's negative inner margin would pull it up.
-                div()
-                    .relative()
+            .min_h_0()
+            .child(self.bands.clone())
+            .child(anchor(Part::Bands));
+        let body = match class.width {
+            WidthClass::Compact => div().flex().flex_col().gap(gap).child(graph).child(bands),
+            WidthClass::Regular | WidthClass::Wide => {
+                // What one watches while tuning by graph, where the window has the height.
+                let docked = window.viewport_size().height >= t.size.dock_min_h;
+                let panel = div()
                     .flex()
                     .flex_col()
                     .flex_none()
-                    .child(self.strip.clone())
-                    .child(anchor(Part::Chips)),
-            )
+                    .w(t.size.panel_w)
+                    .min_h_0()
+                    .child(bands.flex_1())
+                    .when(docked, |panel| {
+                        panel
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .py(t.space.s8)
+                                    .child(Divider::horizontal()),
+                            )
+                            .child(self.levels.clone())
+                    });
+                div().flex().gap(t.space.gutter).child(graph).child(panel)
+            }
+        };
+        page_frame(window, cx)
+            .flex()
+            .flex_col()
+            .gap(gap)
+            .child(div().flex().flex_none().child(self.reference.clone()))
+            .child(body.flex_1().min_h_0())
     }
 }
 

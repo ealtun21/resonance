@@ -1,6 +1,6 @@
-//! The reference controls in the head of the graph card: the overlay switch, the target,
-//! the measurement, the view options and Auto-EQ. What does not fit the head moves into
-//! an overflow menu.
+//! The reference controls in the bar over the graph: the overlay switch, the target, the
+//! measurement, the view options and, at the right end, Auto-EQ. What does not fit the bar
+//! moves into an overflow menu.
 
 use gpui::{
     AnyElement, App, AppContext, AvailableSpace, Context, Entity, IntoElement, Pixels, Render,
@@ -13,8 +13,8 @@ use crate::dialogs;
 use crate::dialogs::customize::Customizer;
 use crate::icons::Icon;
 use crate::kit::{
-    Align, Button, Dialog, DialogAction, IconButton, Kicker, Menu, MenuItem, Pill, Popover,
-    PopoverState, Select, SelectItem, TextInput, TextInputState, dialog, with_tooltip,
+    Align, Button, Dialog, DialogAction, Divider, IconButton, Kicker, Menu, MenuItem, Pill,
+    Popover, PopoverState, Select, SelectItem, TextInput, TextInputState, dialog, with_tooltip,
 };
 use crate::model::browser::Purpose;
 use crate::model::event::Changes;
@@ -330,7 +330,8 @@ impl ReferenceBar {
             let button = IconButton::new("chip", Icon::Headphones, tooltip).bordered();
             Menu::new("measurement", button)
         } else {
-            let chip = Pill::new("chip", label, false)
+            // It opens a menu: a button, where a pill would say on or off.
+            let chip = Button::new("chip", label)
                 .icon(Icon::Headphones)
                 .trailing_icon(Icon::CaretDown)
                 .tooltip(tooltip);
@@ -375,17 +376,14 @@ impl ReferenceBar {
     fn face(&self, control: Control, cx: &App) -> AnyElement {
         let session = self.app.read(cx);
         match control {
-            Control::Customize => Pill::new(
-                "customize",
-                "Customize",
-                self.customizing.read(cx).is_open(),
-            )
-            .icon(Icon::SlidersHorizontal)
-            .tooltip(
-                "Shape the selected target: tilt + bass / ear-gain / treble shelves \
-                 (stacks on any target)",
-            )
-            .into_any_element(),
+            Control::Customize => Button::new("customize", "Customize")
+                .icon(Icon::SlidersHorizontal)
+                .tooltip(
+                    "Shape the selected target: tilt + bass / ear-gain / treble shelves \
+                     (stacks on any target)",
+                )
+                .when(self.customizing.read(cx).is_open(), Button::primary)
+                .into_any_element(),
             Control::Manage => {
                 let open = show(&self.app, dialogs::manage_targets::open);
                 IconButton::new(
@@ -399,14 +397,10 @@ impl ReferenceBar {
             }
             Control::Channel => {
                 let cycle = change(&self.app, |session| session.reference_mut().cycle_channel());
-                Pill::new(
-                    "channel",
-                    channel_label(session.reference().channel()),
-                    false,
-                )
-                .tooltip("Measurement channel: cycle L+R average / Left / Right")
-                .on_change(move |_, window, cx| cycle(window, cx))
-                .into_any_element()
+                Button::new("channel", channel_label(session.reference().channel()))
+                    .tooltip("Measurement channel: cycle L+R average / Left / Right")
+                    .on_click(move |_, window, cx| cycle(window, cx))
+                    .into_any_element()
             }
             Control::Raw => self
                 .switch(
@@ -542,14 +536,14 @@ impl ReferenceBar {
         }
     }
 
-    /// The row for a head with `available` free width.
+    /// The row for a bar of `available` width: the controls from the left, Auto-EQ at the
+    /// right end.
     fn row(&self, available: Pixels, window: &mut Window, cx: &mut App) -> AnyElement {
         let t = cx.theme().clone();
         let gap = t.space.s6;
         let row = div()
             .flex()
             .items_center()
-            .justify_end()
             .gap(gap)
             .w(available)
             .h(t.size.icon_button);
@@ -561,6 +555,7 @@ impl ReferenceBar {
                 .child(self.master(cx))
                 .children(self.tour_anchor());
             return row
+                .child(button)
                 .child(
                     div()
                         .min_w_0()
@@ -568,7 +563,6 @@ impl ReferenceBar {
                         .text_spec(t.role(TextRole::Caption))
                         .child(OFF_HINT),
                 )
-                .child(button)
                 .into_any_element();
         }
         let reference = self.app.read(cx).reference();
@@ -584,20 +578,32 @@ impl ReferenceBar {
                 Control::Channel => stereo,
             })
             .collect();
-        let master = width_of(self.master(cx), window, cx) + gap;
+        // A line before the measurement and one before the options of its view.
+        let line = || Divider::vertical().into_any_element();
+        let line_w = width_of(line(), window, cx) + gap;
+        let lines = line_w * if measured { 2.0 } else { 1.0 };
+        let master = width_of(self.master(cx), window, cx) + gap + lines;
         let overflow_w = t.size.icon_button + gap;
-        // The first step at which the parts that stay leave the target enough room.
+        let auto_eq = width_of(self.face(Control::AutoEq, cx), window, cx) + gap;
+        let mut fits = |squeeze: Squeeze, beside: Pixels| {
+            // With "Target · " in front the name needs more.
+            let target = if squeeze == Squeeze::None {
+                t.size.menu_min_w
+            } else {
+                t.size.vtrack_h
+            };
+            let chip = width_of(self.measurement(squeeze, cx), window, cx);
+            master + target + chip + gap + overflow_w - gap + beside <= available
+        };
+        // The first step at which the parts that stay leave the target enough room: with
+        // Auto-EQ at the end of the bar if that can be, since a shorter name says as much.
         let squeeze = Squeeze::ALL
             .into_iter()
-            .find(|&squeeze| {
-                // With "Target · " in front the name needs more.
-                let target = if squeeze == Squeeze::None {
-                    t.size.menu_min_w
-                } else {
-                    t.size.vtrack_h
-                };
-                let chip = width_of(self.measurement(squeeze, cx), window, cx);
-                master + target + chip + gap + overflow_w - gap <= available
+            .find(|&squeeze| fits(squeeze, auto_eq))
+            .or_else(|| {
+                Squeeze::ALL
+                    .into_iter()
+                    .find(|&squeeze| fits(squeeze, Pixels::ZERO))
             })
             .unwrap_or(Squeeze::Icon);
         let mut fixed = master;
@@ -628,6 +634,7 @@ impl ReferenceBar {
         let controls = div()
             .relative()
             .flex()
+            .flex_1()
             .items_center()
             .min_w_0()
             .gap(gap)
@@ -636,13 +643,16 @@ impl ReferenceBar {
             .child(self.target(squeeze, cx))
             .children(inline(Control::Customize))
             .children(inline(Control::Manage))
+            .child(line())
             .child(self.measurement(squeeze, cx))
             .children(inline(Control::Channel))
+            .children(measured.then(line))
             .children(inline(Control::Raw))
             .children(inline(Control::Bounds))
             .children(inline(Control::Normalize))
-            .children(inline(Control::AutoEq))
             .children(overflow)
+            .child(div().flex_1())
+            .children(inline(Control::AutoEq))
             .children(self.tour_anchor());
         row.child(controls).into_any_element()
     }
@@ -805,6 +815,35 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_controls_start_the_bar_and_auto_eq_ends_it(cx: &mut TestAppContext) {
+        let (app, _bar, cx) = testing::open(cx, measured(), ReferenceBar::new);
+        for width in [2000.0, 900.0] {
+            cx.simulate_resize(size(px(width), px(700.0)));
+            let bar = testing::bounds(cx, "equalize-reference");
+            let (master, auto_eq) = (
+                testing::bounds(cx, "ref-master"),
+                testing::bounds(cx, "ref-auto-eq"),
+            );
+            assert_eq!(master.left(), bar.left(), "{width}");
+            assert_eq!(auto_eq.right(), bar.right(), "{width}");
+            // Everything else follows the switch, in its order.
+            let measurement = testing::bounds(cx, "ref-measurement");
+            assert!(master.right() < testing::bounds(cx, "ref-target").left());
+            assert!(measurement.right() < auto_eq.left(), "{width}");
+        }
+        // Off, the switch stays where it was and says what it is for.
+        let on = testing::bounds(cx, "ref-master");
+        cx.update(|_, cx| {
+            app.update(cx, |session| {
+                session.reference_mut().toggle(RefOption::Enabled);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(testing::bounds(cx, "ref-master"), on);
+        assert!(!testing::shown(cx, "ref-auto-eq"));
+    }
+
+    #[gpui::test]
     fn a_measurement_brings_its_view_pills(cx: &mut TestAppContext) {
         let (app, _bar, cx) = testing::open(cx, measured(), ReferenceBar::new);
         cx.simulate_resize(size(px(2000.0), px(700.0)));
@@ -849,6 +888,20 @@ mod tests {
         assert!(testing::shown(cx, "ref-overflow"));
         assert!(testing::shown(cx, "ref-measurement"));
         assert!(!testing::shown(cx, "ref-normalize"));
+    }
+
+    #[gpui::test]
+    fn the_names_give_way_before_auto_eq_leaves(cx: &mut TestAppContext) {
+        let (_app, _bar, cx) = testing::open(cx, measured(), ReferenceBar::new);
+        // The page of the smallest window: the least width the bar ever has.
+        cx.simulate_resize(size(px(624.0), px(400.0)));
+        assert!(testing::shown(cx, "ref-overflow") && testing::shown(cx, "ref-auto-eq"));
+        let (bar, auto_eq) = (
+            testing::bounds(cx, "equalize-reference"),
+            testing::bounds(cx, "ref-auto-eq"),
+        );
+        assert_eq!(auto_eq.right(), bar.right());
+        assert!(testing::bounds(cx, "ref-overflow").right() < auto_eq.left());
     }
 
     #[gpui::test]
