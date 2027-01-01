@@ -177,13 +177,11 @@ async fn dispatch_inner(cmd: Command, state: &SharedState) -> Response {
         }
         Command::LoadPreset { path } => handle_load_preset(state, path).await,
         Command::ImportPreset { path, name } => handle_import_preset(path, name).await,
-        Command::RenameProfile { from, to } => {
-            result_to_response(config::rename_profile(&from, &to))
-        }
+        Command::RenameProfile { from, to } => handle_rename_profile(state, &from, &to),
         Command::ListPresets { dir } => Response::PresetList(list_presets(dir.as_deref())),
         Command::SaveProfile { name } => handle_save_profile(state, &name),
         Command::LoadProfile { name } => handle_load_profile(state, &name),
-        Command::DeleteProfile { name } => result_to_response(config::delete_profile(&name)),
+        Command::DeleteProfile { name } => handle_delete_profile(state, &name),
         Command::DuplicateProfile { from, to } => handle_duplicate_profile(&from, &to),
         Command::ExportProfileNamed { name, path } => handle_export_profile_named(&name, &path),
         Command::ListProfiles => Response::PresetList(config::list_profiles()),
@@ -1077,6 +1075,32 @@ fn handle_apply_state(
     Response::Ok
 }
 
+/// Rename a profile. The current profile keeps being the current one under
+/// its new name.
+fn handle_rename_profile(state: &SharedState, from: &str, to: &str) -> Response {
+    let renamed = config::rename_profile(from, to);
+    if renamed.is_ok() {
+        let mut inner = state.lock();
+        if inner.current_preset.as_deref() == Some(config::stored_name(from).as_str()) {
+            inner.current_preset = Some(config::stored_name(to));
+        }
+    }
+    result_to_response(renamed)
+}
+
+/// Delete a profile. The sound stays as it is, but it no longer has the name
+/// of a profile that is gone.
+fn handle_delete_profile(state: &SharedState, name: &str) -> Response {
+    let deleted = config::delete_profile(name);
+    if deleted.is_ok() {
+        let mut inner = state.lock();
+        if inner.current_preset.as_deref() == Some(config::stored_name(name).as_str()) {
+            inner.current_preset = None;
+        }
+    }
+    result_to_response(deleted)
+}
+
 /// Reset to a flat chain (no EQ, 0 dB preamp, all effects off) and clear the
 /// current-preset marker.
 fn handle_reset(state: &SharedState) -> Response {
@@ -1550,6 +1574,22 @@ pub(crate) mod tests {
         };
         ok(map_active).await;
         assert_eq!(named().as_deref(), Some("Late Night"));
+
+        // Renaming another profile changes nothing; renaming this one is followed.
+        let rename = |from: &str, to: &str| Command::RenameProfile {
+            from: from.into(),
+            to: to.into(),
+        };
+        ok(rename("rock_pop", "Rock")).await;
+        assert_eq!(named().as_deref(), Some("Late Night"));
+        ok(rename("Late Night", "Evening")).await;
+        assert_eq!(named().as_deref(), Some("Evening"));
+        // A profile that is gone is not the current one any more.
+        let delete = |name: &str| Command::DeleteProfile { name: name.into() };
+        ok(delete("Rock")).await;
+        assert_eq!(named().as_deref(), Some("Evening"));
+        ok(delete("Evening")).await;
+        assert_eq!(named(), None);
     }
 
     // ── Convolution end-to-end (real WAV file → dispatch → chain) ──────────
