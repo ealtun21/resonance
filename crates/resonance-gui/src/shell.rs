@@ -167,6 +167,8 @@ pub(crate) struct Shell {
     tab_start: TabStart,
     /// The error that is on screen as a toast, so that it is shown once.
     toasted: Option<String>,
+    /// Whether the current output's missing set-up was pointed out already.
+    setup_toasted: bool,
 }
 
 impl Shell {
@@ -192,6 +194,7 @@ impl Shell {
             }
             if changes.contains(Changes::STATUS) {
                 this.toast_error(cx);
+                this.toast_setup(cx);
             }
         })
         .detach();
@@ -223,6 +226,7 @@ impl Shell {
             own: Vec::new(),
             tab_start: TabStart::default(),
             toasted: None,
+            setup_toasted: false,
             app,
         };
         shell.focus_page(window, cx);
@@ -473,6 +477,17 @@ impl Shell {
         }
         self.opened(Own::Quit, cx);
         false
+    }
+
+    /// The hint in the status bar is easy to miss, and the sound is not the one on screen:
+    /// point at it once for each output that needs its set-up.
+    fn toast_setup(&mut self, cx: &mut Context<Self>) {
+        let needed = self.app.model(cx).output_setup().is_some();
+        if needed && !self.setup_toasted {
+            let text = "This output plays without the equalizer until it is set up";
+            dialog::toast(text, ToastTone::Warn, cx);
+        }
+        self.setup_toasted = needed;
     }
 
     /// An error is easy to miss in the status bar, and a dialog may cover that: show it

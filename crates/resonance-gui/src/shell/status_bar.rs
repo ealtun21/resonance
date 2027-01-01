@@ -6,11 +6,12 @@ use gpui::{Context, Div, Hsla, IntoElement, Render, Task, Window, div, prelude::
 
 use crate::app::{AppHandle, Meters};
 use crate::icons::{Icon, icon};
+use crate::kit::Button;
 use crate::model::event::Changes;
 use crate::model::prefs::UiMode;
-use crate::model::{Connection, StatusKind, format, labels};
+use crate::model::{Connection, OutputSetup, StatusKind, format, labels};
 use crate::pages::levels::{clip_text, fit_button};
-use crate::theme::{ActiveTheme, TextRole, TextStyleExt};
+use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt};
 
 /// DSP load from which the figure is drawn as a warning, and as too much.
 const LOAD_HIGH: f32 = 0.5;
@@ -18,6 +19,8 @@ const LOAD_TOO_HIGH: f32 = 0.8;
 /// The figures change this often at the most: faster ones cannot be read, and each change
 /// redraws the window. The clip light does not wait.
 const FIGURES_EVERY: Duration = Duration::from_millis(250);
+const SETUP_HELP: &str = "This playback device was added after Resonance was installed. Setting it up needs \
+     administrator rights: Windows asks for them. The sound cuts out for a moment.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Load {
@@ -288,6 +291,48 @@ impl Render for StatusBar {
                         .child(fit_button(&self.app, risk)),
                 )
         });
+        // An output Windows plays without the equalizer comes first: until it is set up,
+        // nothing of the sound as shown reaches it.
+        let setup = model.output_setup().map(|setup| {
+            let app = self.app.clone();
+            let button = Button::new(
+                "set-up-output",
+                if setup == OutputSetup::Needed {
+                    "Set up…"
+                } else {
+                    "Setting up…"
+                },
+            )
+            .text()
+            .size(ControlSize::H28)
+            .tooltip(SETUP_HELP)
+            .on_click(move |_, _, cx| app.update(cx, |session| session.model.set_up_output()));
+            div()
+                .debug_selector(|| "setup-hint".into())
+                .flex()
+                .min_w_0()
+                .items_center()
+                .gap(t.space.s4)
+                .child(warning())
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(t.text)
+                        .child("The equalizer is not set up for this output"),
+                )
+                .child(
+                    // As high as the bar, like the way out of the clip hint.
+                    div()
+                        .flex_none()
+                        .debug_selector(|| "set-up-output".into())
+                        .child(if setup == OutputSetup::Needed {
+                            button
+                        } else {
+                            button.disabled()
+                        }),
+                )
+        });
         let lamp = live.then(|| {
             let (lamp, color) = if readout.clipping {
                 ("CLIP", t.cut)
@@ -311,7 +356,7 @@ impl Render for StatusBar {
             .children(segments)
             .child(div().flex_1())
             .children(message)
-            .children(risk)
+            .children(setup.or(risk))
             .children(lamp)
     }
 }

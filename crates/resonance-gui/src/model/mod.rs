@@ -46,6 +46,12 @@ const STATUS_TTL: Duration = Duration::from_secs(4);
 const CLIP_HOLD: Duration = Duration::from_millis(250);
 /// Writes of `gui.toml` wait this long, so a window resize is one write.
 const PREFS_DELAY: Duration = Duration::from_millis(500);
+/// How often the current output is checked for still needing its set-up.
+const OUTPUT_CHECK_EVERY: Duration = Duration::from_secs(2);
+/// After the user allowed a set-up, it has this long before the button comes back.
+const OUTPUT_SETUP_TIME: Duration = Duration::from_secs(30);
+/// What Windows reports when the user declines its question (`ERROR_CANCELLED`).
+const PROMPT_DECLINED: i32 = 1223;
 const NOT_CONNECTED: &str = "Not connected to the daemon";
 const TEST_RUNNING: &str = "Finish or stop the listening test first";
 
@@ -56,6 +62,17 @@ pub(crate) struct Live {
     view: DaemonState,
     /// Encoded `view`, to notice real changes cheaply.
     print: Option<Vec<u8>>,
+}
+
+/// Where the set-up of the current output stands, while it is needed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutputSetup {
+    Needed,
+    /// Windows is asking the user.
+    Asked,
+    /// The user allowed it and Windows runs it; the button comes back at this time if the
+    /// output still needs it then.
+    Running(Instant),
 }
 
 pub(crate) enum Connection {
@@ -249,6 +266,12 @@ pub(crate) struct Model {
     tray: TrayConfig,
     /// Tray settings the service thread has not written yet.
     tray_saves: usize,
+    /// The Windows endpoint of the current output while it still lacks the equalizer.
+    unattached: Option<String>,
+    output_checked: Option<Instant>,
+    output_setup: OutputSetup,
+    /// Finds [`Self::unattached`]; a field so that tests can play a Windows with such an output.
+    pub(crate) output_probe: fn(&str) -> Option<String>,
 
     selected: usize,
     lock: Option<AxisLock>,
@@ -346,6 +369,10 @@ impl Model {
             service_failure: None,
             tray: TrayConfig::default(),
             tray_saves: 0,
+            unattached: None,
+            output_checked: None,
+            output_setup: OutputSetup::Needed,
+            output_probe: service::endpoint_to_set_up,
             selected: 0,
             lock: None,
             history: History::default(),
@@ -402,6 +429,12 @@ impl Model {
         Instant::now() + self.skew
     }
 
+    /// Let time pass, for a test outside this module.
+    #[cfg(test)]
+    pub(crate) fn wait(&mut self, time: Duration) {
+        self.skew += time;
+    }
+
     // ── Events and time ──────────────────────────────────────────────────────
 
     /// Take in one background event; returns what to re-render.
@@ -437,7 +470,32 @@ impl Model {
         if self.prefs_due.is_some_and(|due| now >= due) {
             self.flush_prefs();
         }
+        self.check_output(now);
         self.take_changes()
+    }
+
+    /// Look again whether the current output still has to be set up, when that is due.
+    fn check_output(&mut self, now: Instant) {
+        if matches!(self.output_setup, OutputSetup::Running(until) if now >= until) {
+            self.output_setup = OutputSetup::Needed;
+            self.changes |= Changes::STATUS;
+        }
+        let due = self
+            .output_checked
+            .is_none_or(|at| now.saturating_duration_since(at) >= OUTPUT_CHECK_EVERY);
+        if !due {
+            return;
+        }
+        self.output_checked = Some(now);
+        let output = self
+            .state()
+            .and_then(|state| state.active_output.as_deref());
+        let found = output.and_then(self.output_probe);
+        if found != self.unattached {
+            self.unattached = found;
+            self.output_setup = OutputSetup::Needed;
+            self.changes |= Changes::STATUS;
+        }
     }
 
     /// What user actions changed since the last call.
@@ -629,6 +687,19 @@ impl Model {
                 if let Err(e) = result {
                     self.fail("Could not save the tray settings", &e);
                 }
+            }
+            ServiceEvent::OutputSetUp(result) => {
+                self.output_setup = OutputSetup::Needed;
+                match result {
+                    Ok(()) => {
+                        self.output_setup = OutputSetup::Running(self.now() + OUTPUT_SETUP_TIME);
+                        self.say("Setting up the output: the sound cuts out for a moment");
+                    }
+                    // Declining is an answer, not a failure.
+                    Err(e) if e.raw_os_error() == Some(PROMPT_DECLINED) => {}
+                    Err(e) => self.fail("Could not set up the output", &e),
+                }
+                self.changes |= Changes::STATUS;
             }
         }
         self.changes |= Changes::SERVICE;

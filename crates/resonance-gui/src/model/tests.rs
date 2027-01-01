@@ -2413,6 +2413,63 @@ fn one_service_action_runs_at_a_time() {
 }
 
 #[test]
+fn an_output_without_the_equalizer_is_set_up_when_the_user_asks() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.model.output_setup(), None);
+    // A Windows whose current output was added after the install.
+    rig.model.output_probe = |id| Some(format!("{{endpoint of {id}}}"));
+    rig.wait(2000);
+    assert!(rig.model.tick().contains(Changes::STATUS));
+    assert_eq!(rig.model.output_setup(), Some(OutputSetup::Needed));
+
+    // One question at a time.
+    rig.model.set_up_output();
+    rig.model.set_up_output();
+    let queued: Vec<_> = rig.workers.service.try_iter().collect();
+    let endpoint = "{endpoint of alsa_output.usb-D1}".to_owned();
+    assert_eq!(queued, [ServiceRequest::SetUpOutput(endpoint)]);
+    assert_eq!(rig.model.output_setup(), Some(OutputSetup::Asked));
+
+    // Declining is an answer: the button is back and nothing is reported as failed.
+    let declined = io::Error::from_raw_os_error(PROMPT_DECLINED);
+    rig.model
+        .apply_event(AppEvent::Service(ServiceEvent::OutputSetUp(Err(declined))));
+    assert_eq!(rig.model.output_setup(), Some(OutputSetup::Needed));
+    assert_eq!(rig.text(), "", "nothing was said");
+
+    // Anything else is said.
+    rig.model.set_up_output();
+    let failed = ServiceEvent::OutputSetUp(Err(io::Error::other("no script")));
+    rig.model.apply_event(AppEvent::Service(failed));
+    assert_eq!(rig.text(), "Could not set up the output: no script");
+    assert_eq!(rig.model.output_setup(), Some(OutputSetup::Needed));
+
+    // Allowed: the button rests while Windows works, and comes back if that changed nothing.
+    rig.model.set_up_output();
+    rig.model
+        .apply_event(AppEvent::Service(ServiceEvent::OutputSetUp(Ok(()))));
+    assert!(matches!(
+        rig.model.output_setup(),
+        Some(OutputSetup::Running(_))
+    ));
+    rig.model.set_up_output();
+    assert_eq!(
+        rig.workers.service.try_iter().count(),
+        2,
+        "the two asked for above"
+    );
+    rig.wait(31_000);
+    rig.model.tick();
+    assert_eq!(rig.model.output_setup(), Some(OutputSetup::Needed));
+
+    // Set up: the next look finds nothing to do.
+    rig.model.output_probe = |_| None;
+    rig.wait(2000);
+    rig.model.tick();
+    assert_eq!(rig.model.output_setup(), None);
+}
+
+#[test]
 fn a_failed_start_is_remembered_until_the_daemon_answers() {
     let mut rig = Rig::offline();
     let failed = ServiceEvent::Finished {

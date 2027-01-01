@@ -12,7 +12,6 @@ use gpui::{
 use super::{Opened, Shell};
 use crate::app::AppHandle;
 use crate::kit::{Dialog, DialogAction, dialog};
-use crate::model::Model;
 use crate::model::browser::Purpose;
 use crate::model::demo;
 use crate::model::event::AppEvent;
@@ -21,6 +20,7 @@ use crate::model::prefs::{Page, UiMode, WindowSize};
 use crate::model::service::{ServiceAction, ServiceEvent};
 use crate::model::session::Session;
 use crate::model::worker::{DaemonEvent, Op, OpOutput};
+use crate::model::{Model, OutputSetup};
 use crate::testing::{self, bounds, click, press, shown};
 use crate::theme::ActiveTheme;
 use resonance_ipc::{AbSlot, DaemonState};
@@ -589,6 +589,36 @@ fn the_lamp_and_the_levels_go_with_the_connection(cx: &mut TestAppContext) {
     click(cx, "profile");
     cx.run_until_parked();
     assert!(shown(cx, "open-menu"));
+}
+
+#[gpui::test]
+fn an_output_without_the_equalizer_gets_a_hint_with_the_way_out(cx: &mut TestAppContext) {
+    let (app, shell, cx) = shell(cx, Session::sample());
+    assert!(!shown(cx, "setup-hint"));
+    cx.update(|_, cx| {
+        app.update(cx, |session| {
+            session.model.output_probe = |_| Some("{0f1e}".to_owned());
+            session.model.wait(std::time::Duration::from_secs(2));
+            session.tick();
+            // It comes before the clip hint: nothing of this sound reaches the output yet.
+            session.model.set_preamp(6.0);
+        });
+    });
+    cx.run_until_parked();
+    assert!(shown(cx, "setup-hint") && !shown(cx, "clip-hint"));
+    // Pointed at once, above the hint.
+    assert_eq!(cx.read(|cx| shell.read(cx).dialogs.read(cx).toasts()), 1);
+    assert_eq!(
+        bounds(cx, "set-up-output").size.height,
+        bounds(cx, "status-bar").size.height
+    );
+    click(cx, "set-up-output");
+    assert_eq!(
+        cx.read(|cx| app.model(cx).output_setup()),
+        Some(OutputSetup::Asked)
+    );
+    assert!(shown(cx, "setup-hint"), "until Windows has done it");
+    assert_eq!(cx.read(|cx| shell.read(cx).dialogs.read(cx).toasts()), 1);
 }
 
 #[gpui::test]

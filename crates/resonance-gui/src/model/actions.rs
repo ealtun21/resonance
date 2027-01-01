@@ -7,7 +7,7 @@ use super::profiles::{IrRef, Phase};
 use super::service::{ServiceAction, ServiceManager, ServiceRequest, Watch};
 use super::undo::{Dial, Edit, Snapshot};
 use super::worker::{Op, Request};
-use super::{Changes, Model, Source};
+use super::{Changes, Model, OutputSetup, Source};
 use resonance_ipc::tray::TrayConfig;
 use resonance_ipc::{
     AuditionMode, BandAudition, BandDynamics, BandScope, BandState, BandType, ChannelMask, Command,
@@ -716,9 +716,28 @@ impl Model {
         }
     }
 
+    /// Where the set-up of the current output stands; `None` when it needs none (Windows: a
+    /// playback device added after the install plays without the equalizer until it is set up).
+    pub(crate) fn output_setup(&self) -> Option<OutputSetup> {
+        self.unattached.as_ref().map(|_| self.output_setup)
+    }
+
+    /// Have the equalizer attached to the current output. Windows asks the user first.
+    pub(crate) fn set_up_output(&mut self) {
+        if self.output_setup != OutputSetup::Needed {
+            return;
+        }
+        if let Some(endpoint) = self.unattached.clone() {
+            self.output_setup = OutputSetup::Asked;
+            self.changes |= Changes::STATUS;
+            self.request_service(ServiceRequest::SetUpOutput(endpoint));
+        }
+    }
+
     fn request_service(&mut self, request: ServiceRequest) {
         if self.service_requests.send(request).is_err() {
             self.service_busy = None;
+            self.output_setup = OutputSetup::Needed;
             self.say_error("The service thread has stopped: restart Resonance");
         }
     }

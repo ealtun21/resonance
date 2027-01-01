@@ -137,6 +137,8 @@ pub(crate) enum ServiceRequest {
     Run(ServiceAction),
     SaveTray(TrayConfig),
     Watch(Watch),
+    /// Attach the equalizer to this Windows playback endpoint. Windows asks the user first.
+    SetUpOutput(String),
     /// Everything queued before this has been dealt with.
     Flush(Flushed),
 }
@@ -164,6 +166,9 @@ pub(crate) enum ServiceEvent {
     TraySaved(io::Result<()>),
     /// The start the app makes at launch is over.
     LaunchStarted(io::Result<()>),
+    /// The user answered Windows' question about setting up an output: it runs now, or why
+    /// it does not.
+    OutputSetUp(io::Result<()>),
 }
 
 /// The system calls, separated so tests never touch the real service.
@@ -171,6 +176,29 @@ pub(crate) trait Backend {
     fn run(&mut self, action: ServiceAction) -> io::Result<()>;
     fn snapshot(&mut self) -> ServiceSnapshot;
     fn save_tray(&mut self, config: &TrayConfig) -> io::Result<()>;
+    fn set_up_output(&mut self, endpoint: &str) -> io::Result<()>;
+}
+
+/// The endpoint of output `id` while it still has to be set up. On Windows a playback device
+/// that was added after the install does not carry the equalizer, and attaching it takes
+/// administrator rights, which the daemon does not have.
+#[cfg(target_os = "windows")]
+pub(crate) fn endpoint_to_set_up(id: &str) -> Option<String> {
+    resonance_ipc::apo_attach::unattached_endpoint(id).map(str::to_owned)
+}
+
+/// Only Windows has outputs that need setting up.
+#[cfg(not(target_os = "windows"))]
+pub(crate) const fn endpoint_to_set_up(_id: &str) -> Option<String> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+use resonance_ipc::apo_attach::attach_elevated as set_up_endpoint;
+
+#[cfg(not(target_os = "windows"))]
+fn set_up_endpoint(_endpoint: &str) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -252,6 +280,10 @@ impl Backend for System {
     fn save_tray(&mut self, config: &TrayConfig) -> io::Result<()> {
         config.save()
     }
+
+    fn set_up_output(&mut self, endpoint: &str) -> io::Result<()> {
+        set_up_endpoint(endpoint)
+    }
 }
 
 pub(crate) fn spawn(
@@ -302,6 +334,9 @@ fn run(
             }
             Ok(ServiceRequest::SaveTray(config)) => {
                 Some(ServiceEvent::TraySaved(backend.save_tray(&config)))
+            }
+            Ok(ServiceRequest::SetUpOutput(endpoint)) => {
+                Some(ServiceEvent::OutputSetUp(backend.set_up_output(&endpoint)))
             }
             Ok(ServiceRequest::Flush(_)) => None,
             Err(RecvTimeoutError::Timeout) => {
@@ -367,6 +402,14 @@ mod tests {
         fn save_tray(&mut self, _: &TrayConfig) -> io::Result<()> {
             Err(io::Error::other("read-only"))
         }
+
+        fn set_up_output(&mut self, endpoint: &str) -> io::Result<()> {
+            if endpoint == "{declined}" {
+                Err(io::Error::other("declined"))
+            } else {
+                Ok(())
+            }
+        }
     }
 
     #[test]
@@ -407,6 +450,26 @@ mod tests {
                 "read-only"
             ]
         );
+    }
+
+    #[test]
+    fn an_output_is_set_up_by_the_backend_and_the_answer_comes_back() {
+        let (requests, queue) = mpsc::channel();
+        let (events, seen) = async_channel::unbounded();
+        for endpoint in ["{0f1e}", "{declined}"] {
+            requests
+                .send(ServiceRequest::SetUpOutput(endpoint.to_owned()))
+                .unwrap();
+        }
+        drop(requests);
+        run(Fake::default(), &queue, &events, Duration::from_secs(60));
+        let answers: Vec<_> = std::iter::from_fn(|| seen.try_recv().ok())
+            .filter_map(|event| match event {
+                AppEvent::Service(ServiceEvent::OutputSetUp(result)) => Some(result.is_ok()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answers, [true, false]);
     }
 
     #[test]
