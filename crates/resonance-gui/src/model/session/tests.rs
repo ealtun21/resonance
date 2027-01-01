@@ -564,6 +564,103 @@ fn a_preamp_from_the_user_or_a_profile_is_never_raised() {
     near(preamp(&session), boosted);
 }
 
+/// Connected in the given mode to a band of +12 dB with a preamp of -4 dB.
+fn hot(mode: UiMode) -> Session {
+    let mut session = connected();
+    session.set_mode(mode);
+    session.connect(hot_state(None));
+    session.requests();
+    session
+}
+
+fn hot_state(profile: Option<&str>) -> DaemonState {
+    DaemonState {
+        preamp_db: -4.0,
+        bands: vec![ToneSlot::Voice.band(12.0)],
+        effects: EffectsState::default(),
+        current_preset: profile.map(str::to_owned),
+        ..demo::state()
+    }
+}
+
+#[test]
+fn a_sound_that_can_clip_is_named_with_the_preamp_that_fits() {
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} is not {b}");
+    for mode in [UiMode::Advanced, UiMode::Simple] {
+        let mut session = hot(mode);
+        let risk = session.clip_risk().expect("8 dB over");
+        near(risk.over_db, 8.0);
+        near(risk.preamp_db, -12.0);
+        // Nothing moves the preamp until the user says so.
+        session.settle();
+        assert!(session.commands().is_empty());
+        session.fit_preamp();
+        assert_eq!(
+            session.commands(),
+            [Command::SetPreamp { db: -12.0 }],
+            "{mode:?}"
+        );
+        assert_eq!(session.clip_risk(), None);
+        session.model.undo();
+        near(preamp(&session), -4.0);
+
+        // With the power off nothing plays that could clip.
+        session.model.set_power(Switch::Off);
+        assert_eq!(session.clip_risk(), None);
+    }
+    assert_eq!(flat(6.0).clip_risk().map(|risk| risk.preamp_db), Some(0.0));
+    assert_eq!(flat(0.0).clip_risk(), None);
+}
+
+/// Open `profile` from here; the daemon answers with the hot sound.
+fn open_hot(session: &mut Session, profile: &str) {
+    assert_eq!(session.model.load_profile(profile), Action::Started);
+    session.finish();
+    session.requests();
+    session.feed(AppEvent::Daemon(DaemonEvent::State(Box::new(hot_state(
+        Some(profile),
+    )))));
+}
+
+#[test]
+fn a_hot_profile_opened_in_simple_mode_is_turned_down_at_once() {
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} is not {b}");
+    let mut session = connected();
+    session.set_mode(UiMode::Simple);
+    open_hot(&mut session, "Late Night");
+    assert_eq!(session.commands(), [Command::SetPreamp { db: -12.0 }]);
+    near(preamp(&session), -12.0);
+    assert_eq!(
+        session.status_text(),
+        Some("Preamp lowered to \u{2212}12.0 dB to avoid clipping")
+    );
+    assert_eq!(session.clip_risk(), None);
+    // A quieter sound gets the profile's own preamp back, and no more.
+    session.set_tone(ToneSlot::Voice, 0.0, EditPhase::Commit);
+    near(preamp(&session), -4.0);
+    // Undoing the load undoes its turning down.
+    session.model.undo();
+    session.model.undo();
+    near(preamp(&session), demo::state().preamp_db);
+    assert!(!session.model.can_undo());
+}
+
+#[test]
+fn a_hot_profile_keeps_its_preamp_in_advanced_mode_and_when_loaded_elsewhere() {
+    let mut session = connected();
+    session.set_mode(UiMode::Advanced);
+    open_hot(&mut session, "Late Night");
+    assert!(session.commands().is_empty());
+    assert!(session.clip_risk().is_some());
+
+    let mut session = connected();
+    session.set_mode(UiMode::Simple);
+    session.connect(hot_state(Some("Late Night")));
+    session.settle();
+    assert!(session.commands().is_empty());
+    assert!(session.clip_risk().is_some());
+}
+
 #[test]
 fn effects_give_the_preamp_back_as_well() {
     let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} is not {b}");

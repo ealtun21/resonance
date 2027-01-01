@@ -17,6 +17,7 @@ use super::tone::{
     Variant,
 };
 use super::undo::{Dial, Edit, Label, Snapshot};
+use super::worker::DaemonEvent;
 use super::{Connection, Hold, Model};
 use async_channel::Sender as EventSender;
 use resonance_ipc::{BandState, Command, DaemonState, EffectsState, FxEffectId};
@@ -29,6 +30,16 @@ use std::time::{Duration, Instant};
 
 /// Two preamps this close are the same one: the guard works in steps of 0.1 dB.
 const SAME_PREAMP_DB: f64 = 0.005;
+
+/// A sound that can clip, as computed from its equalizer and effects. The lamp in the status
+/// bar tells what the daemon measured; this tells what the settings allow.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ClipRisk {
+    /// How far over full scale the loudest tone it can make of a full-scale signal is.
+    pub(crate) over_db: f64,
+    /// The preamp that brings that tone down to full scale.
+    pub(crate) preamp_db: f64,
+}
 
 const MODE_ENV: &str = "RESONANCE_MODE";
 const PAGE_ENV: &str = "RESONANCE_PAGE";
@@ -121,6 +132,8 @@ pub(crate) struct Session {
     /// The chain from before a test the connection was lost in. The daemon may still play
     /// the variant, or bring it back when it restarts.
     put_back: Option<Snapshot>,
+    /// A load asked for here whose sound the daemon has not reported yet.
+    opened: Option<u64>,
     /// The load whose measurement is on screen, and those of the loads undo can go back to.
     measured_load: u64,
     left_measurements: HashMap<u64, Option<MeasurementBundle>>,
@@ -179,6 +192,7 @@ impl Session {
             pending: Changes::NONE,
             test: None,
             put_back: None,
+            opened: None,
             measured_load: 0,
             left_measurements: HashMap::new(),
             profile_baseline: false,
@@ -254,6 +268,22 @@ impl Session {
 
     /// Take in one background event. [`Self::settle`] says what to re-render.
     pub(crate) fn apply_event(&mut self, event: AppEvent) {
+        let opened = matches!(
+            &event,
+            AppEvent::Daemon(DaemonEvent::OpDone { op, result: Ok(_), .. }) if op.loads_profile()
+        );
+        let heard = matches!(&event, AppEvent::Daemon(DaemonEvent::State(_)));
+        self.apply(event);
+        if opened {
+            self.opened = Some(self.model.load);
+        } else if heard && self.opened.take() == Some(self.model.load) {
+            // The first state after the load is its sound.
+            self.make_room_after_load();
+            self.absorb(Changes::NONE);
+        }
+    }
+
+    fn apply(&mut self, event: AppEvent) {
         let fresh = match event {
             AppEvent::Reference(event) => {
                 self.on_reference(event);
@@ -688,6 +718,53 @@ impl Session {
             }
             only => format!("{lowered}. {} can still clip", only.concat()),
         })
+    }
+
+    /// Whether the sound as shown can clip, while it plays: for the hint that is there in
+    /// both modes, whoever made the sound.
+    pub(crate) fn clip_risk(&self) -> Option<ClipRisk> {
+        let connection = self.model.connection();
+        let state = connection.state().filter(|state| state.enabled)?;
+        let (rate, channels) = (state.sample_rate, state.channels);
+        let peak = tone::peak_db(&state.bands, &state.effects, rate, channels);
+        let preamp_db = tone::under_peak(state.preamp_db, peak);
+        (connection.is_connected() && preamp_db < state.preamp_db).then_some(ClipRisk {
+            over_db: state.preamp_db + peak,
+            preamp_db,
+        })
+    }
+
+    /// Set the preamp to what [`Self::clip_risk`] asks for. The user chose it: it is their
+    /// own from here on, as if set by hand.
+    pub(crate) fn fit_preamp(&mut self) {
+        if let Some(ClipRisk { preamp_db: db, .. }) = self.clip_risk() {
+            self.model.room_from = None;
+            let expected = [Pending::Preamp(db)];
+            self.model.edit_with(
+                Edit::Dial(Dial::Preamp),
+                Command::SetPreamp { db },
+                expected,
+            );
+        }
+    }
+
+    /// Simple mode: a profile the user just opened is turned down at once if it could clip,
+    /// as the first move of a tone slider would do. Undoing the load takes it back as well.
+    // shortcut: only loads asked for here; one made elsewhere (another client, a device
+    // mapping) keeps its preamp and gets the hint in the status bar.
+    fn make_room_after_load(&mut self) {
+        let Some(state) = self.model.state() else {
+            return;
+        };
+        let (before_db, effects) = (state.preamp_db, state.effects.clone());
+        if let Some((db, Ordering::Less)) = self.room_for(&effects) {
+            self.model.touch();
+            self.model
+                .send_with(Command::SetPreamp { db }, [Pending::Preamp(db)]);
+            if let Some(note) = self.preamp_note(before_db) {
+                self.model.say(note);
+            }
+        }
     }
 
     // ── Effects ──────────────────────────────────────────────────────────────

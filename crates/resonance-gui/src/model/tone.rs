@@ -225,12 +225,16 @@ pub(crate) fn clear_of_clipping(
     sample_rate: f64,
     channels: usize,
 ) -> f64 {
-    let peak = peak_db(bands, effects, sample_rate, channels);
-    if preamp_db + peak <= PEAK_TOLERANCE_DB {
+    under_peak(preamp_db, peak_db(bands, effects, sample_rate, channels))
+}
+
+/// `preamp_db`, or as much less (in 0.1 dB steps) as keeps a gain of `peak_db` at full scale.
+pub(crate) fn under_peak(preamp_db: f64, peak_db: f64) -> f64 {
+    if preamp_db + peak_db <= PEAK_TOLERANCE_DB {
         preamp_db
     } else {
         // `+ 0.0` turns a negative zero into a plain one.
-        -((peak - PEAK_TOLERANCE_DB) * 10.0).ceil() / 10.0 + 0.0
+        -((peak_db - PEAK_TOLERANCE_DB) * 10.0).ceil() / 10.0 + 0.0
     }
 }
 

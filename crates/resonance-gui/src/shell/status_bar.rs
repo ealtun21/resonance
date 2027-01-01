@@ -5,10 +5,12 @@ use std::time::Duration;
 use gpui::{Context, Div, Hsla, IntoElement, Render, Task, Window, div, prelude::*};
 
 use crate::app::{AppHandle, Meters};
+use crate::kit::Button;
 use crate::model::event::Changes;
 use crate::model::prefs::UiMode;
+use crate::model::session::Session;
 use crate::model::{Connection, StatusKind, format, labels};
-use crate::theme::{ActiveTheme, TextRole, TextStyleExt};
+use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt};
 
 /// DSP load from which the figure is drawn as a warning, and as too much.
 const LOAD_HIGH: f32 = 0.5;
@@ -16,6 +18,8 @@ const LOAD_TOO_HIGH: f32 = 0.8;
 /// The figures change this often at the most: faster ones cannot be read, and each change
 /// redraws the window. The clip light does not wait.
 const FIGURES_EVERY: Duration = Duration::from_millis(250);
+const CLIP_HINT_HELP: &str = "The loudest tone the equalizer and the Bass and Surround effects \
+    can make of music at full level";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Load {
@@ -255,6 +259,39 @@ impl Render for StatusBar {
                 .text_color(color)
                 .child(text)
         });
+        // What the settings allow, next to what the lamp measured.
+        let risk = session.clip_risk().map(|risk| {
+            let app = self.app.clone();
+            // In a narrow bar the words give way; the button and the lamp stay.
+            div()
+                .debug_selector(|| "clip-hint".into())
+                .flex()
+                .min_w_0()
+                .items_center()
+                .gap(t.space.s5)
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(t.warn)
+                        .child(format!("Can clip by {:.1} dB", risk.over_db)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .debug_selector(|| "fit-preamp".into())
+                        .child(
+                            Button::new(
+                                "fit-preamp",
+                                format!("Set preamp to {}", format::gain(risk.preamp_db)),
+                            )
+                            .ghost()
+                            .size(ControlSize::H26)
+                            .tooltip(CLIP_HINT_HELP)
+                            .on_click(move |_, _, cx| app.update(cx, Session::fit_preamp)),
+                        ),
+                )
+        });
         let lamp = live.then(|| {
             let (lamp, color) = if readout.clipping {
                 ("CLIP", t.cut)
@@ -278,6 +315,7 @@ impl Render for StatusBar {
             .children(segments)
             .child(div().flex_1())
             .children(message)
+            .children(risk)
             .children(lamp)
     }
 }
