@@ -156,7 +156,9 @@ fn the_spectrum_is_smooth_between_its_columns() {
 
 #[test]
 fn region_names_make_room_for_each_other_and_never_overlap() {
-    // The regions of an 800 px plot, with the names' widths in the axis font.
+    // The regions of an 800 px plot, with the widths of their names.
+    let t = Tokens::default();
+    let gap = name_gap(&t);
     let width = [48.0, 48.0, 36.0, 36.0, 48.0, 60.0, 18.0];
     let mut left = 32.0;
     let spans = [129.0, 153.0, 140.0, 161.0, 47.0, 59.0, 80.0];
@@ -171,29 +173,33 @@ fn region_names_make_room_for_each_other_and_never_overlap() {
         .collect();
     let limits = (px(32.0), px(left));
     let check = |regions: &[(Pixels, Pixels, Pixels)], limits| {
-        let places = place_names(regions, limits, px(4.0));
+        let places = place_names(regions, limits, gap);
         let shown: Vec<_> = places
             .iter()
             .zip(regions)
             .filter_map(|(at, region)| at.map(|at| (at, at + region.2)))
             .collect();
+        // As far apart as the columns of a row, or two names read as one phrase.
         assert!(
             shown
                 .windows(2)
-                .all(|w| w[0].1 + px(4.0) <= w[1].0 + px(0.01))
+                .all(|w| w[0].1 + t.space.s12 <= w[1].0 + px(0.01)),
+            "{shown:?}"
         );
         places
     };
     assert!(check(&regions, limits).iter().all(Option::is_some));
 
-    // Squeezed to half, the narrow regions lose their names before the wide ones.
+    // Squeezed to half, the wide regions keep their names, and of the narrow ones the name
+    // that cannot keep its distance goes.
     let half: Vec<_> = regions
         .iter()
         .map(|&(a, b, name)| (a / 2.0, b / 2.0, name))
         .collect();
     let places = check(&half, (limits.0 / 2.0, limits.1 / 2.0));
-    assert!(places[0].is_some() && places[1].is_some() && places[3].is_some());
-    assert!(places[4].is_none());
+    assert!(places[..4].iter().all(Option::is_some));
+    assert!(places[5].is_none());
+    assert!(places[4].is_some() && places[6].is_some());
 }
 
 fn lines(curves: &Curves) -> Vec<Line> {

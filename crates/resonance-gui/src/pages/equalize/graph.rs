@@ -548,6 +548,11 @@ fn place_names(
     placed
 }
 
+/// The least space between two region names: closer, they read as one phrase.
+const fn name_gap(t: &Tokens) -> Pixels {
+    t.space.s12
+}
+
 /// Every other tonal region shaded, with its name where it fits.
 fn paint_regions(
     bounds: Bounds<Pixels>,
@@ -556,7 +561,8 @@ fn paint_regions(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let spec = t.role(TextRole::MonoAxis);
+    // Words, so not in the face of the figures.
+    let spec = t.role(TextRole::Tag);
     let gutter = gutter(bounds, t);
     let mut names = Vec::new();
     let mut regions = Vec::new();
@@ -575,7 +581,7 @@ fn paint_regions(
         regions.push((left.max(gutter), right, name.width()));
         names.push(name);
     }
-    let places = place_names(&regions, (gutter, bounds.right()), t.space.s4);
+    let places = place_names(&regions, (gutter, bounds.right()), name_gap(t));
     for (name, x) in names.iter().zip(places) {
         if let Some(x) = x {
             paint_text(name, point(x, bounds.top() + t.space.s4), spec, window, cx);
