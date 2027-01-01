@@ -1,14 +1,12 @@
-//! Things that show and group: tag, kicker, card, divider, badge, chip, meter, progress
-//! bar, spinner, empty state, form row and field.
+//! Things that show and group: tag, section heading, divider, badge, meter, progress bar,
+//! spinner, empty state, form row and field.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, TimedTransformation, Transformation, Window, div,
-    prelude::FluentBuilder, svg,
+    AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, Role,
+    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, TimedTransformation,
+    Transformation, Window, div, prelude::FluentBuilder, svg,
 };
 
-use super::{OnClick, focus_handle, focus_ring};
 use crate::icons::{Icon, icon};
 use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint};
 
@@ -76,68 +74,22 @@ impl RenderOnce for Tag {
     }
 }
 
-/// A section heading in sentence case, with an optional quiet note after it.
-#[derive(IntoElement)]
-pub(crate) struct Kicker {
-    label: SharedString,
-    note: Option<SharedString>,
-}
-
-impl Kicker {
-    pub(crate) fn new(label: impl Into<SharedString>) -> Self {
-        Self {
-            label: label.into(),
-            note: None,
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn note(mut self, note: impl Into<SharedString>) -> Self {
-        self.note = Some(note.into());
-        self
-    }
-}
-
-impl RenderOnce for Kicker {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let t = cx.theme();
-        div()
-            .flex()
-            .flex_none()
-            .items_baseline()
-            .gap(t.space.s8)
-            .child(
-                div()
-                    .id("kicker")
-                    .text_spec(t.role(TextRole::Heading))
-                    .whitespace_nowrap()
-                    .role(Role::Label)
-                    .aria_label(self.label.clone())
-                    .child(self.label),
-            )
-            .children(self.note.map(|note| {
-                div()
-                    .text_spec(t.role(TextRole::Caption))
-                    .whitespace_nowrap()
-                    .child(note)
-            }))
-    }
-}
-
 /// The heading of a section: its title, a quiet note after it and an action at the right.
 ///
 /// It is as high as a control with or without the action, so that the headings of
 /// neighbouring columns stand on one line.
 #[derive(IntoElement)]
 pub(crate) struct SectionHead {
-    heading: Kicker,
+    title: SharedString,
+    note: Option<SharedString>,
     action: Option<AnyElement>,
 }
 
 impl SectionHead {
     pub(crate) fn new(title: impl Into<SharedString>) -> Self {
         Self {
-            heading: Kicker::new(title),
+            title: title.into(),
+            note: None,
             action: None,
         }
     }
@@ -145,7 +97,7 @@ impl SectionHead {
     /// A quiet line after the title, on its baseline.
     #[must_use]
     pub(crate) fn note(mut self, note: impl Into<SharedString>) -> Self {
-        self.heading = self.heading.note(note);
+        self.note = Some(note.into());
         self
     }
 
@@ -172,155 +124,28 @@ impl RenderOnce for SectionHead {
                     .flex()
                     .flex_1()
                     .min_w_0()
+                    .items_baseline()
+                    .gap(t.space.s8)
                     .overflow_hidden()
-                    .child(self.heading),
+                    .child(
+                        div()
+                            .id("title")
+                            .flex_none()
+                            .text_spec(t.role(TextRole::Heading))
+                            .whitespace_nowrap()
+                            .role(Role::Label)
+                            .aria_label(self.title.clone())
+                            .child(self.title),
+                    )
+                    .children(self.note.map(|note| {
+                        div()
+                            .flex_none()
+                            .text_spec(t.role(TextRole::Caption))
+                            .whitespace_nowrap()
+                            .child(note)
+                    })),
             )
             .children(self.action.map(|action| div().flex_none().child(action)))
-    }
-}
-
-/// A card: fill, 1 px border, radius 10, an optional head and a body.
-///
-/// Children go into the body. It is a styled element: size it with the usual methods.
-#[derive(IntoElement)]
-pub(crate) struct Card {
-    base: Div,
-    kicker: Option<Kicker>,
-    title: Option<SharedString>,
-    head_right: Vec<AnyElement>,
-    tall: bool,
-    flush: bool,
-    gap: Option<Pixels>,
-    children: Vec<AnyElement>,
-}
-
-impl Card {
-    pub(crate) fn new() -> Self {
-        Self {
-            base: div(),
-            kicker: None,
-            title: None,
-            head_right: Vec::new(),
-            tall: false,
-            flush: false,
-            gap: None,
-            children: Vec::new(),
-        }
-    }
-
-    /// Adds the head with a kicker at its left.
-    #[must_use]
-    pub(crate) fn kicker(mut self, kicker: Kicker) -> Self {
-        self.kicker = Some(kicker);
-        self
-    }
-
-    /// Adds the head with a plain title at its left instead of a kicker.
-    #[must_use]
-    pub(crate) fn title(mut self, title: impl Into<SharedString>) -> Self {
-        self.title = Some(title.into());
-        self
-    }
-
-    /// Adds an element to the right side of the head.
-    #[must_use]
-    pub(crate) fn head_right(mut self, element: impl IntoElement) -> Self {
-        self.head_right.push(element.into_any_element());
-        self
-    }
-
-    /// The head of the graph card: its right side takes the free width.
-    #[must_use]
-    pub(crate) const fn tall_head(mut self) -> Self {
-        self.tall = true;
-        self
-    }
-
-    /// No body padding: for lists whose rows reach the card edge.
-    #[must_use]
-    pub(crate) const fn flush(mut self) -> Self {
-        self.flush = true;
-        self
-    }
-
-    /// Space between the children of the body.
-    #[must_use]
-    pub(crate) const fn body_gap(mut self, gap: Pixels) -> Self {
-        self.gap = Some(gap);
-        self
-    }
-}
-
-impl Default for Card {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Styled for Card {
-    fn style(&mut self) -> &mut StyleRefinement {
-        self.base.style()
-    }
-}
-
-impl ParentElement for Card {
-    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-        self.children.extend(elements);
-    }
-}
-
-impl RenderOnce for Card {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let t = cx.theme();
-        let has_head = self.kicker.is_some() || self.title.is_some() || !self.head_right.is_empty();
-        let head = has_head.then(|| {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_between()
-                .gap(t.space.s8)
-                .h(t.height.head)
-                .px(t.space.card_x)
-                .border_b(t.size.border)
-                .border_color(t.border)
-                .children(self.kicker)
-                .children(self.title.map(|title| {
-                    div()
-                        .text_spec(t.role(TextRole::CardTitle))
-                        .whitespace_nowrap()
-                        .child(title)
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(t.space.s8)
-                        // Lets a control in the graph card head fit itself to the free width.
-                        .when(self.tall, |right| right.flex_1().min_w_0().justify_end())
-                        .children(self.head_right),
-                )
-        });
-        self.base
-            .flex()
-            .flex_col()
-            .bg(t.card)
-            .border(t.size.border)
-            .border_color(t.border)
-            .rounded(t.radius.card)
-            .children(head)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .when(!self.flush, |body| {
-                        body.px(t.space.card_x).py(t.space.card_y)
-                    })
-                    .when_some(self.gap, Styled::gap)
-                    .children(self.children),
-            )
     }
 }
 
@@ -398,131 +223,6 @@ impl RenderOnce for Badge {
             .bg(t.accent)
             .text_spec(t.role(TextRole::Badge))
             .child(self.label)
-    }
-}
-
-/// A band chip: index, label and a signed value.
-#[derive(IntoElement)]
-pub(crate) struct Chip {
-    id: ElementId,
-    label: SharedString,
-    index: Option<SharedString>,
-    value: Option<(SharedString, Hsla)>,
-    selected: bool,
-    disabled: bool,
-    on_click: Option<OnClick>,
-}
-
-impl Chip {
-    pub(crate) fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
-        Self {
-            id: id.into(),
-            label: label.into(),
-            index: None,
-            value: None,
-            selected: false,
-            disabled: false,
-            on_click: None,
-        }
-    }
-
-    /// The dim number before the label.
-    #[must_use]
-    pub(crate) fn index(mut self, index: usize) -> Self {
-        self.index = Some(index.to_string().into());
-        self
-    }
-
-    /// The value after the label, in `color` (use `Tokens::sign_color` for gains).
-    #[must_use]
-    pub(crate) fn value(mut self, text: impl Into<SharedString>, color: Hsla) -> Self {
-        self.value = Some((text.into(), color));
-        self
-    }
-
-    #[must_use]
-    pub(crate) const fn selected(mut self) -> Self {
-        self.selected = true;
-        self
-    }
-
-    #[must_use]
-    pub(crate) const fn disabled(mut self) -> Self {
-        self.disabled = true;
-        self
-    }
-
-    #[must_use]
-    pub(crate) fn on_click(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_click = Some(Box::new(handler));
-        self
-    }
-}
-
-impl RenderOnce for Chip {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focus = focus_handle(&self.id, window, cx);
-        let t = cx.theme();
-        let (border, fill, text) = if self.selected {
-            (t.accent, t.accent_tint(Tint::Active), t.text)
-        } else {
-            (t.border, t.card, t.text_secondary)
-        };
-        let hover_border = if self.selected {
-            t.accent
-        } else {
-            t.accent_ramp.s700
-        };
-        let radius = t.radius.control;
-        let mono = t.role(TextRole::MonoControl);
-        let control = div()
-            .id(self.id)
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(t.space.s8)
-            .h(t.height.input)
-            .px(t.space.s12)
-            .rounded(radius)
-            .border(t.size.border)
-            .border_color(border)
-            .bg(fill)
-            .text_spec(mono)
-            .text_color(text)
-            .whitespace_nowrap()
-            .role(Role::Button)
-            .aria_label(self.label.clone())
-            .aria_selected(self.selected)
-            .children(self.index.map(|index| {
-                div()
-                    .text_size(t.role(TextRole::MonoMeter).size)
-                    .opacity(0.7)
-                    .child(index)
-            }))
-            .child(self.label)
-            .children(
-                self.value
-                    .map(|(value, color)| div().text_color(color).child(value)),
-            );
-        if self.disabled {
-            control.opacity(t.disabled_opacity)
-        } else {
-            control
-                .track_focus(&focus)
-                .cursor_pointer()
-                .hover(|s| s.border_color(hover_border))
-                .when_some(self.on_click, |control, handler| {
-                    control.on_click(move |event, window, cx| {
-                        cx.stop_propagation();
-                        handler(event, window, cx);
-                    })
-                })
-                .children(focus_ring(&focus, radius, window, cx))
-        }
     }
 }
 

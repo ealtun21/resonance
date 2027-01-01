@@ -13,10 +13,10 @@ use gpui::{
 };
 
 use super::{
-    Accordion, Button, Checkbox, Dialog, DialogAction, DialogLayer, EmptyState, Fill, FormRow,
-    IconButton, ListRow, Menu, MenuItem, MiniPlot, NumberField, Pill, PlotFill, Popover,
-    ScrollArea, SectionHead, Segmented, Select, SelectItem, SelectStyle, Series, Slider, SliderRow,
-    TextInput, TextInputState, ToastTone, Toggle, VSlider, ValueRange, VirtualList, dialog,
+    Button, Checkbox, Dialog, DialogAction, DialogLayer, EmptyState, Fill, FormRow, IconButton,
+    ListRow, Menu, MenuItem, MiniPlot, NumberField, Pill, PlotFill, Popover, ScrollArea,
+    SectionHead, Segmented, Select, SelectItem, SelectStyle, Series, Slider, SliderRow, TextInput,
+    TextInputState, ToastTone, Toggle, VSlider, ValueRange, VirtualList, dialog,
 };
 use crate::icons::Icon;
 use crate::theme::{self, ActiveTheme, ControlSize, Theme};
@@ -1062,77 +1062,6 @@ fn scroll_area_follows_the_wheel_and_the_thumb(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_sideways_area_scrolls_its_row_and_leaves_the_wheel_to_the_page(cx: &mut TestAppContext) {
-    let (host, cx) = host(
-        cx,
-        |_, _| (ScrollHandle::new(), ScrollHandle::new()),
-        |state, _, _| {
-            let chips = (0..6_usize).map(|index| {
-                div()
-                    .flex_none()
-                    .debug_selector(move || format!("chip-{index}"))
-                    .child(Button::new(index, "A band"))
-            });
-            div()
-                .absolute()
-                .left(px(100.0))
-                .top(px(100.0))
-                .child(
-                    ScrollArea::new("page")
-                        .track(&state.0)
-                        .w(px(200.0))
-                        .h(px(100.0))
-                        .child(marked(
-                            "strip",
-                            ScrollArea::new("strip")
-                                .horizontal()
-                                .track(&state.1)
-                                .child(div().flex().children(chips)),
-                        ))
-                        .child(div().w_full().h(px(1000.0))),
-                )
-                .into_any_element()
-        },
-    );
-    let offsets = |cx: &mut VisualTestContext| {
-        host.read_with(cx, |host, _| {
-            (host.state.0.offset().y, host.state.1.offset().x)
-        })
-    };
-    let strip = bounds(cx, "strip");
-    assert_eq!(strip.size.width, px(200.0));
-    let reach = host.read_with(cx, |host, _| host.state.1.max_offset().x);
-    assert!(reach > px(0.0), "the row is no wider than the view");
-
-    // Shift and the wheel arrive as a sideways turn.
-    cx.simulate_event(ScrollEvent {
-        position: strip.center(),
-        delta: ScrollDelta::Lines(point(-1.0, 0.0)),
-        ..ScrollEvent::default()
-    });
-    let (page, row) = offsets(cx);
-    assert_eq!(page, px(0.0));
-    assert!(row < px(0.0), "the row stayed at {row:?}");
-
-    wheel(cx, strip.center(), -1.0);
-    let (page, after) = offsets(cx);
-    assert!(page < px(0.0), "the page stayed at {page:?}");
-    assert_eq!(after, row);
-
-    // Tab to the last chip brings it into the view.
-    wheel(cx, strip.center(), 100.0);
-    click(cx, "chip-0");
-    (0..5).for_each(|_| cx.simulate_keystrokes("tab"));
-    cx.run_until_parked();
-    let last = bounds(cx, "chip-5");
-    assert!(
-        last.right() <= strip.right(),
-        "the last chip ends at {:?}",
-        last.right()
-    );
-}
-
-#[gpui::test]
 fn an_area_inside_another_keeps_the_wheel_until_its_end(cx: &mut TestAppContext) {
     let (host, cx) = host(
         cx,
@@ -1342,58 +1271,6 @@ fn a_right_press_on_another_row_opens_the_menu_of_that_row(cx: &mut TestAppConte
     cx.simulate_click(second, Modifiers::none());
     assert!(cx.debug_bounds("item-0").is_none());
     assert_eq!(clicks.get(), 0, "neither button clicked the row");
-}
-
-#[gpui::test]
-fn accordion_opens_from_its_head_and_its_caret(cx: &mut TestAppContext) {
-    let (host, cx) = host(
-        cx,
-        |_, _| (false, false),
-        |state, _, cx| {
-            div()
-                .absolute()
-                .left(px(100.0))
-                .top(px(100.0))
-                .w(px(300.0))
-                .child(marked(
-                    "accordion",
-                    Accordion::new("fidelity", "Fidelity", state.0)
-                        .head(marked(
-                            "switch",
-                            Toggle::new("on", "Fidelity", state.1).on_change(cx.listener(
-                                |host, on, _, cx| {
-                                    host.state.1 = *on;
-                                    cx.notify();
-                                },
-                            )),
-                        ))
-                        .on_toggle(cx.listener(|host, open, _, cx| {
-                            host.state.0 = *open;
-                            cx.notify();
-                        }))
-                        .child(marked("body", div().h(px(40.0)))),
-                ))
-                .into_any_element()
-        },
-    );
-    let state = |cx: &mut VisualTestContext| host.read_with(cx, |host, _| host.state);
-    assert!(cx.debug_bounds("body").is_none());
-
-    // The empty part of the head opens it.
-    let head = bounds(cx, "accordion");
-    cx.simulate_click(head.origin + point(px(200.0), px(10.0)), Modifiers::none());
-    assert_eq!(state(cx), (true, false));
-    assert!(cx.debug_bounds("body").is_some());
-
-    // A control in the head does its own thing only.
-    click(cx, "switch");
-    assert_eq!(state(cx), (true, true));
-
-    // From the keyboard the caret button is the next stop.
-    cx.simulate_keystrokes("tab");
-    press(cx, "enter");
-    assert_eq!(state(cx), (false, true));
-    assert!(cx.debug_bounds("body").is_none());
 }
 
 #[gpui::test]

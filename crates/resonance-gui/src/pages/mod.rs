@@ -18,14 +18,6 @@ use gpui::{
 use crate::kit::SectionHead;
 use crate::theme::{ActiveTheme, Tokens};
 
-/// How many card columns fit the page area: as many as keep each card at its narrowest width.
-pub(crate) fn card_columns(window: &Window, cx: &App) -> u16 {
-    let t = cx.theme();
-    let page = window.viewport_size().width - t.height.rail - t.space.page * 2.0;
-    let fit = (page + t.space.card_gap) / (t.size.column_min_w + t.space.card_gap);
-    fit.max(1.0) as u16
-}
-
 /// How wide the window is, by what can stand beside each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum WidthClass {

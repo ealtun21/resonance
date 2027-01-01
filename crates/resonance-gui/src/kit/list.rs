@@ -1,4 +1,4 @@
-//! Rows: the list row, the accordion, and the virtualised list for long lists.
+//! Rows: the list row, the slider row, and the virtualised list for long lists.
 
 use std::ops::Range;
 
@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::scroll::{Bar, ScrollbarState, keep_wheel, scrollbar};
-use super::{Handler, IconButton, OnClick, focus_handle, focus_visible, reveal, tooltip_when};
+use super::{OnClick, focus_handle, focus_visible, reveal, tooltip_when};
 use crate::icons::{Icon, icon};
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint};
 
@@ -563,97 +563,6 @@ impl RenderOnce for SliderRow {
                     .children(note)
                     .children(self.body),
             )
-    }
-}
-
-/// A head row with a caret that shows or hides a body under it.
-#[derive(IntoElement)]
-pub(crate) struct Accordion {
-    id: ElementId,
-    expanded: bool,
-    label: SharedString,
-    head: Vec<AnyElement>,
-    children: Vec<AnyElement>,
-    on_toggle: Option<Handler<bool>>,
-}
-
-impl Accordion {
-    /// `label` names what the caret opens ("Fidelity details"), for its tooltip.
-    pub(crate) fn new(
-        id: impl Into<ElementId>,
-        label: impl Into<SharedString>,
-        expanded: bool,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            expanded,
-            label: label.into(),
-            head: Vec::new(),
-            children: Vec::new(),
-            on_toggle: None,
-        }
-    }
-
-    /// Adds an element to the head row, before the caret.
-    #[must_use]
-    pub(crate) fn head(mut self, element: impl IntoElement) -> Self {
-        self.head.push(element.into_any_element());
-        self
-    }
-
-    /// Called with the new state when the caret is used.
-    #[must_use]
-    pub(crate) fn on_toggle(
-        mut self,
-        handler: impl Fn(&bool, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_toggle = Some(std::rc::Rc::new(handler));
-        self
-    }
-}
-
-impl ParentElement for Accordion {
-    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-        self.children.extend(elements);
-    }
-}
-
-impl RenderOnce for Accordion {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let t = cx.theme();
-        let expanded = self.expanded;
-        let caret = IconButton::new(
-            "caret",
-            if expanded {
-                Icon::CaretUp
-            } else {
-                Icon::CaretDown
-            },
-            self.label,
-        )
-        .when_some(self.on_toggle.clone(), |caret, handler| {
-            caret.on_click(move |_, window, cx| handler(&!expanded, window, cx))
-        });
-        div()
-            .id(self.id)
-            .flex()
-            .flex_col()
-            .aria_expanded(expanded)
-            .child(
-                div()
-                    .id("head")
-                    .flex()
-                    .items_center()
-                    .gap(t.space.s12)
-                    // The whole head toggles for the mouse; the caret is the keyboard's way in.
-                    .when_some(self.on_toggle, |head, handler| {
-                        head.cursor_pointer()
-                            .on_click(move |_, window, cx| handler(&!expanded, window, cx))
-                    })
-                    .children(self.head)
-                    .child(caret),
-            )
-            .when(expanded, |accordion| accordion.children(self.children))
     }
 }
 
