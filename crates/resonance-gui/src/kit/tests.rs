@@ -2179,6 +2179,59 @@ fn a_control_that_leaves_while_dragged_ends_its_gesture(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn a_slider_stops_at_its_longest_unless_told_otherwise(cx: &mut TestAppContext) {
+    let (host, cx) = host(
+        cx,
+        |_, _| (0.0_f64, 0.0_f64),
+        |&(capped, free), _, cx| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .w(px(2.0 * SLIDER_W))
+                .child(marked(
+                    "capped",
+                    Slider::new("capped", capped, PERCENT)
+                        .w_full()
+                        .on_change(cx.listener(|host, value, _, cx| {
+                            host.state.0 = *value;
+                            cx.notify();
+                        })),
+                ))
+                .child(marked(
+                    "free",
+                    Slider::new("free", free, PERCENT)
+                        .w_full()
+                        .max_w_full()
+                        .on_change(cx.listener(|host, value, _, cx| {
+                            host.state.1 = *value;
+                            cx.notify();
+                        })),
+                ))
+                .into_any_element()
+        },
+    );
+    let cap = cx.read(|cx| cx.theme().size.slider_max_w);
+    let values = |cx: &mut VisualTestContext| host.read_with(cx, |host, _| host.state);
+    // The row is wider than the longest slider: its right end is not part of the slider.
+    let row = bounds(cx, "capped");
+    assert!(row.size.width > cap);
+    cx.simulate_click(
+        point(row.right() - px(20.0), row.center().y),
+        Modifiers::none(),
+    );
+    assert!(close(values(cx).0, 0.0), "{:?}", values(cx));
+    cx.simulate_click(
+        point(row.left() + cap / 2.0, row.center().y),
+        Modifiers::none(),
+    );
+    assert!(close(values(cx).0, 50.0), "{:?}", values(cx));
+    // One that is told to may take the whole row.
+    click(cx, "free");
+    assert!(close(values(cx).1, 50.0), "{:?}", values(cx));
+}
+
+#[gpui::test]
 fn a_two_way_slider_holds_on_to_zero(cx: &mut TestAppContext) {
     // 240 px of track from -1 to 1: 1.2 px per step of 0.01.
     let (host, cx) = pair(cx, 0.5, ValueRange::new(-1.0, 1.0, 0.01), Fill::FromZero);

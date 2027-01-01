@@ -273,6 +273,7 @@ impl Mixer {
                     div()
                         .debug_selector(|| "master-volume".into())
                         .flex_1()
+                        .max_w(t.size.slider_max_w)
                         .child(self.volume_slider(
                             "master",
                             output_label(sink),
@@ -436,6 +437,7 @@ impl Mixer {
                     .child(
                         div()
                             .debug_selector(move || format!("volume-{volume_selector}"))
+                            .max_w(t.size.slider_max_w)
                             .child(slider),
                     ),
             )

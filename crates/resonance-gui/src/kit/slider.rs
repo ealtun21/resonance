@@ -642,7 +642,8 @@ pub(crate) enum SliderStyle {
     Large,
 }
 
-/// A horizontal slider. It fills the width it is given: size it like any element.
+/// A horizontal slider. It fills the width it is given up to `size.slider_max_w`: size it
+/// like any element, and set `max_w` to give it another limit.
 #[derive(IntoElement)]
 pub(crate) struct Slider {
     base: Div,
@@ -809,12 +810,15 @@ impl RenderOnce for Slider {
                     .rounded(knob)
                     .bg(knob_tone),
             );
-        let root = self
-            .base
+        let mut base = self.base;
+        // A longer slider is harder to aim with and says no more.
+        let capped = base.style().max_size.width.is_none();
+        let root = base
             .id(self.id)
             .relative()
             .h(height)
             .min_w(knob * 4.0)
+            .when(capped, |root| root.max_w(t.size.slider_max_w))
             .child(rail);
         if self.disabled {
             let root = root.opacity(t.disabled_opacity);

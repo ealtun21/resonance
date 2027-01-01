@@ -300,6 +300,7 @@ impl Effects {
                     .child(
                         div()
                             .debug_selector(move || format!("fx-{name}-amount"))
+                            .max_w(t.size.slider_max_w)
                             .child(slider),
                     )
                     .child(
