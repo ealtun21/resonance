@@ -26,6 +26,7 @@ use crate::model::event::Changes;
 use crate::model::format;
 use crate::model::labels::AdvancedFeature;
 use crate::model::library::{other_slot, slot_name};
+use crate::model::prefs::UiMode;
 use crate::model::session::Session;
 use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint};
 
@@ -147,9 +148,7 @@ impl Effects {
                     .flex_1()
                     .min_w_0()
                     .text_spec(t.role(TextRole::Help))
-                    .child(
-                        "FxSound-matched processing: imported .fac presets translate faithfully",
-                    ),
+                    .child(about(self.app.read(cx).mode())),
             )
             .child(self.compare(cx))
             .child(div().debug_selector(|| "reset-effects".into()).child(reset))
@@ -659,13 +658,24 @@ impl Render for Effects {
     }
 }
 
+/// What the page says about itself next to its name: in plain words, or in the exact terms.
+const fn about(mode: UiMode) -> &'static str {
+    match mode {
+        UiMode::Simple => {
+            "These work like the effects in FxSound, so its presets sound the same here"
+        }
+        UiMode::Advanced => {
+            "FxSound-matched processing: imported .fac presets translate faithfully"
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
     use resonance_ipc::DaemonState;
 
     use super::*;
-    use crate::model::prefs::UiMode;
     use crate::model::session::Session;
     use crate::testing::{self, click, press, shown};
 
@@ -771,5 +781,12 @@ mod tests {
         assert_eq!(state(&app, cx).dither_bits, None);
         set(cx, false);
         assert!(!shown(cx, "dither-16") && shown(cx, "ir-load"));
+    }
+
+    #[test]
+    fn simple_mode_says_what_the_page_is_without_file_types() {
+        assert!(!about(UiMode::Simple).contains(".fac"));
+        assert!(!about(UiMode::Simple).contains("processing"));
+        assert!(about(UiMode::Advanced).contains(".fac"));
     }
 }
