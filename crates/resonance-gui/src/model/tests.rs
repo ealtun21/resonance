@@ -970,7 +970,7 @@ fn a_failed_save_keeps_the_edits_unsaved_and_moves_nothing() {
     let changes = rig.finish(denied());
     assert!(!changes.contains(Changes::QUIT));
     assert!(rig.model.is_dirty() && rig.model.take_profile_events().is_empty());
-    assert_eq!(rig.text(), "Could not save 'New': no");
+    assert_eq!(rig.text(), "Could not save \u{201c}New\u{201d}: no");
 }
 
 #[test]
@@ -994,7 +994,11 @@ fn the_overwrite_check_uses_the_name_the_daemon_would_write() {
         panic!("must ask");
     };
     assert_eq!(confirm.title(), "Overwrite profile");
-    assert!(confirm.body().starts_with("Profile 'a_b' already exists."));
+    assert!(
+        confirm
+            .body()
+            .starts_with("Profile \u{201c}a_b\u{201d} already exists.")
+    );
     assert!(rig.requests().is_empty());
     assert_eq!(rig.model.confirm(confirm), Action::Started);
     assert_eq!(rig.model.save_profile(" . "), Action::Refused);
@@ -1128,7 +1132,10 @@ fn messages_name_a_file_without_its_folder() {
     rig.serve();
     rig.daemon.current_preset = Some("/home/me/presets/pop.fac".into());
     rig.poll();
-    assert!(rig.text().starts_with("Loaded 'pop.fac' over unsaved"));
+    assert!(
+        rig.text()
+            .starts_with("Loaded \u{201c}pop.fac\u{201d} over unsaved")
+    );
     for (op, text) in [
         (
             Op::ExportLive {
@@ -1141,7 +1148,7 @@ fn messages_name_a_file_without_its_folder() {
                 name: "Reference".into(),
                 path: "/home/me/b.toml".into(),
             },
-            "Exported 'Reference' to b.toml",
+            "Exported \u{201c}Reference\u{201d} to b.toml",
         ),
     ] {
         rig.daemon(DaemonEvent::OpDone {
@@ -1414,7 +1421,7 @@ fn a_load_over_unsaved_changes_says_how_to_get_them_back() {
     let mut rig = Rig::new();
     assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
     rig.serve();
-    assert_eq!(rig.text(), "Loaded 'Late Night'");
+    assert_eq!(rig.text(), "Loaded \u{201c}Late Night\u{201d}");
     rig.model.set_preamp(-3.0);
     assert_eq!(rig.model.load_profile("Bass Heavy"), Action::Started);
     rig.serve();
@@ -1482,7 +1489,7 @@ fn a_save_under_a_new_name_is_no_load() {
         rig.model.profiles.push("Evening".into());
         rig.poll();
         rig.poll();
-        assert_eq!(rig.text(), "Saved 'Evening'");
+        assert_eq!(rig.text(), "Saved \u{201c}Evening\u{201d}");
         assert_eq!(belongs(&rig), (Some("Evening"), false));
         assert!(rig.model.trusts_profile());
         rig.model.undo();
@@ -1919,7 +1926,7 @@ fn an_import_loads_under_the_name_the_daemon_chose() {
     assert_eq!(started, Action::Started);
     rig.finish(Ok(OpOutput::Imported("My Rock".into())));
     assert_eq!(rig.model.current.as_deref(), Some("My Rock"));
-    assert_eq!(rig.text(), "Imported 'My Rock'");
+    assert_eq!(rig.text(), "Imported \u{201c}My Rock\u{201d}");
     assert!(rig.model.can_undo());
 }
 
@@ -2321,7 +2328,10 @@ fn exports_ask_before_replacing_a_file() {
     settle(&mut rig);
     assert_eq!(rig.model.accept_dialog(Accept::Button), Action::Started);
     rig.finish(Ok(OpOutput::Done));
-    assert_eq!(rig.text(), "Exported 'Late Night' to Reference.toml");
+    assert_eq!(
+        rig.text(),
+        "Exported \u{201c}Late Night\u{201d} to Reference.toml"
+    );
 }
 
 fn opens_in(rig: &mut Rig, purpose: Purpose) -> PathBuf {

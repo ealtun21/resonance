@@ -622,7 +622,7 @@ impl Session {
         {
             let verb = if gone.len() == 1 { "is" } else { "are" };
             self.model.say(format!(
-                "The {} remembered for '{profile}' {verb} gone: the graph stays as it is",
+                "The {} remembered for \u{201c}{profile}\u{201d} {verb} gone: the graph stays as it is",
                 gone.join(" and the ")
             ));
         }

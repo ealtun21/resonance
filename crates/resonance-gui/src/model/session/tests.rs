@@ -430,7 +430,7 @@ fn what_is_remembered_but_gone_keeps_the_graph_and_is_said_once() {
     assert_eq!(
         session.status_text(),
         Some(
-            "The measurement 'Lost' and the target 'Removed' remembered for 'Late Night' are \
+            "The measurement \u{201c}Lost\u{201d} and the target \u{201c}Removed\u{201d} remembered for \u{201c}Late Night\u{201d} are \
              gone: the graph stays as it is"
         )
     );

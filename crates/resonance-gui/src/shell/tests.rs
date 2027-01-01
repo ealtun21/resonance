@@ -1222,7 +1222,7 @@ fn a_newer_result_takes_the_error_toast_away(cx: &mut TestAppContext) {
     cx.update(|_, cx| app.update(cx, |s| s.model.say_error("Enter a profile name")));
     cx.run_until_parked();
     assert_eq!(toasts(cx), 1);
-    cx.update(|_, cx| app.update(cx, |s| s.model.say("Saved 'Evening'")));
+    cx.update(|_, cx| app.update(cx, |s| s.model.say("Saved \u{201c}Evening\u{201d}")));
     cx.run_until_parked();
     assert_eq!(toasts(cx), 0);
 }

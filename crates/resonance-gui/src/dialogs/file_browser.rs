@@ -582,7 +582,10 @@ impl FileBrowser {
                     .into_any_element()
             } else {
                 EmptyState::new(Icon::Funnel, "No match")
-                    .hint(format!("No name contains \"{}\".", browser.search()))
+                    .hint(format!(
+                        "No name contains \u{201c}{}\u{201d}.",
+                        browser.search()
+                    ))
                     .into_any_element()
             }
         });
