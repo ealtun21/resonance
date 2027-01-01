@@ -21,12 +21,11 @@ use crate::kit::{
     TextInputState, ToastTone, Toggle, VSlider, ValueRange, VirtualList, chrome, dialog,
     format_number, parse_number,
 };
+use crate::pages::{Columns, WidthClass, WindowClass, columns_that_fit, page_frame, section};
 use crate::theme::{self, ActiveTheme, ControlSize, TextRole, TextStyleExt, Theme, Tint, Tokens};
 
 /// The mockup's render size.
 const DEFAULT_SIZE: Size<Pixels> = size(px(1400.0), px(900.0));
-/// Below this the two columns become one.
-const TWO_COLUMNS_FROM: Pixels = px(1100.0);
 /// Width of the caption at the left of a demo row.
 const CAPTION_W: Pixels = px(92.0);
 /// Height of the long lists.
@@ -1735,13 +1734,16 @@ impl Gallery {
             t,
         )
         .child(SectionHead::new("Outputs"))
-        .child(SectionHead::new("Applications").note("per-app volume"))
         .child(
             SectionHead::new("Channels")
                 .note("2 ch · FL FR")
                 .action(Button::new("section-action", "Clear routing")),
         )
-        .child(EmptyState::line("Nothing is playing"))
+        // A section: its heading and, 12 px under it, its rows or the line that says it has none.
+        .child(
+            section(SectionHead::new("Applications").note("per-app volume"), cx)
+                .child(EmptyState::line("Nothing is playing")),
+        )
         .child(SectionHead::new("Rows").note("44 · 52 with a meta line · 32 compact"))
         .child(ListRow::new("row-plain", "Built-in speakers").icon(Icon::SpeakerHigh))
         .child(
@@ -2335,7 +2337,14 @@ impl Gallery {
 
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let wide = window.viewport_size().width >= TWO_COLUMNS_FROM;
+        let class = WindowClass::of(window, cx);
+        let wide = class.width != WidthClass::Compact;
+        let frame = format!(
+            "{:?} wide \u{b7} {:?} high \u{b7} {} columns of 360 fit",
+            class.width,
+            class.height,
+            columns_that_fit(window, cx, 3),
+        );
         let bar = {
             let t = cx.theme();
             div()
@@ -2424,6 +2433,7 @@ impl Render for Gallery {
                     .child(Kicker::new("Theme"))
                     .children(themes)
                     .child(div().flex_1())
+                    .child(div().text_spec(t.role(TextRole::Caption)).child(frame))
                     .child(
                         IconButton::new("to-top", Icon::ArrowUp, "Back to the top").on_click({
                             let page = self.page.clone();
@@ -2439,15 +2449,12 @@ impl Render for Gallery {
                     .track(&self.page)
                     .flex_1()
                     .min_h_0()
-                    .child(
-                        div()
-                            .flex()
-                            .when(!wide, Styled::flex_col)
-                            .gap(t.space.card_gap)
-                            .p(t.space.page)
-                            .child(left)
-                            .child(right),
-                    ),
+                    // The page frame and the block of columns every page is laid out with.
+                    .child(page_frame(window, cx).child(if wide {
+                        Columns::new().column(left).column(right)
+                    } else {
+                        Columns::new().column(column().child(left).child(right))
+                    })),
             )
             .child(self.dialogs.clone())
     }

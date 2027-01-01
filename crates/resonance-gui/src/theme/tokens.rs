@@ -238,6 +238,12 @@ pub(crate) struct Sizes {
     /// Dialogs that hold a long list, and the most height that list view takes.
     pub(crate) dialog_wide_w: Pixels,
     pub(crate) dialog_tall_h: Pixels,
+    /// Window widths from which two blocks stand beside each other, and from which a page
+    /// may show three; the height from which a window is tall. A window lower than
+    /// `dialog_tall_h` is a low one.
+    pub(crate) window_regular_w: Pixels,
+    pub(crate) window_wide_w: Pixels,
+    pub(crate) window_tall_h: Pixels,
     /// The file browser: dialog width, height of its content, and its preview pane.
     pub(crate) file_dialog_w: Pixels,
     pub(crate) file_dialog_h: Pixels,
@@ -561,6 +567,9 @@ const SIZES: Sizes = Sizes {
     dialog_w: px(420.0),
     dialog_wide_w: px(640.0),
     dialog_tall_h: px(560.0),
+    window_regular_w: px(1160.0),
+    window_wide_w: px(1440.0),
+    window_tall_h: px(900.0),
     file_dialog_w: px(760.0),
     file_dialog_h: px(500.0),
     file_preview_w: px(248.0),
