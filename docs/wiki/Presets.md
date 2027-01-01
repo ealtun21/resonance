@@ -40,8 +40,9 @@ mid/side scope, dynamic EQ, dither and the phase mode are not part of the
 EqualizerAPO format and are left out; export a profile as `.toml` from the
 desktop app or the terminal app to keep those.
 
-In the desktop app all of this is on the Presets page; in the terminal app
-press `l` to load a file and `s` for the profile list.
+In the desktop app loading, importing and the `.toml` export are on the
+Presets page; in the terminal app press `l` to load a file and `s` for the
+profile list.
 
 ## AutoEq
 

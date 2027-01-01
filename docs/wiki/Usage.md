@@ -343,6 +343,16 @@ The EQ graph in Advanced mode:
 | Back to 20 Hz–20 kHz | Click the round arrow next to the zoomed range |
 | Show or hide a curve | Click its legend entry |
 
+The band table in Advanced mode:
+
+| Action | Shortcut |
+| --- | --- |
+| Select a band | Click its row |
+| Previous / next band | Up / Down or Left / Right |
+| First / last band | Home / End |
+| Type the frequency of the selected band | Enter or F2 |
+| Remove the selected band | Delete |
+
 The listening test: `A` and `B` play the two tunings, `S` says they sound the
 same, `Left` / `Right` move between the answers and `Enter` chooses.
 

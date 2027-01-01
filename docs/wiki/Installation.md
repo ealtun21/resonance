@@ -320,8 +320,8 @@ resonance daemon enable
 
 `resonance daemon disable` turns autostart off and stops the daemon. The other
 verbs are `start`, `stop`, `restart`, `status`, `install` and `uninstall`. The
-desktop app (Setup page) and the terminal app (Settings, Daemon) have the same
-controls.
+desktop app (Setup page: Start, Restart, Stop and "Autostart at login") and the
+terminal app (Settings, Daemon) control it too.
 
 How it is done on each system:
 
