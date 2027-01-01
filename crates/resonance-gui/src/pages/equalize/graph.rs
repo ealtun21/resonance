@@ -646,17 +646,15 @@ fn paint_grid(
         } else {
             format::signed(db, 0)
         };
-        let label = shape(text, spec, t.text_muted, window);
-        // Over its line, and under it where the plot begins at the line.
+        // Over its line. The top line of a low window has nothing over it: no label then.
         let above = y - line_height(spec) - thin;
-        let at = if above < bounds.top() {
-            y + thin
-        } else {
-            above
-        };
+        if above < bounds.top() {
+            continue;
+        }
+        let label = shape(text, spec, t.text_muted, window);
         paint_text(
             &label,
-            point(bounds.left() + t.space.s8, at),
+            point(bounds.left() + t.space.s8, above),
             spec,
             window,
             cx,
