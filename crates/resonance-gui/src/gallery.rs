@@ -1743,6 +1743,19 @@ impl Gallery {
                 .action(Button::new("section-action", "Clear routing")),
         )
         .child(EmptyState::line("Nothing is playing"))
+        .child(SectionHead::new("Rows").note("44 · 52 with a meta line · 32 compact"))
+        .child(ListRow::new("row-plain", "Built-in speakers").icon(Icon::SpeakerHigh))
+        .child(
+            ListRow::new("row-current", "HD 650 · evening")
+                .meta("the current row: tinted fill and a mark")
+                .icon(Icon::BookmarkSimpleFill)
+                .active(),
+        )
+        .child(
+            ListRow::new("row-compact", "A compact row")
+                .compact()
+                .last(),
+        )
     }
 
     fn effect(&self, cx: &Context<Self>) -> impl IntoElement + use<> {

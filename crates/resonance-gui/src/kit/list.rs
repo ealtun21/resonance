@@ -26,8 +26,11 @@ fn cut_off(id: &'static str, text: SharedString, cx: &App) -> Stateful<Div> {
     )
 }
 
-/// A row of a list in a card: icon, title and meta line, a trailing slot, and actions
-/// that appear when the row is hovered or holds keyboard focus.
+/// A row of a list: icon, title and meta line, a trailing slot, and actions that appear
+/// when the row is hovered or holds keyboard focus.
+///
+/// It is 44 high, 52 with a meta line and 32 when [`compact`](Self::compact); a line
+/// separates it from the next row. The current row has a tinted fill and an accent mark.
 #[derive(IntoElement)]
 pub(crate) struct ListRow {
     id: ElementId,
@@ -37,6 +40,7 @@ pub(crate) struct ListRow {
     active: bool,
     muted: bool,
     last: bool,
+    compact: bool,
     trailing: Vec<AnyElement>,
     actions: Vec<AnyElement>,
     on_click: Option<OnClick>,
@@ -52,6 +56,7 @@ impl ListRow {
             active: false,
             muted: false,
             last: false,
+            compact: false,
             trailing: Vec::new(),
             actions: Vec::new(),
             on_click: None,
@@ -85,10 +90,17 @@ impl ListRow {
         self
     }
 
-    /// No line under the row: it is the last one of its card.
+    /// No line under the row: it is the last one of its list.
     #[must_use]
     pub(crate) const fn last(mut self) -> Self {
         self.last = true;
+        self
+    }
+
+    /// A dense row, 32 high: one of many short lines, like a file or a check box.
+    #[must_use]
+    pub(crate) const fn compact(mut self) -> Self {
+        self.compact = true;
         self
     }
 
@@ -135,6 +147,11 @@ impl RenderOnce for ListRow {
         let clickable = self.on_click.is_some();
         let revealed = focus.is_focused(window) || actions_focus.contains_focused(window, cx);
         let title_color = if self.muted { t.text_muted } else { t.text };
+        let height = match (self.compact, self.meta.is_some()) {
+            (true, _) => t.height.row_compact,
+            (false, true) => t.height.row_two_line,
+            (false, false) => t.height.row,
+        };
         let actions = (!self.actions.is_empty()).then(|| {
             div()
                 .track_focus(&actions_focus)
@@ -159,9 +176,8 @@ impl RenderOnce for ListRow {
             .flex_none()
             .items_center()
             .gap(t.space.s12)
-            .pl(t.space.s12)
-            .pr(t.space.s16)
-            .py(t.space.s8)
+            .min_h(height)
+            .px(t.space.s12)
             .when(!self.last, |row| {
                 row.border_b(t.size.border).border_color(t.border)
             })

@@ -2222,6 +2222,38 @@ fn a_section_heading_is_as_high_with_an_action_as_without(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_list_row_has_one_of_three_heights(cx: &mut TestAppContext) {
+    let (_host, cx) = host(
+        cx,
+        |_, _| (),
+        |(), _, _| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .w(px(300.0))
+                .flex()
+                .flex_col()
+                .child(marked("plain", ListRow::new("plain", "A row")))
+                .child(marked(
+                    "meta",
+                    ListRow::new("meta", "A row").meta("with a line under it"),
+                ))
+                .child(marked(
+                    "compact",
+                    ListRow::new("compact", "A row").compact().last(),
+                ))
+                .into_any_element()
+        },
+    );
+    let heights = cx.read(|cx| cx.theme().height);
+    let height = |cx: &mut VisualTestContext, row| bounds(cx, row).size.height;
+    assert_eq!(height(cx, "plain"), heights.row);
+    assert_eq!(height(cx, "meta"), heights.row_two_line);
+    assert_eq!(height(cx, "compact"), heights.row_compact);
+}
+
+#[gpui::test]
 fn a_form_row_keeps_its_control_near_its_label(cx: &mut TestAppContext) {
     let (_host, cx) = host(
         cx,
