@@ -363,6 +363,14 @@ fn a_fit_is_one_undo_step_of_its_own() {
 }
 
 #[test]
+fn a_tune_says_that_it_replaced_the_tuning_from_before() {
+    let replaced = tuned_note("Acme One", true);
+    assert!(replaced.starts_with("Tuned for Acme One. This replaced the tuning you had"));
+    assert!(replaced.ends_with("+Z brings it back"));
+    assert_eq!(tuned_note("Acme One", false), "Tuned for Acme One");
+}
+
+#[test]
 fn a_fit_that_ends_while_reconnecting_is_not_reported_as_applied() {
     let dir = tempfile::tempdir().unwrap();
     let (events, fitted) = mpsc::channel();

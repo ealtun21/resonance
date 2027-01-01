@@ -391,13 +391,30 @@ impl Simple {
         } else {
             format!("a library of {} headphones", format::grouped(models as u64))
         };
+        // Said before it happens: the tuning from the listening test, the sliders or a profile
+        // does not survive a pick.
+        let session = self.app.read(cx);
+        let replaces = session
+            .model
+            .state()
+            .is_some_and(|state| !state.bands.is_empty());
         div()
             .debug_selector(|| "search-help".into())
+            .flex()
+            .flex_col()
+            .gap(t.space.s5)
             .text_spec(t.role(TextRole::Help))
             .child(format!(
                 "Type your model and pick it from the list. We fetch its measurement from \
                  {library} and tune the sound for you. Nothing else to do."
             ))
+            .when(replaces, |help| {
+                help.child(
+                    div()
+                        .debug_selector(|| "replaces-tuning".into())
+                        .child("This replaces the tuning you have now. Undo brings it back."),
+                )
+            })
             .into_any_element()
     }
 

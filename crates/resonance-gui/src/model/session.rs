@@ -6,11 +6,12 @@ use super::actions::{self, Switch};
 use super::browser::Purpose;
 use super::event::{AppEvent, Changes};
 use super::format;
+use super::labels::MODIFIER;
 use super::library::{Action, ProfileEvent};
 use super::pending::Pending;
 use super::prefs::{Page, UiMode, ZoomStep};
 use super::profiles::{ProfileName, with_causes};
-use super::reference::{DemoView, RefError, RefEvent, RefUpdate, ReferenceModel};
+use super::reference::{DemoView, RefError, RefEvent, RefUpdate, ReferenceModel, TuneStage};
 use super::startup::RunMode;
 use super::tone::{
     self, Choice, EditPhase, ListeningTest, StartingPoint, TestProgress, ToneSlot, ToneValues,
@@ -418,6 +419,8 @@ impl Session {
         // While reconnecting the state is still shown, but takes no edits.
         let connection = self.model.connection();
         let daemon = connection.state().filter(|_| connection.is_connected());
+        let tuning = matches!(self.reference.tune_stage(), TuneStage::Fitting { .. });
+        let replaced = daemon.is_some_and(|state| !state.bands.is_empty());
         match self.reference.handle(event, daemon) {
             None | Some(RefUpdate::Changed) => {}
             Some(RefUpdate::MeasurementLoaded { name }) => {
@@ -430,7 +433,10 @@ impl Session {
             Some(RefUpdate::Fitted { command, bands }) => {
                 let command = self.with_headroom(command);
                 if self.replace_chain("Auto-EQ".into(), command) == Action::Started {
-                    self.model.say(format!("Auto-EQ: fitted {bands} bands"));
+                    self.model.say(match self.reference.tune_stage() {
+                        TuneStage::Done { model } if tuning => tuned_note(model, replaced),
+                        _ => format!("Auto-EQ: fitted {bands} bands"),
+                    });
                 }
             }
             Some(RefUpdate::NothingToCorrect) => self.model.say("Auto-EQ: nothing to correct"),
@@ -1115,6 +1121,17 @@ fn chain_of(command: Command, current: Snapshot) -> Result<Snapshot, Command> {
             ..current
         }),
         other => Err(other),
+    }
+}
+
+/// What "Tune for me" says when it has set the sound for `model`: also that the tuning from
+/// before is gone, whether it came from the listening test, the sliders or a profile, and how
+/// to get it back.
+fn tuned_note(model: &str, replaced: bool) -> String {
+    if replaced {
+        format!("Tuned for {model}. This replaced the tuning you had: {MODIFIER}+Z brings it back")
+    } else {
+        format!("Tuned for {model}")
     }
 }
 

@@ -192,6 +192,23 @@ fn a_cancelled_tune_leaves_no_name_in_the_search_field(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn the_search_says_beforehand_that_a_pick_replaces_the_tuning(cx: &mut TestAppContext) {
+    let (app, _, cx) = open(cx, TuneTab::ForMe);
+    assert!(shown(cx, "search-help") && shown(cx, "replaces-tuning"));
+    // Without a tuning there is nothing to lose.
+    cx.update(|_, cx| {
+        app.update(cx, |session| {
+            session.connect(resonance_ipc::DaemonState {
+                bands: Vec::new(),
+                ..crate::model::demo::state()
+            });
+        });
+    });
+    cx.run_until_parked();
+    assert!(shown(cx, "search-help") && !shown(cx, "replaces-tuning"));
+}
+
+#[gpui::test]
 fn every_match_can_be_reached(cx: &mut TestAppContext) {
     let (app, _, cx) = open(cx, TuneTab::ForMe);
     let names: Vec<String> = (1..=9).map(|number| format!("Acme {number}")).collect();
