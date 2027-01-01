@@ -936,10 +936,14 @@ fn a_double_click_that_starts_on_a_control_adds_no_band(cx: &mut TestAppContext)
 
 /// Eight channels with a reference: a legend of eleven rows.
 fn surround() -> Session {
+    many_channels(8)
+}
+
+fn many_channels(channels: usize) -> Session {
     let mut session = Session::sample();
     session.connect(DaemonState {
-        channels: 8,
-        channel_layout: resonance_ipc::default_channel_layout(8),
+        channels,
+        channel_layout: resonance_ipc::default_channel_layout(channels),
         ..demo::state()
     });
     session.set_mode(UiMode::Advanced);
@@ -961,7 +965,8 @@ fn hides_measured(bench: &Bench) -> bool {
 
 #[gpui::test]
 fn a_long_legend_scrolls_inside_the_plot(cx: &mut TestAppContext) {
-    let mut bench = page(cx, surround());
+    // Sixteen channels: more rows than the plot of this window is high.
+    let mut bench = page(cx, many_channels(16));
     resize(&mut bench, 1400.0, 560.0);
     let plot = bounds(bench.cx, "graph-plot");
     let legend = bounds(bench.cx, "graph-legend");
@@ -970,18 +975,20 @@ fn a_long_legend_scrolls_inside_the_plot(cx: &mut TestAppContext) {
         "{legend:?} {plot:?}"
     );
 
-    // The last row comes into view with the wheel, and its eye works.
+    // The last row is out of view, comes into it with the wheel, and its eye works.
+    let last = bounds(bench.cx, "legend-18");
+    assert!(last.bottom() > legend.bottom(), "{last:?} {legend:?}");
     for _ in 0..10 {
         bench.wheel(legend.center(), -3.0);
     }
     bench.cx.run_until_parked();
     assert_eq!(bench.view(), ViewRange::FULL);
-    let last = bounds(bench.cx, "legend-10");
+    let last = bounds(bench.cx, "legend-18");
     assert!(
         last.top() >= legend.top() && last.bottom() <= legend.bottom(),
         "{last:?} {legend:?}"
     );
-    click(bench.cx, "legend-10");
+    click(bench.cx, "legend-18");
     assert!(hides_measured(&bench));
 }
 
