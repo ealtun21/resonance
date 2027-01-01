@@ -101,10 +101,10 @@ const TOUR: &[Row] = &[
     (&["Esc"], "end the tour"),
 ];
 
-const CHIPS: &[Row] = &[
+const TABLE: &[Row] = &[
     (&["Arrows"], "previous or next band"),
+    (&["Home", "End"], "first or last band"),
     (&["Enter", "F2"], "type its frequency"),
-    (&["Scroll wheel"], "scroll the strip"),
 ];
 
 const REFERENCE: &[(&str, &str)] = &[
@@ -308,7 +308,7 @@ impl Render for Help {
                 column()
                     .child(keys("EQ graph — bands", NODES, cx))
                     .child(keys("EQ graph — view", VIEW, cx))
-                    .child(keys("Band chips", CHIPS, cx))
+                    .child(keys("Band table", TABLE, cx))
                     .child(keys("Tour of the graph", TOUR, cx))
                     .child(reference),
             );
@@ -349,7 +349,7 @@ mod tests {
 
     #[test]
     fn every_bound_key_has_a_row() {
-        let listed: Vec<&str> = [KEYBOARD, PRESETS, TEST, VALUES, NODES, VIEW, CHIPS, TOUR]
+        let listed: Vec<&str> = [KEYBOARD, PRESETS, TEST, VALUES, NODES, VIEW, TABLE, TOUR]
             .into_iter()
             .flatten()
             .flat_map(|(choices, _)| choices.iter().copied())
