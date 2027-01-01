@@ -36,7 +36,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::core::{GUID, HRESULT, PCWSTR};
 
-use super::apo_attach;
+use resonance_ipc::apo_attach;
 
 /// Initialise COM on the calling thread for the calls that follow.
 pub(super) fn init_com() {
@@ -244,12 +244,6 @@ pub(crate) fn set_default_render_endpoint(id: &str) -> bool {
     }
 }
 
-/// The registry GUID for a render endpoint, parsed from its WASAPI id
-/// (`{0.0.0.00000000}.{<guid>}` → `{<guid>}`).
-pub(crate) fn endpoint_guid(wasapi_id: &str) -> Option<&str> {
-    wasapi_id.rsplit('.').next().filter(|s| s.starts_with('{'))
-}
-
 /// The compiled-in attach script as a file in the temp directory: for a daemon
 /// that was not installed, which has no copy of the script next to it.
 fn temp_script() -> std::path::PathBuf {
@@ -270,10 +264,12 @@ fn temp_script() -> std::path::PathBuf {
 /// starts no child: the daemon asks for every endpoint at every start. Any other
 /// gets the per-endpoint script via PowerShell (the installed copy, else the
 /// compiled-in one) — it reuses the installer's proven ownership/slot recipe, is
-/// idempotent, and never restarts audiosrv. Returns the script's status line (or
-/// the one it would have printed).
+/// idempotent, and restarts audiosrv only after a new attach. Returns the script's
+/// status line (or the one it would have printed).
 /// Lets a hot-plugged DAC / Bluetooth device get the EQ without re-running the
-/// installer (the daemon calls this for every newly-seen endpoint).
+/// installer when the daemon has administrator rights (it calls this for every
+/// newly-seen endpoint); without them the script says so and the app offers
+/// `resonance_ipc::apo_attach::attach_elevated`.
 pub(crate) fn attach_apo_endpoint(guid: &str) -> String {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;

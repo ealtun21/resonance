@@ -3,6 +3,10 @@ use resonance_dsp::channel::{ChannelMask as DspMask, ChannelMatrix as DspMatrix}
 use resonance_dsp::filter::{BandScope as DspScope, DynParams, FilterType};
 use serde::{Deserialize, Serialize};
 
+// Also built for the tests of every platform: its pure half is checked against the text of
+// the script it mirrors.
+#[cfg(any(windows, test))]
+pub mod apo_attach;
 pub mod curve;
 pub mod fr;
 pub mod paths;

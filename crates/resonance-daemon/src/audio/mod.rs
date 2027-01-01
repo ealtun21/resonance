@@ -82,10 +82,6 @@ use coreaudio as backend;
 // loaded into audiodg.exe) owns the DSP, and the daemon is the control plane
 // (see `main.rs`). Only the MMDevice helpers + the loopback *measurement*
 // diagnostic live here.
-// `apo_attach` is also built for the tests of every platform: its pure half is
-// checked against the text of the script it mirrors.
-#[cfg(any(target_os = "windows", test))]
-mod apo_attach;
 #[cfg(target_os = "windows")]
 pub(crate) mod win_apps;
 #[cfg(target_os = "windows")]

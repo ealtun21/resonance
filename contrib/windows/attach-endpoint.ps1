@@ -1,11 +1,14 @@
-# Attach the Resonance APO to ONE render endpoint, by registry GUID. The daemon
-# spawns this when it sees a newly-appeared render device, so a hot-plugged DAC
-# or a Bluetooth headset gets the EQ WITHOUT re-running the installer. Scope is
-# deliberately narrow vs install-apo.ps1: it does NOT register the COM CLSID /
-# APO catalog / DisableProtectedAudioDG (those are global, set once at install)
-# and does NOT restart audiosrv — a brand-new endpoint's audiodg graph is built
-# on its first stream, so writing the FX slot beforehand is picked up with no
-# restart (no audio blip for everyone else on a BT connect).
+# Attach the Resonance APO to ONE render endpoint, by registry GUID, so a DAC or a
+# Bluetooth headset that was added after the install gets the EQ WITHOUT re-running
+# the installer. It needs administrator rights: the daemon runs it for every newly
+# appeared render device, which works only when the daemon itself is elevated (a PC
+# with UAC switched off); on any other PC the app offers to run it and Windows asks
+# the user. Scope is deliberately narrow vs install-apo.ps1: it does NOT register
+# the COM CLSID / APO catalog / DisableProtectedAudioDG (those are global, set once
+# at install). Like the installer it restarts audiosrv after a new attach: the audio
+# service reads an endpoint's effect slots when the device arrives, so a slot
+# written later is not used until then (seen on Windows 10 21H2: restarting or
+# re-enabling only the endpoint is not enough; plugging the device in again is).
 [CmdletBinding()]
 param([string] $EndpointGuid = $env:RESONANCE_ATTACH_GUID)
 $ErrorActionPreference = 'Continue'
@@ -28,6 +31,11 @@ $fxp         = "$render\$g\FxProperties"
 $cur0 = Get-ItemProperty -Path $fxp -EA SilentlyContinue
 if ($cur0 -and ($allSlots | Where-Object { $cur0."$fx,$_" -eq $clsid })) {
   Write-Output "attach-endpoint: already attached $g"; exit 0
+}
+
+# Say so in one line instead of failing halfway through the ownership change.
+if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+  Write-Output "attach-endpoint: needs administrator rights $g"; exit 2
 }
 
 # --- privileges to take ownership of SYSTEM-owned MMDevices keys ---
@@ -98,7 +106,10 @@ try {
     }
   }
   $rb = (Get-ItemProperty -Path $fxp -Name "$fx,$($writeSlots[0])" -EA SilentlyContinue)."$fx,$($writeSlots[0])"
-  if ($rb -eq $clsid) { Write-Output "attach-endpoint: attached+verified $g mode=$($writeSlots -join '+')" }
+  if ($rb -eq $clsid) {
+    Write-Output "attach-endpoint: attached+verified $g mode=$($writeSlots -join '+')"
+    Restart-Service audiosrv -Force -EA SilentlyContinue
+  }
   else { Write-Output "attach-endpoint: READ-BACK MISMATCH $g got '$rb'" }
 } catch {
   Write-Output "attach-endpoint: FAILED $g : $($_.Exception.Message)"

@@ -1,15 +1,17 @@
-//! The first step of `contrib/windows/attach-endpoint.ps1`, done in-process: does a render
-//! endpoint already carry the Resonance APO? Only an endpoint that still needs it gets the
-//! script, which is a `PowerShell` child process; [`installed_script`] finds the copy to run.
+//! The Resonance APO and one render endpoint: does the endpoint already carry it, and the two
+//! ways of attaching it with `contrib/windows/attach-endpoint.ps1`, a `PowerShell` script.
+//! The daemon runs the script itself for every endpoint that still needs it, which works only
+//! when it has administrator rights. The app offers [`attach_elevated`] for the others.
 //!
-//! The check may be stricter than the script's, never looser. An endpoint wrongly reported as
-//! attached would stay without the equalizer; one wrongly reported as not attached only costs
-//! the script run, and the script then decides for itself.
+//! The check is the script's first step, done in-process. It may be stricter than the
+//! script's, never looser. An endpoint wrongly reported as attached would stay without the
+//! equalizer; one wrongly reported as not attached only costs the script run, and the script
+//! then decides for itself.
 
 use std::path::{Path, PathBuf};
 
 /// The per-endpoint attach script, compiled in for a daemon that was not installed.
-pub(super) const SCRIPT: &str = include_str!("../../../../contrib/windows/attach-endpoint.ps1");
+pub const SCRIPT: &str = include_str!("../../../contrib/windows/attach-endpoint.ps1");
 /// File name of the copy the installer puts next to the executables.
 const INSTALLED_SCRIPT: &str = "attach-endpoint.ps1";
 
@@ -52,13 +54,13 @@ fn is_apo_clsid(data: &[u8]) -> bool {
 }
 
 /// The line the script prints on its fast path.
-pub(super) fn already_attached(guid: &str) -> String {
+pub fn already_attached(guid: &str) -> String {
     format!("attach-endpoint: already attached {guid}")
 }
 
 /// The script next to `exe`, where the installer puts it. `None` for a daemon that was not
 /// installed (a development build, the e2e harness).
-pub(super) fn installed_script(exe: &Path) -> Option<PathBuf> {
+pub fn installed_script(exe: &Path) -> Option<PathBuf> {
     let script = exe.parent()?.join(INSTALLED_SCRIPT);
     script.is_file().then_some(script)
 }
@@ -66,7 +68,7 @@ pub(super) fn installed_script(exe: &Path) -> Option<PathBuf> {
 /// The script's fast path: one of the endpoint's effect slots already holds our CLSID. A
 /// missing or unreadable key is "no", as it is for the script.
 #[cfg(target_os = "windows")]
-pub(super) fn is_attached(guid: &str) -> bool {
+pub fn is_attached(guid: &str) -> bool {
     fx_properties_path(guid)
         .and_then(|path| windows_registry::LOCAL_MACHINE.open(path).ok())
         .is_some_and(|fx_properties| slots_hold_apo(&fx_properties))
@@ -82,6 +84,77 @@ fn slots_hold_apo(fx_properties: &windows_registry::Key) -> bool {
             matches!(value.ty(), Type::String | Type::ExpandString) && is_apo_clsid(&value)
         })
     })
+}
+
+/// The registry GUID for a render endpoint, parsed from its WASAPI id
+/// (`{0.0.0.00000000}.{<guid>}` → `{<guid>}`).
+#[must_use]
+pub fn endpoint_guid(wasapi_id: &str) -> Option<&str> {
+    wasapi_id.rsplit('.').next().filter(|s| s.starts_with('{'))
+}
+
+/// The endpoint of output `wasapi_id` when the installed equalizer is missing from it: the
+/// one the app offers to set up. `None` on a PC where the APO itself is not installed (a
+/// copy of the app that was only unpacked), where no endpoint can get it.
+#[cfg(target_os = "windows")]
+#[must_use]
+pub fn unattached_endpoint(wasapi_id: &str) -> Option<&str> {
+    endpoint_guid(wasapi_id).filter(|guid| {
+        fx_properties_path(guid).is_some()
+            && !is_attached(guid)
+            && windows_registry::LOCAL_MACHINE
+                .open(format!(r"SOFTWARE\Classes\CLSID\{APO_CLSID}"))
+                .is_ok()
+    })
+}
+
+/// Run the installed script for one endpoint with administrator rights. Windows asks the user
+/// first; this returns once they have answered, and the script then runs on its own: it
+/// attaches the APO and restarts Windows audio so the endpoint takes it up.
+///
+/// # Errors
+/// The user declined, this copy of the app has no installed script, `guid` is not a plain
+/// endpoint GUID, or `PowerShell` could not be started.
+#[cfg(target_os = "windows")]
+#[expect(unsafe_code, reason = "starting a process elevated is Win32 FFI")]
+pub fn attach_elevated(guid: &str) -> std::io::Result<()> {
+    use std::ffi::{OsStr, OsString};
+    use std::io::{Error, ErrorKind};
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    // Only a plain GUID may reach the command line.
+    fx_properties_path(guid).ok_or(ErrorKind::InvalidInput)?;
+    let script = installed_script(&std::env::current_exe()?).ok_or(ErrorKind::NotFound)?;
+    let mut parameters = OsString::from(r#"-NoProfile -ExecutionPolicy Bypass -File ""#);
+    parameters.push(script);
+    parameters.push(format!(r#"" -EndpointGuid "{guid}""#));
+    let wide = |text: &OsStr| text.encode_wide().chain([0]).collect::<Vec<u16>>();
+    let (verb, program, parameters) = (
+        wide("runas".as_ref()),
+        wide("powershell.exe".as_ref()),
+        wide(&parameters),
+    );
+    // SAFETY: every string is a NUL-terminated buffer that outlives the call, and the two
+    // null pointers (no owner window, no working directory) are allowed by the function.
+    let code = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            program.as_ptr(),
+            parameters.as_ptr(),
+            std::ptr::null(),
+            SW_HIDE,
+        )
+    };
+    // By the function's contract a value of 32 or less is a failure, and the reason is the
+    // thread's last error: a declined prompt is `ERROR_CANCELLED`.
+    if code as usize > 32 {
+        Ok(())
+    } else {
+        Err(Error::last_os_error())
+    }
 }
 
 #[cfg(test)]
@@ -156,6 +229,16 @@ mod tests {
     }
 
     #[test]
+    fn the_endpoint_guid_is_the_last_part_of_the_output_id() {
+        assert_eq!(
+            endpoint_guid("{0.0.0.00000000}.{0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0}"),
+            Some("{0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0}")
+        );
+        assert_eq!(endpoint_guid("alsa_output.pci-0000_00_1f.3"), None);
+        assert_eq!(endpoint_guid(""), None);
+    }
+
+    #[test]
     fn only_a_plain_guid_gets_a_registry_path() {
         assert_eq!(
             fx_properties_path("{0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0}").as_deref(),
@@ -196,7 +279,7 @@ mod tests {
 
     #[test]
     fn the_installer_puts_the_script_next_to_the_daemon() {
-        let installer = include_str!("../../../../contrib/windows/resonance.iss");
+        let installer = include_str!("../../../contrib/windows/resonance.iss");
         let dest_of = |file: &str| {
             installer
                 .lines()

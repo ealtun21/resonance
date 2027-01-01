@@ -389,7 +389,7 @@ fn init_windows_control_plane(
             let endpoints = audio::win_devices::enumerate_render_endpoints();
             let default = audio::win_devices::default_render_id();
             for (id, _name) in &endpoints {
-                if let Some(guid) = audio::win_devices::endpoint_guid(id) {
+                if let Some(guid) = resonance_ipc::apo_attach::endpoint_guid(id) {
                     if attached.insert(guid.to_string()) {
                         let r = audio::win_devices::attach_apo_endpoint(guid);
                         info!("APO auto-attach {guid}: {r}");
