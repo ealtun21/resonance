@@ -121,6 +121,10 @@ install_tree() {
     for b in "${BINS[@]}"; do
         $sudo install -Dm755 "$srcdir/$b" "$bindir/$b"
     done
+    # The tray is optional, and release tarballs before v0.9.0 do not have it.
+    if [[ -f "$srcdir/resonance-tray" ]]; then
+        $sudo install -Dm755 "$srcdir/resonance-tray" "$bindir/resonance-tray"
+    fi
     [[ -f "$srcdir/LICENSE" ]] && \
         $sudo install -Dm644 "$srcdir/LICENSE" "$prefix/share/licenses/resonance/LICENSE" || true
     # Font and icon licences: `licenses/` in a release tarball, the assets dir in a checkout.

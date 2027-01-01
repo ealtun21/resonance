@@ -17,18 +17,16 @@ pub(crate) fn curve_points(bands: &[BandState], sample_rate: f64, n: usize) -> V
     resonance_ipc::fr::curve_points_range(bands, sample_rate, n, LOG_MIN, LOG_MAX, TUI_CLAMP_DB)
 }
 
-/// x-axis tick positions and labels (log10 of freq).
-pub(crate) fn x_axis_ticks() -> Vec<(f64, &'static str)> {
-    vec![
-        (20f64.log10(), "20"),
-        (50f64.log10(), "50"),
-        (100f64.log10(), "100"),
-        (200f64.log10(), "200"),
-        (500f64.log10(), "500"),
-        (1000f64.log10(), "1k"),
-        (2000f64.log10(), "2k"),
-        (5000f64.log10(), "5k"),
-        (10000f64.log10(), "10k"),
-        (20000f64.log10(), "20k"),
-    ]
-}
+/// x-axis ticks: frequency in Hz and its label.
+pub(crate) const X_AXIS_TICKS: [(f64, &str); 10] = [
+    (20.0, "20"),
+    (50.0, "50"),
+    (100.0, "100"),
+    (200.0, "200"),
+    (500.0, "500"),
+    (1000.0, "1k"),
+    (2000.0, "2k"),
+    (5000.0, "5k"),
+    (10000.0, "10k"),
+    (20000.0, "20k"),
+];

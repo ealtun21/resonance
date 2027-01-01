@@ -876,7 +876,7 @@ impl App {
             return None;
         }
         let inner = crate::layout::block_inner(p.effects);
-        let rows = crate::layout::effect_rows(inner, EFFECT_NAMES.len());
+        let rows = crate::layout::effect_rows(inner, EFFECT_NAMES.len(), self.effect_cursor);
         rows.iter().position(|r| crate::layout::hit(*r, col, row))
     }
 

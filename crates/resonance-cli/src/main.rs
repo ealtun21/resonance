@@ -57,7 +57,7 @@ enum Sub {
         #[arg(allow_negative_numbers = true)]
         value: i8,
     },
-    /// Toggle or set daemon power
+    /// Switch the sound processing on or off
     Power {
         /// on | off
         state: String,
@@ -214,9 +214,10 @@ enum Sub {
         /// Slot: a | b
         slot: String,
     },
-    /// Import a preset file (.fac / APO .txt) as a saved profile (does not load it)
+    /// Import a preset file (.fac / APO .txt) or an exported profile (.toml) as a saved profile
+    /// (does not load it)
     Import {
-        /// Path to preset file
+        /// Path to the preset or profile file
         path: String,
         /// Profile name (defaults to the file name)
         name: Option<String>,
@@ -324,7 +325,7 @@ enum DaemonAction {
     Install,
     /// Remove the user service unit (systemd unit or launchd plist)
     Uninstall,
-    /// Show service install/active/enabled status (default)
+    /// Show service install/active/enabled status
     Status,
 }
 
@@ -344,7 +345,7 @@ enum TrayAction {
     Install,
     /// Remove the autostart entry
     Uninstall,
-    /// Show running/autostart status (default)
+    /// Show running/autostart status
     Status,
     /// Get or set a config value: left-click | poll | quit-stops-daemon | recent
     Config {
@@ -794,23 +795,60 @@ fn run_apps() -> Result<()> {
 
 /// `resonance app <key> volume|mute …`: map to a per-app control command.
 fn run_app(key: &str, action: &AppAction) -> Result<()> {
-    let cmd = match action {
+    let (cmd, done) = match action {
         AppAction::Volume { percent } => {
             if *percent > 400 {
                 bail!("volume must be 0–400, got {percent}");
             }
-            Command::SetAppVolume {
+            let cmd = Command::SetAppVolume {
                 key: key.to_string(),
                 volume: f64::from(*percent) / 100.0,
-            }
+            };
+            (cmd, format!("volume {percent}%"))
         }
-        AppAction::Mute { state } => Command::SetAppMute {
-            key: key.to_string(),
-            muted: parse_bool(state)?,
-        },
+        AppAction::Mute { state } => {
+            let muted = parse_bool(state)?;
+            let key = key.to_string();
+            let done = if muted { "muted" } else { "unmuted" };
+            (Command::SetAppMute { key, muted }, done.to_string())
+        }
+    };
+    let name = match send(Command::GetState)? {
+        Response::State(s) => s
+            .apps
+            .into_iter()
+            .find(|a| a.key == key)
+            .map(|a| a.display_name),
+        _ => None,
     };
     print_response(send(cmd)?);
+    confirm(name.as_deref(), key, &done, "resonance apps");
     Ok(())
+}
+
+/// The line after a volume or mute request, such as `Game volume 45%`. The daemon takes a request
+/// for a key it does not list and does nothing, so only a listed one is confirmed.
+fn confirmation(
+    p: &Paint,
+    name: Option<&str>,
+    key: &str,
+    done: &str,
+    list: &str,
+) -> Result<String, String> {
+    match name {
+        Some(name) => Ok(format!("{} {}", p.bold(name), p.dim(done))),
+        None => Err(format!(
+            "{} '{key}' is not in `{list}`",
+            p.yellow("warning:")
+        )),
+    }
+}
+
+fn confirm(name: Option<&str>, key: &str, done: &str, list: &str) {
+    match confirmation(&Paint::auto(), name, key, done, list) {
+        Ok(line) => println!("{line}"),
+        Err(warning) => eprintln!("{warning}"),
+    }
 }
 
 fn print_apps(p: &Paint, apps: &[resonance_ipc::AppStream]) {
@@ -859,22 +897,40 @@ fn run_sinks() -> Result<()> {
 
 /// `resonance sink <name> volume|mute …`: map to a per-sink control command.
 fn run_sink(name: &str, action: &SinkAction) -> Result<()> {
-    let cmd = match action {
+    let (cmd, done) = match action {
         SinkAction::Volume { percent } => {
             if *percent > 400 {
                 bail!("volume must be 0–400, got {percent}");
             }
-            Command::SetSinkVolume {
+            let cmd = Command::SetSinkVolume {
                 name: name.to_string(),
                 volume: f64::from(*percent) / 100.0,
-            }
+            };
+            (cmd, format!("volume {percent}%"))
         }
-        SinkAction::Mute { state } => Command::SetSinkMute {
-            name: name.to_string(),
-            muted: parse_bool(state)?,
-        },
+        SinkAction::Mute { state } => {
+            let muted = parse_bool(state)?;
+            let name = name.to_string();
+            let done = if muted { "muted" } else { "unmuted" };
+            (Command::SetSinkMute { name, muted }, done.to_string())
+        }
+    };
+    let label = match send(Command::GetState)? {
+        Response::State(s) => s
+            .sinks
+            .into_iter()
+            .find(|sink| sink.name == name)
+            .map(|sink| {
+                if sink.description.is_empty() {
+                    sink.name
+                } else {
+                    sink.description
+                }
+            }),
+        _ => None,
     };
     print_response(send(cmd)?);
+    confirm(label.as_deref(), name, &done, "resonance sinks");
     Ok(())
 }
 
@@ -1218,7 +1274,7 @@ fn print_state(p: &Paint, s: &resonance_ipc::DaemonState) {
 
     if let Some(out) = &s.active_output {
         let tail = match &s.mapped_profile {
-            Some(prof) => format!("  {} {}", p.dim("→ profile"), p.bold(prof)),
+            Some(prof) => format!("  {} {}", p.dim("→ mapped profile"), p.bold(prof)),
             None => String::new(),
         };
         println!("{}{}{tail}", label("output"), p.cyan(&s.sink_label(out)));
@@ -1454,7 +1510,7 @@ fn print_devices(p: &Paint, s: &resonance_ipc::DaemonState) {
             String::new()
         };
         let label = s.sink_label(sink);
-        // Friendly name first; keep the node.name dimmed so it's still usable in `set-output`.
+        // Friendly name first; keep the node.name dimmed so it's still usable in `resonance output`.
         let id = if label == *sink {
             String::new()
         } else {
@@ -1919,6 +1975,19 @@ mod tests {
         .save_for(&preset)
         .unwrap();
         assert_eq!(meta_tail(&preset).as_deref(), Some("flat studio"));
+    }
+
+    #[test]
+    fn volume_and_mute_confirm_only_a_listed_target() {
+        let p = Paint { on: false };
+        assert_eq!(
+            confirmation(&p, Some("Game"), "game.7", "volume 45%", "resonance apps"),
+            Ok("Game volume 45%".to_string())
+        );
+        assert_eq!(
+            confirmation(&p, None, "game.7", "muted", "resonance apps"),
+            Err("warning: 'game.7' is not in `resonance apps`".to_string())
+        );
     }
 
     #[test]

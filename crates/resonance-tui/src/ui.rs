@@ -22,6 +22,9 @@ use ratatui::{
 };
 
 const DB_RANGE: f64 = 18.0;
+/// Boost and cut colours of the response curve, the Gain column and the gain bars.
+const BOOST: Color = Color::Green;
+const CUT: Color = Color::LightRed;
 
 pub(crate) fn render(app: &App, frame: &mut Frame) {
     let p = crate::layout::panes(
@@ -221,13 +224,13 @@ fn render_footer(app: &App, frame: &mut Frame, area: Rect) {
         extra
     };
     let mut ctx = match app.focus {
-        Panel::Effects => "  •  [←→] intensity".to_string(),
-        Panel::Apps => "  •  [←→] volume  [Space] mute  [A] hide".to_string(),
-        Panel::Sinks => "  •  [←→] volume  [Space] mute  [O] hide".to_string(),
-        Panel::Bands => format!("  •  [a] add  [d] del  [t] type  [L] audition{band_adv}"),
+        Panel::Effects => "[←→] intensity".to_string(),
+        Panel::Apps => "[←→] volume  [Space] mute  [A] hide".to_string(),
+        Panel::Sinks => "[←→] volume  [Space] mute  [O] hide".to_string(),
+        Panel::Bands => format!("[a] add  [d] del  [t] type  [L] audition{band_adv}"),
         Panel::Graph => {
             format!(
-                "  •  drag node: [↑↓] gain  [←→] freq  [ ][ ] select  [a/d/t] band  [L] audition{band_adv}"
+                "drag node: [↑↓] gain  [←→] freq  [ ][ ] select  [a/d/t] band  [L] audition{band_adv}"
             )
         }
     };
@@ -238,11 +241,47 @@ fn render_footer(app: &App, frame: &mut Frame, area: Rect) {
     if app.show_ch() {
         ctx.push_str("  [w] swap L/R");
     }
-    let line = Line::from(vec![
-        Span::styled(format!(" {common}"), Style::default().fg(Color::DarkGray)),
-        Span::styled(ctx, Style::default().fg(Color::Cyan)),
-    ]);
-    frame.render_widget(Paragraph::new(line), area);
+    let (common, ctx) = fit_hints(&common, &ctx, usize::from(area.width));
+    let mut spans = vec![Span::styled(
+        format!(" {common}"),
+        Style::default().fg(Color::DarkGray),
+    )];
+    if !ctx.is_empty() {
+        spans.push(Span::styled(
+            format!("  •  {ctx}"),
+            Style::default().fg(Color::Cyan),
+        ));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// The footer hints that fit `width` whole: the common ones, then the focused panel's, in their
+/// order up to the first that does not fit. `[?] help` stays at every width. Hints are two
+/// spaces apart in both strings.
+fn fit_hints(common: &str, panel: &str, width: usize) -> (String, String) {
+    const HELP: &str = "[?] help";
+    // A hint costs its text and the gap before it. The line's one-space lead makes the first
+    // gap one shorter, and the bullet before the panel's hints makes that gap three longer.
+    let cost = |hint: &str| hint.chars().count() + 2;
+    let mut room = (width + 1).saturating_sub(cost(HELP));
+    let mut fits = |hint: &str, bullet: usize| {
+        if hint == HELP {
+            return true;
+        }
+        let need = cost(hint) + bullet;
+        let ok = need <= room;
+        // No room is left after the first miss, so nothing later jumps the queue.
+        room = if ok { room - need } else { 0 };
+        ok
+    };
+    let common: Vec<&str> = common.split("  ").filter(|hint| fits(hint, 0)).collect();
+    let panel: Vec<&str> = panel
+        .split("  ")
+        .enumerate()
+        .filter(|(i, hint)| fits(hint, if *i == 0 { 3 } else { 0 }))
+        .map(|(_, hint)| hint)
+        .collect();
+    (common.join("  "), panel.join("  "))
 }
 
 // ── Status bar ────────────────────────────────────────────────────────────
@@ -329,6 +368,11 @@ fn linear_phase_latency_ms(s: &DaemonState) -> Option<f64> {
 }
 
 fn render_status(app: &App, frame: &mut Frame, area: Rect) {
+    /// Label in front of the output's name.
+    const OUT: &str = "out ";
+    /// Cells a preset name keeps when the line is too narrow for all of it.
+    const MIN_PRESET: usize = 8;
+
     let power_span = if app.state.as_ref().is_some_and(|s| s.enabled) {
         Span::styled("● ON ", Style::default().fg(Color::Green).bold())
     } else {
@@ -356,12 +400,10 @@ fn render_status(app: &App, frame: &mut Frame, area: Rect) {
         Some(b) => (format!("dither {b}-bit"), Color::Cyan),
     };
 
-    let output_str = app
+    let output = app
         .state
         .as_ref()
-        .and_then(|s| s.active_output.as_deref().map(|o| s.sink_label(o)))
-        .map(|o| format!("🔊 {o}"))
-        .unwrap_or_default();
+        .and_then(|s| s.active_output.as_deref().map(|o| s.sink_label(o)));
 
     let status = app.status_text();
     let status_color = if status.is_empty() {
@@ -397,17 +439,26 @@ fn render_status(app: &App, frame: &mut Frame, area: Rect) {
 
     let sep = || Span::styled(" │ ", Style::default().fg(Color::DarkGray));
 
+    // The labels a narrow line gives up, in this order: (span, label).
+    let mut labels = Vec::new();
     let mut spans = vec![
         Span::styled(" ♪ Resonance ", Style::default().fg(Color::Magenta).bold()),
         power_span,
         sep(),
+    ];
+    let preset_span = spans.len();
+    labels.push((preset_span, "preset "));
+    spans.extend([
         Span::styled(format!("preset {preset}"), Style::default().fg(Color::Cyan)),
         sep(),
         Span::styled(sr, Style::default().fg(Color::DarkGray)),
         sep(),
+    ]);
+    labels.push((spans.len(), "preamp "));
+    spans.extend([
         Span::styled(preamp, Style::default().fg(preamp_color)),
         sep(),
-    ];
+    ]);
     // Dither indicator only when its toggle is on (otherwise the advanced-active
     // hint below covers a non-default hidden dither).
     if app.prefs.show_dither {
@@ -460,6 +511,7 @@ fn render_status(app: &App, frame: &mut Frame, area: Rect) {
     spans.push(sep());
     spans.push(Span::styled(out_str, Style::default().fg(level_color)));
     spans.push(sep());
+    labels.push((spans.len(), "DSP "));
     spans.push(Span::styled(dsp_str, Style::default().fg(dsp_color)));
     spans.push(sep());
     // Always reserve the clip slot so it flips OK→CLIP in place without shifting.
@@ -468,9 +520,36 @@ fn render_status(app: &App, frame: &mut Frame, area: Rect) {
     } else {
         spans.push(Span::styled(" OK ", Style::default().fg(Color::DarkGray)));
     }
-    if !output_str.is_empty() {
+    // Too narrow: labels go first, then the end of the preset name, then the end of the output
+    // name, which is cut but not dropped.
+    let name_width = output.as_ref().map_or(0, |name| name.chars().count());
+    let wanted = spans.iter().map(Span::width).sum::<usize>()
+        + output.as_ref().map_or(0, |_| 3 + OUT.len() + name_width);
+    let mut over = wanted.saturating_sub(usize::from(area.width));
+    for (i, label) in labels {
+        if over == 0 {
+            break;
+        }
+        if let Some(span) = spans.get_mut(i)
+            && let Some(value) = span.content.strip_prefix(label).map(str::to_owned)
+        {
+            span.content = value.into();
+            over = over.saturating_sub(label.len());
+        }
+    }
+    if over > 0
+        && let Some(span) = spans.get_mut(preset_span)
+    {
+        let full = span.content.chars().count();
+        let cut = fit_name(&span.content, full.saturating_sub(over).max(MIN_PRESET));
+        over = over.saturating_sub(full.saturating_sub(cut.chars().count()));
+        span.content = cut.into();
+    }
+    if let Some(name) = output {
+        let name = fit_name(&name, name_width.saturating_sub(over).max(2));
         spans.push(sep());
-        spans.push(Span::styled(output_str, Style::default().fg(Color::Cyan)));
+        spans.push(Span::styled(OUT, Style::default().fg(Color::DarkGray)));
+        spans.push(Span::styled(name, Style::default().fg(Color::Cyan)));
     }
     spans.push(Span::styled(status_str, Style::default().fg(status_color)));
 
@@ -673,10 +752,7 @@ fn render_eq_curve(app: &App, frame: &mut Frame, area: Rect) {
     let n_points = (inner.width as usize * 2).clamp(240, 1600);
     let curve_data = curve::curve_points(&bands, sr, n_points);
 
-    let ticks = curve::x_axis_ticks();
-    let (Some(&(log_min, _)), Some(&(log_max, _))) = (ticks.first(), ticks.last()) else {
-        return;
-    };
+    let (log_min, log_max) = crate::layout::graph_log_range();
 
     // Band markers: a dot at (log10(freq), gain) for each enabled band, with the
     // selected one split out so it draws last in its highlight colour.
@@ -686,10 +762,9 @@ fn render_eq_curve(app: &App, frame: &mut Frame, area: Rect) {
 
     let zero_pts: Vec<(f64, f64)> = vec![(log_min, 0.0), (log_max, 0.0)];
 
-    let x_labels: Vec<Span> = ticks
-        .iter()
-        .map(|(_, label)| Span::styled(*label, Style::default().fg(Color::DarkGray)))
-        .collect();
+    // The chart spreads its axis labels evenly, which is wrong on a log axis. A blank one makes
+    // it keep the axis line and the label row; `render_freq_labels` fills that row.
+    let x_labels = [""];
     let y_labels = eq_y_axis_labels();
 
     // Reference overlay (target / measurement / result) and its tolerance band,
@@ -777,6 +852,47 @@ fn render_eq_curve(app: &App, frame: &mut Frame, area: Rect) {
         .hidden_legend_constraints((Constraint::Ratio(1, 3), Constraint::Ratio(1, 3)));
 
     frame.render_widget(chart, inner);
+    render_freq_labels(frame, area);
+}
+
+/// Start column and text of the frequency labels under the plot: each one centred on the column
+/// its frequency is plotted at and kept inside the panel. A label that would touch a neighbour
+/// is left out; the two ends of the range stay.
+fn freq_labels(inner: Rect, plot: Rect) -> Vec<(u16, &'static str)> {
+    let place = |&(hz, text): &(f64, &'static str)| {
+        let width = text.len() as u16;
+        let centre = crate::layout::graph_node_col(plot, hz);
+        let last_start = inner.right().saturating_sub(width).max(inner.x);
+        let start = centre.saturating_sub(width.saturating_sub(1) / 2);
+        (start.clamp(inner.x, last_start), text)
+    };
+    let end = |&(start, text): &(u16, &str)| start + text.len() as u16;
+    let [first, middle @ .., last] = &curve::X_AXIS_TICKS;
+    let last = place(last);
+    let mut kept = vec![place(first)];
+    for label in middle.iter().map(place) {
+        // A free cell on both sides.
+        if kept.last().is_some_and(|prev| end(prev) < label.0) && end(&label) < last.0 {
+            kept.push(label);
+        }
+    }
+    if kept.last().is_some_and(|prev| end(prev) < last.0) {
+        kept.push(last);
+    }
+    kept
+}
+
+fn render_freq_labels(frame: &mut Frame, eq: Rect) {
+    let inner = crate::layout::block_inner(eq);
+    // Below this the chart has no label row or narrower y labels, and the plot is elsewhere.
+    if inner.height < 2 || inner.width < 9 {
+        return;
+    }
+    let y = inner.bottom() - 1;
+    let style = Style::default().fg(Color::DarkGray);
+    for (x, text) in freq_labels(inner, crate::layout::eq_plot_area(eq)) {
+        frame.buffer_mut().set_string(x, y, text, style);
+    }
 }
 
 /// Split the response polyline into contiguous colour runs by gain sign so the
@@ -788,8 +904,8 @@ fn curve_runs(points: &[(f64, f64)]) -> Vec<(Color, Vec<(f64, f64)>)> {
     }
     const fn colour(bk: u8) -> Color {
         match bk {
-            2 => Color::Green,
-            0 => Color::LightRed,
+            2 => BOOST,
+            0 => CUT,
             _ => Color::Cyan,
         }
     }
@@ -934,13 +1050,13 @@ fn render_effects(app: &App, frame: &mut Frame, area: Rect) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    // All effects stacked vertically, filling the column.
-    let rows = crate::layout::effect_rows(inner, EFFECT_NAMES.len());
-    for (idx, block_rect) in rows.iter().enumerate() {
-        // Vertically centre the single content line within its block.
-        let y = block_rect.y + block_rect.height / 2;
-        let line = Rect::new(block_rect.x, y, block_rect.width, 1);
-        render_effect_row(app, frame, idx, line, focused);
+    // Each effect on the first line of its rectangle; one scrolled out of view has none.
+    let rows = crate::layout::effect_rows(inner, EFFECT_NAMES.len(), app.effect_cursor);
+    for (idx, row) in rows.iter().enumerate() {
+        if row.height > 0 {
+            let line = Rect { height: 1, ..*row };
+            render_effect_row(app, frame, idx, line, focused);
+        }
     }
 }
 
@@ -979,10 +1095,11 @@ fn render_effect_row(app: &App, frame: &mut Frame, idx: usize, area: Rect, panel
     // the gauge colour and the signed label (bipolar effects), not a half-full bar.
     let ratio = intensity.abs().clamp(0.0, 1.0);
 
-    // Layout: name (10) + gauge (remaining) + " NNNN% " (6) + gap (1) + enable (1)
+    // Layout: name (10) + gauge (remaining) + " NNNN% " (6) + gap (1) + enable (1). The gauge
+    // is what shrinks in a narrow panel, so the names stay whole and the bars start in one column.
     let [name_area, gauge_area, pct_area, _gap, enable_area] = Layout::horizontal([
         Constraint::Length(10),
-        Constraint::Min(6),
+        Constraint::Min(0),
         Constraint::Length(6),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -1642,17 +1759,15 @@ fn gain_bar(db: f64, width: usize) -> String {
 
 // ── Band cell colour mapping ───────────────────────────────────────────────
 
-/// Gain: neutral grey at 0, deepening green for boosts, deepening red for cuts.
+/// Gain: neutral grey at 0, else the boost or cut colour of the response curve. Both come from
+/// the terminal's palette, so the Gain column and the gain bars follow its theme.
 fn gain_color(db: f64) -> Color {
     if db.abs() < 0.1 {
-        return Color::Gray;
-    }
-    let t = (db.abs() / 15.0).clamp(0.0, 1.0);
-    let lvl = (130.0 + 125.0 * t) as u8;
-    if db > 0.0 {
-        Color::Rgb(40, lvl, 40)
+        Color::Gray
+    } else if db > 0.0 {
+        BOOST
     } else {
-        Color::Rgb(lvl, 45, 45)
+        CUT
     }
 }
 
@@ -1730,14 +1845,15 @@ fn render_browser(b: &Browser, frame: &mut Frame, area: Rect) {
         .iter()
         .map(|it| {
             if it.is_dir {
+                // Folders are cyan and end in a slash; files are white.
                 let label = if it.name == ".." {
-                    "  ..".to_string()
+                    "..".to_string()
                 } else {
-                    format!("📁 {}/", it.name)
+                    format!("{}/", it.name)
                 };
                 ListItem::new(label).style(Style::default().fg(Color::Cyan))
             } else {
-                ListItem::new(format!("🎵 {}", it.name)).style(Style::default().fg(Color::White))
+                ListItem::new(it.name.as_str()).style(Style::default().fg(Color::White))
             }
         })
         .collect();
@@ -3017,6 +3133,194 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
         term.draw(|f| render(app, f)).unwrap();
         buffer_text(term.backend().buffer())
+    }
+
+    #[test]
+    fn frequency_labels_sit_under_their_frequency() {
+        let known: Vec<&str> = curve::X_AXIS_TICKS.iter().map(|&(_, text)| text).collect();
+        for (w, h) in [(64, 30), (100, 40), (173, 60)] {
+            let mut app = App::new();
+            let mut st = fixture(2);
+            st.bands = vec![band(1000.0, ChannelMask::ALL)];
+            app.state = Some(st);
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| render(&app, f)).unwrap();
+            let buf = term.backend().buffer();
+            let eq = crate::layout::panes(
+                buf.area,
+                app.prefs.show_spectrum,
+                app.apps_visible(),
+                app.sinks_visible(),
+            )
+            .eq;
+            let plot = crate::layout::eq_plot_area(eq);
+            // The column the chart itself drew the 1 kHz band's marker in.
+            let marker = (plot.y..plot.bottom())
+                .flat_map(|y| (plot.x..plot.right()).map(move |x| (x, y)))
+                .find(|&at| buf[at].symbol() == "•")
+                .map(|(x, _)| x)
+                .expect("the band's marker");
+            let inner = crate::layout::block_inner(eq);
+            let row: Vec<&str> = (inner.x..inner.right())
+                .map(|x| buf[(x, inner.bottom() - 1)].symbol())
+                .collect();
+            let one_k = row
+                .windows(4)
+                .position(|cells| cells == [" ", "1", "k", " "])
+                .expect("the 1k label");
+            assert_eq!(
+                inner.x + one_k as u16 + 1,
+                marker,
+                "1k is not under 1 kHz at width {w}"
+            );
+            // Whole labels only, none glued to a neighbour, and both ends of the range.
+            let text = row.concat();
+            let shown: Vec<&str> = text.split_whitespace().collect();
+            assert!(shown.iter().all(|label| known.contains(label)), "{shown:?}");
+            assert_eq!(shown.first(), Some(&"20"), "width {w}");
+            assert_eq!(shown.last(), Some(&"20k"), "width {w}");
+        }
+    }
+
+    #[test]
+    fn footer_hints_fit_whole_and_help_always_stays() {
+        let common = "[Tab] focus  [↑↓] select  [?] help  [q] quit";
+        let panel = "[←→] intensity  [x] more";
+        let fit = |width| {
+            let (common, panel) = fit_hints(common, panel, width);
+            if panel.is_empty() {
+                format!(" {common}")
+            } else {
+                format!(" {common}  •  {panel}")
+            }
+        };
+        let full = format!(" {common}  •  {panel}");
+        let width = full.chars().count();
+        assert_eq!(fit(width), full);
+        // One cell short: the last hint goes whole.
+        assert_eq!(fit(width - 1), format!(" {common}  •  [←→] intensity"));
+        // A hint that does not fit ends the row: nothing after it moves up, except help.
+        assert_eq!(fit(22), " [Tab] focus  [?] help");
+        assert_eq!(fit(21), " [?] help");
+        assert_eq!(fit(3), " [?] help");
+    }
+
+    #[test]
+    fn narrow_footer_keeps_help_and_cuts_no_hint() {
+        let mut app = App::new();
+        app.state = Some(fixture(2));
+        let footer = |w: u16| {
+            render_to_text(&app, w, 44)
+                .lines()
+                .last()
+                .unwrap()
+                .to_string()
+        };
+        let hints = |row: &str| -> Vec<String> {
+            row.split("  ")
+                .map(|hint| hint.trim().to_string())
+                .filter(|hint| !hint.is_empty())
+                .collect()
+        };
+        let all = hints(&footer(400));
+        assert!(all.iter().any(|hint| hint == "[q] quit"), "{all:?}");
+        for w in [30, 60, 80, 100, 120, 149] {
+            let shown = hints(&footer(w));
+            assert!(shown.iter().any(|hint| hint == "[?] help"), "width {w}");
+            assert!(
+                shown.iter().all(|hint| all.contains(hint)),
+                "cut hint at width {w}: {shown:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn status_line_keeps_the_output_name_when_narrow() {
+        let mut app = App::new();
+        let mut st = fixture(2);
+        st.current_preset = Some("Headphone correction".into());
+        st.active_output = Some("Living Room Speakers".into());
+        app.state = Some(st);
+        let status = |w: u16| {
+            let text = render_to_text(&app, w, 44);
+            text.lines().next().unwrap().trim_end().to_string()
+        };
+        let full = status(300);
+        assert!(full.contains("│ preset Headphone correction │"), "{full}");
+        assert!(full.ends_with("│ out Living Room Speakers"), "{full}");
+        let fit = full.chars().count() as u16;
+        assert_eq!(status(fit), full);
+        // One cell short: a label goes and every value stays.
+        let tight = status(fit - 1);
+        assert!(tight.contains("ON  │ Headphone correction │"), "{tight}");
+        assert!(tight.contains("preamp") && tight.contains("DSP"), "{tight}");
+        assert!(tight.ends_with("│ out Living Room Speakers"), "{tight}");
+        // "preset ", "preamp " and "DSP " make 18 cells.
+        let bare = status(fit - 18);
+        assert!(!bare.contains("preamp") && !bare.contains("DSP"), "{bare}");
+        assert!(bare.contains("│ Headphone correction │"), "{bare}");
+        assert!(bare.ends_with("│ out Living Room Speakers"), "{bare}");
+        // Then the preset name gives up its end, down to eight cells.
+        let short = status(fit - 18 - 5);
+        assert!(short.contains("│ Headphone corr… │"), "{short}");
+        assert!(short.ends_with("│ out Living Room Speakers"), "{short}");
+        // Only then the output name is cut, and it is still there.
+        let cut = status(fit - 18 - 12 - 3);
+        assert!(cut.contains("│ Headpho… │"), "{cut}");
+        assert!(cut.ends_with("│ out Living Room Spea…"), "{cut}");
+        assert_eq!(cut.chars().count() as u16, fit - 18 - 12 - 3);
+    }
+
+    #[test]
+    fn effect_rows_are_evenly_spaced_and_never_share_a_line() {
+        let lines = |height: u16, cursor: usize| -> Vec<Option<u16>> {
+            crate::layout::effect_rows(Rect::new(0, 0, 20, height), 6, cursor)
+                .iter()
+                .map(|row| (row.height > 0).then_some(row.y))
+                .collect()
+        };
+        // Room to spare: the same gap between all of them, the group in the middle.
+        assert_eq!(lines(12, 0), [0, 2, 4, 6, 8, 10].map(Some));
+        assert_eq!(lines(13, 0), [1, 3, 5, 7, 9, 11].map(Some));
+        assert_eq!(lines(8, 0), [1, 2, 3, 4, 5, 6].map(Some));
+        // Fewer lines than effects: a line each, scrolled to the cursor.
+        assert_eq!(
+            lines(4, 0),
+            [Some(0), Some(1), Some(2), Some(3), None, None]
+        );
+        assert_eq!(
+            lines(4, 5),
+            [None, None, Some(0), Some(1), Some(2), Some(3)]
+        );
+        assert_eq!(lines(0, 0), [None; 6]);
+    }
+
+    #[test]
+    fn short_effects_panel_scrolls_to_the_selected_effect() {
+        let mut app = App::new();
+        app.prefs.show_spectrum = true;
+        app.state = Some(fixture(2));
+        app.effect_cursor = EFFECT_NAMES.len() - 1;
+        let (w, h) = (80, 33);
+        let effects = crate::layout::panes(Rect::new(0, 0, w, h), true, false, false).effects;
+        let inner = crate::layout::block_inner(effects);
+        assert!(
+            inner.height < 6,
+            "the panel must be too short for this test"
+        );
+        let text = render_to_text(&app, w, h);
+        // The last effects are shown whole, each on its own line; the first is scrolled away.
+        assert!(text.contains("Crossfeed "), "{text}");
+        assert!(text.contains("Dyn Boost "), "{text}");
+        assert!(text.contains("Bass "), "{text}");
+        assert!(!text.contains("Fideli"), "{text}");
+    }
+
+    #[test]
+    fn gain_colours_come_from_the_terminal_palette() {
+        assert_eq!(gain_color(6.0), Color::Green);
+        assert_eq!(gain_color(-0.5), Color::LightRed);
+        assert_eq!(gain_color(0.0), Color::Gray);
     }
 
     #[test]
