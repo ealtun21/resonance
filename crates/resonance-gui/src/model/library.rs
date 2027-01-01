@@ -178,12 +178,10 @@ impl Model {
 
     /// What to say when [`Self::recent_changes`] has nothing to list.
     pub(crate) const fn no_changes_text(&self) -> &'static str {
-        if !self.dirty {
-            "No changes since last save."
-        } else if self.measurement_changed {
-            "The measurement changed since last save."
-        } else {
+        if self.dirty {
             "Only tiny changes since last save."
+        } else {
+            "No changes since last save."
         }
     }
 
@@ -663,7 +661,6 @@ impl Model {
                     } else if step.profile.as_ref() == Some(&name) {
                         // The file no longer holds the sound of that load.
                         step.dirty = true;
-                        step.measurement_changed = true;
                     }
                 }
                 self.say(format!("Saved '{name}'"));
@@ -786,7 +783,6 @@ impl Model {
         }
         let profile = origin.profile.clone();
         (self.load, self.dirty) = (origin.load, origin.dirty);
-        self.measurement_changed = origin.measurement_changed;
         self.current.clone_from(&profile);
         let load = self.load;
         self.emit(ProfileEvent::Returned { profile, load });
@@ -807,7 +803,6 @@ impl Model {
     fn mark_saved(&mut self, revision: u64) {
         if self.revision == revision {
             self.dirty = false;
-            self.measurement_changed = false;
         }
         self.changes |= Changes::PROFILES | Changes::STATE;
     }
@@ -872,9 +867,8 @@ impl Model {
         if std::mem::take(&mut self.unsure) && differs && self.load == 0 {
             self.doubtful.push(self.load);
         }
-        let dirty = differs || self.measurement_changed;
-        if self.dirty != dirty {
-            self.dirty = dirty;
+        if self.dirty != differs {
+            self.dirty = differs;
             self.changes |= Changes::STATE;
         }
     }
@@ -933,7 +927,6 @@ impl Model {
         }
         self.overlay.clear_chain();
         self.dirty = false;
-        self.measurement_changed = false;
         // Whatever a peek or a switch would go back to is no longer what plays.
         self.hold = Hold::Free;
         self.changes |= Changes::STATE;

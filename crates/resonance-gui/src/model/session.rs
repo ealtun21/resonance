@@ -7,9 +7,9 @@ use super::event::{AppEvent, Changes};
 use super::format;
 use super::library::{Action, ProfileEvent};
 use super::pending::Pending;
-use super::prefs::{Page, UiMode, ZoomStep};
+use super::prefs::{Page, ProfileReference, UiMode, ZoomStep};
 use super::profiles::{ProfileName, with_causes};
-use super::reference::{DemoView, RefError, RefEvent, RefUpdate, ReferenceModel};
+use super::reference::{DemoView, RefError, RefEvent, RefUpdate, ReferenceModel, Selection};
 use super::startup::RunMode;
 use super::tone::{
     self, Choice, EditPhase, ListeningTest, StartingPoint, TestProgress, ToneSlot, ToneValues,
@@ -19,7 +19,6 @@ use super::undo::{Dial, Edit, Label, Snapshot};
 use super::{Connection, Hold, Model};
 use async_channel::Sender as EventSender;
 use resonance_ipc::{BandState, Command, DaemonState};
-use resonance_reference::reference::MeasurementBundle;
 use serde::de::DeserializeOwned;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -117,11 +116,16 @@ pub(crate) struct Session {
     /// The chain from before a test the connection was lost in. The daemon may still play
     /// the variant, or bring it back when it restarts.
     put_back: Option<Snapshot>,
-    /// The load whose measurement is on screen, and those of the loads undo can go back to.
+    /// The measurement and target seen last. Another one on screen is a choice of the user,
+    /// which the current profile remembers.
+    selection: Selection,
+    /// The load whose selection is on screen, and those of the loads undo can go back to.
     measured_load: u64,
-    left_measurements: HashMap<u64, Option<MeasurementBundle>>,
-    /// Whether the reference layer knows which profile was loaded before the GUI started.
+    left_selections: HashMap<u64, Selection>,
+    /// Whether the profile the daemon had when the GUI started got to show what it remembers.
     profile_baseline: bool,
+    /// The profiles that were told to remember something that is gone: said once each.
+    told_gone: HashSet<String>,
     last_save: Instant,
     save_failed: bool,
     /// Keeps the request channels of a model without worker threads open.
@@ -164,6 +168,8 @@ impl Session {
             session.report(shown);
         }
         session.force(&startup.forced);
+        // What the start itself put on screen is nobody's choice.
+        session.selection = session.reference.selection();
         session
     }
 
@@ -171,13 +177,15 @@ impl Session {
         let last_save = model.now();
         Self {
             model,
-            reference,
             pending: Changes::NONE,
             test: None,
             put_back: None,
+            selection: reference.selection(),
             measured_load: 0,
-            left_measurements: HashMap::new(),
+            left_selections: HashMap::new(),
             profile_baseline: false,
+            told_gone: HashSet::new(),
+            reference,
             last_save,
             save_failed: false,
             #[cfg(test)]
@@ -292,6 +300,21 @@ impl Session {
         if fresh.contains(Changes::FILES) {
             self.on_picked_file();
         }
+        if !self.profile_baseline
+            && let Some(profile) = self.model.current_profile().map(daemon_name)
+        {
+            // Only now the library confirms the profile the daemon had at the start. Without
+            // anything remembered for it, what the last run showed stays.
+            self.profile_baseline = true;
+            if self.model.prefs().profile_reference.contains_key(&profile) {
+                self.show_remembered(&profile);
+                self.selection = self.reference.selection();
+                self.pending |= Changes::REFERENCE;
+            }
+        }
+        if self.pending.contains(Changes::REFERENCE) {
+            self.remember_selection();
+        }
         // The glue may have said or changed something itself.
         self.pending |= self.model.take_changes();
     }
@@ -336,11 +359,6 @@ impl Session {
     fn on_connection(&mut self) {
         match self.model.connection() {
             Connection::Connected(_) => {
-                if !self.profile_baseline {
-                    self.profile_baseline = true;
-                    let loaded = self.model.current.as_deref().map(daemon_name);
-                    self.reference.on_profile_changed(loaded.as_deref());
-                }
                 if let Some(before) = self.put_back.take() {
                     self.model.play(before);
                     self.model
@@ -387,7 +405,6 @@ impl Session {
         match self.reference.handle(event, daemon) {
             None | Some(RefUpdate::Changed) => {}
             Some(RefUpdate::MeasurementLoaded { name }) => {
-                self.model.mark_measurement_changed();
                 self.model.say(format!("loaded {name}"));
             }
             Some(RefUpdate::TargetAdded { name }) => {
@@ -414,14 +431,11 @@ impl Session {
     /// Show a local curve file as the measurement.
     pub(crate) fn load_measurement(&mut self, path: &Path) {
         let loaded = self.reference_mut().load_measurement(path);
-        if self.report(loaded).is_some() {
-            self.model.mark_measurement_changed();
-        }
+        self.report(loaded);
     }
 
     pub(crate) fn clear_measurement(&mut self) {
         self.reference_mut().clear_measurement();
-        self.model.mark_measurement_changed();
     }
 
     /// Add a curve file to the target library and select it.
@@ -449,51 +463,112 @@ impl Session {
 
     fn on_profile_events(&mut self) {
         let mut events = self.model.take_profile_events();
-        // A save keeps the measurement with its profile; a switch handled first would
-        // have dropped that measurement already.
+        // A save keeps what is on screen with its profile; a switch handled first would have
+        // replaced that already.
         events.sort_by_key(|event| !matches!(event, ProfileEvent::Saved { .. }));
         for event in events {
             match event {
                 ProfileEvent::Saved { name } => {
-                    self.reference.on_profile_saved(&daemon_name(&name));
+                    let shown = self.reference.selection().names();
+                    self.remember(daemon_name(&name), shown);
                 }
-                ProfileEvent::Renamed { from, to } => self
-                    .reference
-                    .on_profile_renamed(&daemon_name(&from), &daemon_name(&to)),
-                ProfileEvent::Duplicated { from, to } => self
-                    .reference
-                    .on_profile_duplicated(&daemon_name(&from), &daemon_name(&to)),
+                ProfileEvent::Renamed { from, to } => {
+                    let (from, to) = (daemon_name(&from), daemon_name(&to));
+                    self.reference.on_profile_renamed(&from, &to);
+                    self.model.update_prefs(|prefs| {
+                        if let Some(kept) = prefs.profile_reference.remove(&from) {
+                            prefs.profile_reference.insert(to, kept);
+                        }
+                    });
+                }
+                ProfileEvent::Duplicated { from, to } => {
+                    let (from, to) = (daemon_name(&from), daemon_name(&to));
+                    self.reference.on_profile_duplicated(&from, &to);
+                    self.model.update_prefs(|prefs| {
+                        if let Some(kept) = prefs.profile_reference.get(&from).cloned() {
+                            prefs.profile_reference.insert(to, kept);
+                        }
+                    });
+                }
                 ProfileEvent::Deleted { name } => {
-                    self.reference.on_profile_deleted(&daemon_name(&name));
+                    let name = daemon_name(&name);
+                    self.reference.on_profile_deleted(&name);
+                    self.model.update_prefs(|prefs| {
+                        prefs.profile_reference.remove(&name);
+                    });
                 }
                 ProfileEvent::Activated { name, load } => {
-                    self.leave_measurement(load);
+                    self.leave_selection(load);
                     // The test's variants are gone, and so is the reason to go back.
                     if self.playing().is_some() {
                         self.end_test();
                     }
                     self.put_back = None;
-                    self.reference.on_profile_loaded(&daemon_name(&name));
+                    self.show_remembered(&daemon_name(&name));
                 }
                 ProfileEvent::Returned { profile, load } => {
-                    self.leave_measurement(load);
-                    let measurement = self.left_measurements.remove(&load).flatten();
-                    let profile = profile.as_deref().map(daemon_name);
-                    self.reference.on_profile_returned(profile, measurement);
+                    self.leave_selection(load);
+                    match (self.left_selections.remove(&load), profile) {
+                        (Some(left), _) => self.reference.show(left),
+                        (None, Some(profile)) => self.show_remembered(&daemon_name(&profile)),
+                        (None, None) => {}
+                    }
                 }
             }
         }
+        // None of this was a choice of the user.
+        self.selection = self.reference.selection();
         self.pending |= Changes::REFERENCE;
     }
 
-    /// Keep the measurement on screen for the way back, as the sound of `load` takes over.
-    fn leave_measurement(&mut self, load: u64) {
+    /// Keep the selection on screen for the way back, as the sound of `load` takes over.
+    fn leave_selection(&mut self, load: u64) {
         let left = std::mem::replace(&mut self.measured_load, load);
-        self.left_measurements
-            .insert(left, self.reference.measurement());
+        self.left_selections
+            .insert(left, self.reference.selection());
         let steps: HashSet<u64> = self.model.origins().map(|o| o.load).collect();
-        self.left_measurements
+        self.left_selections
             .retain(|left, _| *left == load || steps.contains(left));
+    }
+
+    /// Show what `profile` remembers. What is gone of it is said once, when the status line
+    /// is free, and not as an error: the graph keeps what it showed.
+    fn show_remembered(&mut self, profile: &str) {
+        let remembered = self.model.prefs().profile_reference.get(profile);
+        let gone = self.reference.on_profile_loaded(profile, remembered);
+        if !gone.is_empty()
+            && self.model.status().is_none()
+            && self.told_gone.insert(profile.to_owned())
+        {
+            let verb = if gone.len() == 1 { "is" } else { "are" };
+            self.model.say(format!(
+                "The {} remembered for '{profile}' {verb} gone: the graph stays as it is",
+                gone.join(" and the ")
+            ));
+        }
+    }
+
+    /// The user chose another measurement or target: the current profile remembers it.
+    fn remember_selection(&mut self) {
+        let shown = self.reference.selection();
+        if shown == self.selection {
+            return;
+        }
+        let names = shown.names();
+        self.selection = shown;
+        if let Some(profile) = self.model.current_profile().map(daemon_name) {
+            self.remember(profile, names);
+        }
+    }
+
+    /// From now on `profile` comes with what is on screen, by the names `shown`.
+    fn remember(&mut self, profile: String, shown: ProfileReference) {
+        self.reference.keep_measurement_for(&profile);
+        // At once: the settings must not name a measurement that a kill would lose.
+        self.save_reference();
+        self.model.update_prefs(|prefs| {
+            prefs.profile_reference.insert(profile, shown);
+        });
     }
 
     fn on_picked_file(&mut self) {

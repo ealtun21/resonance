@@ -3,6 +3,7 @@
 //! [`ReferenceModel`] owns the state and starts the background jobs. Jobs report through the
 //! callback given at construction; the UI thread passes each event to [`ReferenceModel::handle`].
 
+use super::prefs::ProfileReference;
 use crate::curve::{CurvePoint, Response, ViewRange, log_grid};
 use resonance_autoeq::{BandKind, Smoothing};
 use resonance_ipc::curve::RefCurve;
@@ -414,11 +415,22 @@ enum Store {
     Protected(PathBuf),
 }
 
-/// The profile last reported by the daemon.
-#[derive(Debug, PartialEq, Eq)]
-enum LastProfile {
-    Unseen,
-    Seen(Option<String>),
+/// What the graph compares against: the measurement and the target.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Selection {
+    measurement: Option<MeasurementBundle>,
+    target: TargetSel,
+}
+
+impl Selection {
+    /// The names it is remembered by.
+    pub(crate) fn names(&self) -> ProfileReference {
+        ProfileReference {
+            measurement: self.measurement.as_ref().map(|m| m.name.clone()),
+            target: (self.target != TargetSel::None)
+                .then(|| ReferenceState::label_for(&self.target)),
+        }
+    }
 }
 
 pub(crate) struct ReferenceModel {
@@ -426,7 +438,6 @@ pub(crate) struct ReferenceModel {
     store: Store,
     needs_import: bool,
     unsaved: bool,
-    last_profile: LastProfile,
     hidden_series: HashSet<SeriesKey>,
     /// 0 = absolute view, 1 = normalised view.
     morph: f64,
@@ -494,7 +505,6 @@ impl ReferenceModel {
             store: Store::Memory,
             needs_import: false,
             unsaved: false,
-            last_profile: LastProfile::Unseen,
             hidden_series: HashSet::new(),
             morph: 0.0,
             emit: Arc::new(emit),
@@ -770,7 +780,6 @@ impl ReferenceModel {
     }
 
     // ── Measurement ────────────────────────────────────────────────────────
-    // After `load_measurement` and `clear_measurement` the caller marks a loaded profile unsaved.
 
     /// Whether a measurement is stored with this profile.
     pub(crate) fn has_profile_measurement(&self, profile: &str) -> bool {
@@ -1501,63 +1510,80 @@ impl ReferenceModel {
     }
 
     // ── Profiles ───────────────────────────────────────────────────────────
-    // A profile keeps the measurement it was saved with. Names are the ones the daemon uses, and
-    // the hooks run after the daemon confirmed the operation.
+    // A profile keeps its measurement here and the names of measurement and target in the
+    // settings. Names are the ones the daemon uses, and the hooks run after the daemon confirmed
+    // the operation.
 
-    /// The daemon reports `profile` as loaded. The first report only sets the baseline. A profile
-    /// saved without a measurement clears the current one, so the graph never pairs a profile
-    /// with another headphone's measurement.
-    pub(crate) fn on_profile_changed(&mut self, profile: Option<&str>) {
-        let seen = LastProfile::Seen(profile.map(str::to_owned));
-        if self.last_profile == seen {
-            return;
-        }
-        let first = std::mem::replace(&mut self.last_profile, seen) == LastProfile::Unseen;
-        if let Some(name) = profile
-            && !first
-        {
-            self.on_profile_loaded(name);
+    pub(crate) fn selection(&self) -> Selection {
+        Selection {
+            measurement: self.state.measurement_bundle(),
+            target: self.state.target_sel.clone(),
         }
     }
 
-    /// `profile` was loaded, perhaps again to go back to what is saved.
-    pub(crate) fn on_profile_loaded(&mut self, profile: &str) {
-        self.last_profile = LastProfile::Seen(Some(profile.to_owned()));
+    /// Undo or redo went back to a sound that had `selection` on screen.
+    pub(crate) fn show(&mut self, selection: Selection) {
         self.abandon_fetches();
-        self.state.restore_measurement_for(profile);
+        self.state.apply_measurement_bundle(selection.measurement);
+        // The library may have lost the target since.
+        if self.is_selectable(&selection.target) {
+            self.state.set_target(selection.target);
+        }
         self.fit_inputs_changed();
     }
 
-    pub(crate) fn measurement(&self) -> Option<MeasurementBundle> {
-        self.state.measurement_bundle()
+    fn is_selectable(&self, target: &TargetSel) -> bool {
+        self.target_options()
+            .iter()
+            .any(|(_, option)| option == target)
     }
 
-    /// Undo or redo went back to a sound of `profile` that had `measurement` on screen.
-    pub(crate) fn on_profile_returned(
+    /// `profile` became the current one: show what is `remembered` for it. A profile without
+    /// that shows the measurement an older version kept with it, and else what is on screen.
+    /// Returns what is remembered but gone, in words; the screen keeps what it shows for those.
+    pub(crate) fn on_profile_loaded(
         &mut self,
-        profile: Option<String>,
-        measurement: Option<MeasurementBundle>,
-    ) {
-        self.last_profile = LastProfile::Seen(profile);
+        profile: &str,
+        remembered: Option<&ProfileReference>,
+    ) -> Vec<String> {
         self.abandon_fetches();
-        self.state.apply_measurement_bundle(measurement);
+        let kept = self.state.profile_meas.get(profile).cloned();
+        let mut gone = Vec::new();
+        match remembered {
+            None => {
+                if kept.is_some() {
+                    self.state.apply_measurement_bundle(kept);
+                }
+            }
+            Some(names) => {
+                match (&names.measurement, kept) {
+                    (None, _) => self.state.clear_measurement(),
+                    (Some(_), Some(kept)) => self.state.apply_measurement_bundle(Some(kept)),
+                    (Some(name), None) => gone.push(format!("measurement '{name}'")),
+                }
+                // The first option is "None", which a file could be called too.
+                let mut targets = self.target_options().into_iter().skip(1);
+                match &names.target {
+                    None => self.state.set_target(TargetSel::None),
+                    Some(label) => match targets.find(|(option, _)| option == label) {
+                        Some((_, target)) => self.state.set_target(target),
+                        None => gone.push(format!("target '{label}'")),
+                    },
+                }
+            }
+        }
         self.fit_inputs_changed();
+        gone
     }
 
-    /// Call this before [`on_profile_changed`](Self::on_profile_changed) for the state that
-    /// follows the save.
-    pub(crate) fn on_profile_saved(&mut self, name: &str) {
-        self.state.store_measurement_for(name);
-        self.last_profile = LastProfile::Seen(Some(name.to_owned()));
+    /// The measurement on screen belongs to `profile` from now on; none drops the one it had.
+    pub(crate) fn keep_measurement_for(&mut self, profile: &str) {
+        self.state.store_measurement_for(profile);
         self.unsaved = true;
     }
 
     pub(crate) fn on_profile_renamed(&mut self, from: &str, to: &str) {
         self.state.rename_profile_meas(from, to);
-        // The loaded profile only got a new name: nothing to restore.
-        if self.last_profile == LastProfile::Seen(Some(from.to_owned())) {
-            self.last_profile = LastProfile::Seen(Some(to.to_owned()));
-        }
         self.unsaved = true;
     }
 

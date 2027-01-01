@@ -5,7 +5,7 @@ use super::reference::file_name;
 use resonance_ipc::AbSlot;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -43,6 +43,17 @@ pub(crate) struct Tuned {
     pub(crate) model: String,
     /// Print of the bands that tune left, to tell whether it is still in place.
     pub(crate) print: i64,
+}
+
+/// What the graph compared a profile against while it was the current one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ProfileReference {
+    /// The name of the measurement. Without one, "no measurement" was the choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) measurement: Option<String>,
+    /// The target as the list of targets names it, if one was selected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) target: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -122,6 +133,9 @@ pub(crate) struct Prefs {
     // a table must come last in TOML
     pub(crate) window_size: Option<WindowSize>,
     pub(crate) tuned: Option<Tuned>,
+    /// By profile, under the name the daemon stores it with.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) profile_reference: BTreeMap<String, ProfileReference>,
 }
 
 impl Default for Prefs {
@@ -144,6 +158,7 @@ impl Default for Prefs {
             maximized: false,
             window_size: None,
             tuned: None,
+            profile_reference: BTreeMap::new(),
         }
     }
 }
@@ -275,6 +290,11 @@ fn from_table(mut table: toml::Table) -> Prefs {
                 .all(|v| v.is_finite() && *v > 0.0)
         }),
         tuned: take(t, "tuned", d.tuned),
+        // Entry by entry, for the same reason.
+        profile_reference: take(t, "profile_reference", toml::Table::new())
+            .into_iter()
+            .filter_map(|(profile, kept)| Some((profile, kept.try_into().ok()?)))
+            .collect(),
     }
 }
 
@@ -415,6 +435,17 @@ mod tests {
                 model: "Sennheiser HD 650".into(),
                 print: -7,
             }),
+            profile_reference: [
+                ("Bare".to_owned(), ProfileReference::default()),
+                (
+                    "Night [1]".to_owned(),
+                    ProfileReference {
+                        measurement: Some("Acme \"One\"".into()),
+                        target: Some("Harman OE 2018".into()),
+                    },
+                ),
+            ]
+            .into(),
         };
         save(&dirs.prefs(), &prefs).unwrap();
         let loaded = dirs.load();
@@ -445,6 +476,13 @@ mod tests {
             ..Prefs::default()
         };
         assert_eq!(prefs, expected);
+
+        dirs.put(
+            "[profile_reference.Day]\ntarget = \"Flat\"\n[profile_reference.Night]\ntarget = 3\n",
+        );
+        let kept = dirs.load().prefs.profile_reference;
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept["Day"].target.as_deref(), Some("Flat"));
     }
 
     #[test]

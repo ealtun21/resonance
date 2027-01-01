@@ -239,9 +239,6 @@ pub(crate) struct Model {
     lock: Option<AxisLock>,
     history: History,
     dirty: bool,
-    /// The measurement a save would keep with the profile changed. No comparison of sounds
-    /// tells that.
-    measurement_changed: bool,
     /// Whether the sound came with the connection and was not compared with its file yet.
     unsure: bool,
     /// The loads whose profile may be the wrong one to save over. One is what played before the
@@ -337,7 +334,6 @@ impl Model {
             lock: None,
             history: History::default(),
             dirty: false,
-            measurement_changed: false,
             doubtful: Vec::new(),
             unsure: false,
             revision: 0,
@@ -909,7 +905,6 @@ impl Model {
             load: self.load,
             profile: self.current.clone(),
             dirty: self.dirty,
-            measurement_changed: self.measurement_changed,
         }
     }
 

@@ -258,7 +258,7 @@ fn state_survives_a_restart() {
         assert!(!path.exists(), "nothing to save yet");
 
         m.install(measurement("HD 650", true));
-        m.on_profile_saved("Studio");
+        m.keep_measurement_for("Studio");
         m.select_target(TargetSel::Ultra);
         m.set_adjustment(Adjustment::Bass, 99.0);
         m.set_adjustment(Adjustment::Ear, f64::NAN);
@@ -275,8 +275,7 @@ fn state_survives_a_restart() {
         near(m.adjustment(Adjustment::Ear), 0.0, 1e-12);
         assert!(m.channel() == Channel::Left && m.is_on(RefOption::Bounds) && m.is_stereo());
         m.clear_measurement();
-        m.on_profile_changed(None);
-        m.on_profile_changed(Some("Studio"));
+        assert!(m.on_profile_loaded("Studio", None).is_empty());
         assert_eq!(m.measurement_name(), Some("HD 650"));
     });
 }
@@ -337,8 +336,7 @@ fn legacy_state_is_imported_with_its_profiles() {
         m.save().unwrap();
 
         let (mut m, _) = silent(ReferenceModel::default_path());
-        m.on_profile_changed(None);
-        m.on_profile_changed(Some("Night"));
+        assert!(m.on_profile_loaded("Night", None).is_empty());
         assert_eq!(m.measurement_name(), Some("Acme Two"));
         assert!(!m.is_stereo());
 
@@ -352,38 +350,77 @@ fn profiles_carry_their_measurement() {
     isolated("profiles_carry_their_measurement", || {
         let mut m = rig().model;
         m.install(measurement("A", false));
-        // The first report is a baseline and keeps the restored measurement.
-        m.on_profile_changed(Some("Bare"));
-        assert_eq!(m.measurement_name(), Some("A"));
-
-        m.on_profile_saved("One");
-        m.on_profile_changed(Some("One"));
-        assert_eq!(m.measurement_name(), Some("A"));
+        m.keep_measurement_for("One");
         m.on_profile_duplicated("One", "One copy");
-
         m.install(measurement("B", false));
-        // Renaming the loaded profile is not a load: the unsaved measurement stays.
         m.on_profile_renamed("One", "Two");
-        m.on_profile_changed(Some("Two"));
         assert_eq!(m.measurement_name(), Some("B"));
 
-        m.on_profile_changed(Some("One copy"));
+        // A profile that only has a measurement from an older version shows it.
+        assert!(m.on_profile_loaded("One copy", None).is_empty());
         assert_eq!(m.measurement_name(), Some("A"));
-        m.on_profile_changed(Some("Bare"));
-        assert_eq!(m.measurement_name(), None);
-        m.on_profile_changed(None);
-        m.on_profile_changed(Some("Two"));
+        m.install(measurement("B", false));
+        assert!(m.on_profile_loaded("Two", None).is_empty());
         assert_eq!(m.measurement_name(), Some("A"));
+        // One without anything keeps what is on screen.
+        m.install(measurement("B", false));
+        assert!(m.on_profile_loaded("One", None).is_empty());
         m.on_profile_deleted("Two");
-        m.on_profile_changed(Some("One copy"));
-        m.on_profile_changed(Some("Two"));
-        assert_eq!(m.measurement_name(), None);
-        // Saving without a measurement drops the stored one.
-        m.on_profile_saved("One copy");
-        m.on_profile_changed(Some("Two"));
+        assert!(m.on_profile_loaded("Two", None).is_empty());
+        assert_eq!(m.measurement_name(), Some("B"));
+
+        // Keeping no measurement drops the one it had.
+        m.clear_measurement();
+        m.keep_measurement_for("One copy");
         m.install(measurement("C", false));
-        m.on_profile_changed(Some("One copy"));
-        assert_eq!(m.measurement_name(), None);
+        assert!(m.on_profile_loaded("One copy", None).is_empty());
+        assert_eq!(m.measurement_name(), Some("C"));
+    });
+}
+
+#[test]
+fn a_profile_shows_what_is_remembered_for_it() {
+    isolated("a_profile_shows_what_is_remembered_for_it", || {
+        let mut m = rig().model;
+        m.install(measurement("A", false));
+        m.select_target(TargetSel::Ultra);
+        let chosen = m.selection();
+        assert_eq!(chosen.names().measurement.as_deref(), Some("A"));
+        assert_eq!(chosen.names().target.as_deref(), Some("PEQdB Ultra"));
+        m.keep_measurement_for("One");
+
+        // No measurement and no target are a choice like any other.
+        m.clear_measurement();
+        m.select_target(TargetSel::None);
+        let nothing = m.selection().names();
+        assert_eq!(nothing, ProfileReference::default());
+        assert!(m.on_profile_loaded("One", Some(&chosen.names())).is_empty());
+        assert!(m.selection() == chosen);
+        assert!(m.on_profile_loaded("Two", Some(&nothing)).is_empty());
+        assert_eq!(
+            (m.measurement_name(), m.target_label().as_str()),
+            (None, "None")
+        );
+
+        // What is gone is named, and its place on screen stays as it was.
+        m.show(chosen.clone());
+        let lost = ProfileReference {
+            measurement: Some("Lost".into()),
+            target: Some("Removed".into()),
+        };
+        assert_eq!(
+            m.on_profile_loaded("Two", Some(&lost)),
+            ["measurement 'Lost'", "target 'Removed'"]
+        );
+        assert!(m.selection() == chosen);
+        // A target that left the library is not selected again by the way back either.
+        m.state.hidden.insert("PEQdB Ultra".into());
+        m.select_target(TargetSel::None);
+        m.show(chosen);
+        assert_eq!(
+            (m.measurement_name(), m.target_label().as_str()),
+            (Some("A"), "None")
+        );
     });
 }
 

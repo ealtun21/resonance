@@ -1083,26 +1083,6 @@ fn what_the_list_of_changes_leaves_out_is_unsaved_too() {
     );
     rig.model.undo();
     assert!(!rig.model.is_dirty());
-
-    // A save keeps the measurement with the profile, and undo does not bring the old one back.
-    rig.model.mark_measurement_changed();
-    rig.poll();
-    assert!(rig.model.is_dirty());
-    assert_eq!(
-        rig.model.no_changes_text(),
-        "The measurement changed since last save."
-    );
-    rig.model.set_preamp(-3.0);
-    rig.model.undo();
-    rig.serve();
-    assert!(rig.model.is_dirty());
-    // With another profile it is gone, and back with the way back.
-    assert_eq!(rig.model.load_profile("Late Night"), Action::Started);
-    rig.serve();
-    assert_eq!(belongs(&rig), (Some("Late Night"), false));
-    rig.model.undo();
-    rig.serve();
-    assert_eq!(belongs(&rig), (Some("Reference"), true));
 }
 
 #[test]
