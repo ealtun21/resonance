@@ -359,7 +359,7 @@ impl FileBrowser {
             .w_full()
             .size(ControlSize::H32)
             .label("Folder path")
-            .placeholder("type a path and press Enter")
+            .placeholder("Type a path and press Enter")
             .select_on_focus()
             .on_submit(cx.listener(|this, text: &SharedString, window, cx| {
                 window.focus(&this.list_focus, cx);
@@ -469,7 +469,7 @@ impl FileBrowser {
                     .flex_1()
                     .min_w_0()
                     .size(ControlSize::H32)
-                    .placeholder("filter by name")
+                    .placeholder("Filter by name")
                     .on_change(cx.listener(|this, text: &SharedString, _, cx| {
                         this.filter(text, cx);
                     })),
@@ -582,7 +582,10 @@ impl FileBrowser {
                     .into_any_element()
             } else {
                 EmptyState::new(Icon::Funnel, "No match")
-                    .hint(format!("No name contains \"{}\".", browser.search()))
+                    .hint(format!(
+                        "No name contains \u{201c}{}\u{201d}.",
+                        browser.search()
+                    ))
                     .into_any_element()
             }
         });
@@ -705,7 +708,7 @@ impl FileBrowser {
         let t = cx.theme();
         let (note, color) = match choice {
             Choice::Overwrite(_) => (
-                "a file with this name exists — it will be overwritten".to_owned(),
+                "A file with this name exists and will be replaced".to_owned(),
                 t.cut,
             ),
             Choice::Save(path) => (format!("→ {}", shown_path(path)), t.text_muted),
@@ -727,7 +730,7 @@ impl FileBrowser {
             .child(
                 TextInput::new(&self.name)
                     .label("File name")
-                    .placeholder("profile name")
+                    .placeholder("Profile name")
                     .leading_icon(Icon::FloppyDisk)
                     .trailing(
                         div()

@@ -13,7 +13,7 @@ use resonance_ipc::tray::{LeftClick, RECENT_MAX};
 use resonance_ipc::{DaemonState, service};
 
 use super::{Columns, WidthClass, WindowClass, columns_that_fit};
-use crate::app::AppHandle;
+use crate::app::{AppHandle, Meters};
 use crate::icons::{Icon, icon};
 use crate::kit::{
     self, Button, Checkbox, IconButton, Link, NumberField, Pill, ScrollArea, SectionHead, Select,
@@ -107,32 +107,33 @@ enum Lamp {
     Busy,
 }
 
-/// The daemon's status line.
+/// The sound engine's status line, under its heading.
 fn daemon_line(
     service: Option<&ServiceSnapshot>,
     connected: bool,
     busy: Option<ServiceAction>,
 ) -> (Lamp, String) {
     match busy.filter(|action| !action.is_tray()) {
-        Some(ServiceAction::Start) => return (Lamp::Busy, "Daemon starting…".into()),
-        Some(_) => return (Lamp::Busy, "Daemon working…".into()),
+        Some(ServiceAction::Start) => return (Lamp::Busy, "Starting…".into()),
+        Some(_) => return (Lamp::Busy, "Working…".into()),
         None => {}
     }
     let status = service.and_then(|s| match s.daemon {
         ServiceManager::Available(status) => Some(status),
         ServiceManager::Missing => None,
     });
-    let running = connected || status.is_some_and(|s| s.active);
-    let lamp = if running { Lamp::On } else { Lamp::Off };
-    let word = if running { "running" } else { "stopped" };
-    let text = match status {
-        Some(s) => {
-            let autostart = if s.enabled { "on" } else { "off" };
-            format!("Daemon {word} · autostart {autostart}")
-        }
-        None => format!("Daemon {word}"),
-    };
-    (lamp, text)
+    // Whether it starts at login is said by the switch under this line.
+    if connected || status.is_some_and(|s| s.active) {
+        (Lamp::On, "Running".into())
+    } else {
+        (Lamp::Off, "Stopped".into())
+    }
+}
+
+fn load_text(meters: &Meters) -> String {
+    format::load(meters.frame.meters.dsp_load)
+        .trim_start()
+        .to_owned()
 }
 
 /// DSP load, drawn from its own copy: reading the meters in a draw redraws the window on every frame.
@@ -206,8 +207,7 @@ impl Setup {
                     return;
                 }
                 this.updated = Some(Instant::now());
-                let load = meters.read(cx).frame.meters.dsp_load;
-                let text = format::load(load).trim_start().to_owned();
+                let text = load_text(meters.read(cx));
                 if text != this.shown {
                     this.shown = text;
                     cx.notify();
@@ -216,7 +216,8 @@ impl Setup {
             .detach();
             Load {
                 app: app.clone(),
-                shown: String::new(),
+                // The first frame may be long in: the row must not wait for the next one.
+                shown: load_text(app.meters().read(cx)),
                 updated: None,
             }
         });
@@ -583,10 +584,10 @@ impl Setup {
         let tray = model.service().map(|s| s.tray);
         let running = tray.is_some_and(|s| s.running);
         let (lamp, text) = match (busy, tray) {
-            (Some(action), _) if action.is_tray() => (Lamp::Busy, "Tray working…"),
-            (_, None) => (Lamp::Busy, "Checking the tray…"),
-            (_, Some(_)) if running => (Lamp::On, "Tray running"),
-            (_, Some(_)) => (Lamp::Off, "Tray stopped"),
+            (Some(action), _) if action.is_tray() => (Lamp::Busy, "Working…"),
+            (_, None) => (Lamp::Busy, "Checking…"),
+            (_, Some(_)) if running => (Lamp::On, "Running"),
+            (_, Some(_)) => (Lamp::Off, "Stopped"),
         };
         let (label, action) = if running {
             ("Stop tray", ServiceAction::StopTray)
@@ -1260,14 +1261,11 @@ mod tests {
             },
         };
         let line = |connected, busy| daemon_line(Some(&service), connected, busy).1;
-        assert_eq!(line(false, None), "Daemon stopped · autostart on");
-        assert_eq!(line(true, None), "Daemon running · autostart on");
-        assert_eq!(line(true, Some(ServiceAction::Start)), "Daemon starting…");
-        assert_eq!(line(true, Some(ServiceAction::Restart)), "Daemon working…");
-        assert_eq!(
-            line(true, Some(ServiceAction::StartTray)),
-            "Daemon running · autostart on"
-        );
-        assert_eq!(daemon_line(None, false, None).1, "Daemon stopped");
+        assert_eq!(line(false, None), "Stopped");
+        assert_eq!(line(true, None), "Running");
+        assert_eq!(line(true, Some(ServiceAction::Start)), "Starting…");
+        assert_eq!(line(true, Some(ServiceAction::Restart)), "Working…");
+        assert_eq!(line(true, Some(ServiceAction::StartTray)), "Running");
+        assert_eq!(daemon_line(None, false, None).1, "Stopped");
     }
 }

@@ -39,9 +39,9 @@ const DITHER: [(&str, Option<u32>); 4] = [
     ("24", Some(24)),
 ];
 
-/// A plot beside the rack takes the spare height of its column between these two; under
-/// a row it has the lower one.
-const PLOT_H: (Pixels, Pixels) = (px(140.0), px(320.0));
+/// A plot beside the rack takes the spare height of its column from this up to
+/// `size.plot_max_h`; under a row it is this high.
+const PLOT_MIN_H: Pixels = px(140.0);
 
 /// The row whose picture is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -321,19 +321,15 @@ impl Effects {
         view: View,
         cx: &App,
     ) -> AnyElement {
-        let t = cx.theme();
         let wrap = div().debug_selector(move || selector);
         if view.shown() != Some(detail) {
             return wrap.child(row).into_any_element();
         }
         match view {
             View::Beside(_) => wrap.child(row.current()),
-            View::Rack(_) => wrap
-                // The line goes under the picture, which belongs to the row.
-                .border_b(t.size.border)
-                .border_color(t.border)
-                .child(row.last())
-                .child(under_row(self.parts(detail, state, view, cx), cx)),
+            View::Rack(_) => {
+                wrap.child(row.body(under_row(self.parts(detail, state, view, cx), cx)))
+            }
         }
         .into_any_element()
     }
@@ -484,6 +480,7 @@ impl Effects {
         };
         let file = div()
             .id("ir-name")
+            .debug_selector(|| "ir-name".into())
             .truncate()
             .text_spec(t.role(TextRole::Control))
             .text_color(if ir.enabled { t.text } else { t.text_muted })
@@ -542,17 +539,13 @@ fn in_slider_place(control: impl IntoElement) -> Div {
     div().flex().child(control)
 }
 
-/// The opened picture of a row, from the left edge of the name like the row's note.
+/// The opened picture of a row.
 fn under_row(parts: Vec<AnyElement>, cx: &App) -> Div {
     let t = cx.theme();
-    // What `SliderRow` has before a name: its padding, the switch, the icon and two gaps.
-    let indent = t.space.s12 * 3.0 + t.size.toggle_w + t.size.icon_nav;
     div()
         .flex()
         .flex_col()
         .gap(t.space.s6)
-        .pl(indent)
-        .pr(t.space.s12)
         .pb(t.space.s16)
         .children(parts)
 }
@@ -596,7 +589,7 @@ fn plot_detail(
                 .width(t.size.curve_thin)
                 .fill(fill, Tint::CurveFill.of(line)),
         );
-    let (least, most) = (t.scaled(PLOT_H.0), t.scaled(PLOT_H.1));
+    let (least, most) = (t.scaled(PLOT_MIN_H), t.size.plot_max_h);
     let picture = div()
         .debug_selector(|| "fx-picture".into())
         .map(|frame| match view {
@@ -939,7 +932,7 @@ mod tests {
     #[gpui::test]
     fn a_plot_takes_the_spare_height_of_its_column_within_limits(cx: &mut TestAppContext) {
         let (_, _, cx) = open(cx, UiMode::Simple);
-        let (least, most) = PLOT_H;
+        let (least, most) = (PLOT_MIN_H, px(320.0));
         // More room than a plot may take: it stops, and the levels follow it.
         let tall = bounds(cx, "fx-picture");
         assert_eq!(tall.size.height, most);
@@ -1065,6 +1058,10 @@ mod tests {
             }),
         );
         assert!(!shown(cx, "ir-load"));
+        // Beside the picture the row is short: the file gives, the names keep their column.
+        resize(cx, 1240.0, 1200.0);
+        let (file, slider) = (bounds(cx, "ir-name"), bounds(cx, "fx-bass-amount"));
+        assert!((file.left() - slider.left()).abs() < px(1.0), "{file:?}");
         for control in ["ir-on", "ir-remove", "ir-detail"] {
             let (row, control) = (bounds(cx, "fx-convolution"), bounds(cx, control));
             assert!(row.left() <= control.left() && control.right() <= row.right());

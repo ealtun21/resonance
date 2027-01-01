@@ -899,8 +899,8 @@ impl VSlider {
         self
     }
 
-    /// Takes the spare height of a flex column, from the usual 120 px track up to
-    /// `vtrack_max_h`.
+    /// Takes the spare height of a flex column, from a track of `vtrack_min_h` up to
+    /// `vtrack_max_h`. The column says where between the two it stops.
     #[must_use]
     pub(crate) const fn grow(mut self) -> Self {
         self.grow = true;
@@ -994,7 +994,7 @@ impl RenderOnce for VSlider {
             .map(|root| {
                 if self.grow {
                     root.flex_1()
-                        .min_h(t.size.vtrack_h + knob)
+                        .min_h(t.size.vtrack_min_h + knob)
                         .max_h(t.size.vtrack_max_h + knob)
                 } else {
                     root.flex_none().h(t.size.vtrack_h + knob)

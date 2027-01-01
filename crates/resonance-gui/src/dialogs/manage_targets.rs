@@ -302,11 +302,11 @@ impl ManageTargets {
         let query = self.query(cx);
         let (nothing, tooltip) = match self.tab {
             Tab::Targets | Tab::Yours => (
-                "no target curves: enable more sources below, or Refresh",
+                "No target curves. Switch on more sources below, or press Refresh",
                 "Add this target curve to your library",
             ),
             Tab::Measurements => (
-                "type to search, or enable more sources below",
+                "Type to search, or switch on more sources below",
                 "Add this measurement (L+R averaged) as a target",
             ),
         };
@@ -428,8 +428,8 @@ impl Render for ManageTargets {
             .map(|row| {
                 if let Some(search) = self.search() {
                     let placeholder = match self.tab {
-                        Tab::Targets | Tab::Yours => "target curve name…",
-                        Tab::Measurements => "headphone or IEM…",
+                        Tab::Targets | Tab::Yours => "Target curve name",
+                        Tab::Measurements => "Headphone or IEM name",
                     };
                     row.child(
                         SearchBox::new(search)

@@ -257,8 +257,6 @@ pub(crate) enum SelectStyle {
     /// 32 high, radius 8: the device selector.
     #[default]
     Field,
-    /// 32 high, accent outline, mono text: the band type box.
-    Mono,
     /// A cell of a table: 28 high, and without a border until it is hovered, focused,
     /// open or [`framed`](Select::framed).
     Quiet,
@@ -451,14 +449,6 @@ fn trigger(
             t.border,
             t.text,
             t.size.icon_xs + t.size.border,
-        ),
-        SelectStyle::Mono => (
-            t.size.icon_button,
-            t.space.s8,
-            TextRole::MonoControl,
-            t.accent_ramp.s800,
-            t.accent_ramp.s200,
-            t.size.icon_xs,
         ),
         SelectStyle::Quiet => (
             ControlSize::H28.height(t),

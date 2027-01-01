@@ -1,4 +1,4 @@
-//! Rows: the list row, the accordion, and the virtualised list for long lists.
+//! Rows: the list row, the slider row, and the virtualised list for long lists.
 
 use std::ops::Range;
 
@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::scroll::{Bar, ScrollbarState, keep_wheel, scrollbar};
-use super::{Handler, IconButton, OnClick, focus_handle, focus_visible, reveal, tooltip_when};
+use super::{OnClick, focus_handle, focus_visible, reveal, tooltip_when};
 use crate::icons::{Icon, icon};
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint};
 
@@ -247,9 +247,9 @@ impl RenderOnce for ListRow {
 /// the value, a trailing slot, and an optional quiet line under the name.
 ///
 /// The name gets its first 180 px, then the slider grows from 160 to 360, then the name
-/// takes the rest. The row is 44 high, 32 when [`compact`](Self::compact), and higher by
-/// its second line. Effects, volumes and levels are all rows of this kind, so their
-/// columns line up.
+/// takes the rest; a row too short for that takes from the slider first. The row is 44
+/// high, 32 when [`compact`](Self::compact), and higher by its second line. Effects,
+/// volumes and levels are all rows of this kind, so their columns line up.
 #[derive(IntoElement)]
 pub(crate) struct SliderRow {
     id: ElementId,
@@ -262,7 +262,9 @@ pub(crate) struct SliderRow {
     value: Option<SharedString>,
     trailing: Vec<AnyElement>,
     note: Option<SharedString>,
+    body: Option<AnyElement>,
     muted: bool,
+    idle: bool,
     current: bool,
     compact: bool,
     short_name: bool,
@@ -283,7 +285,9 @@ impl SliderRow {
             value: None,
             trailing: Vec::new(),
             note: None,
+            body: None,
             muted: false,
+            idle: false,
             current: false,
             compact: false,
             short_name: false,
@@ -304,7 +308,8 @@ impl SliderRow {
         self
     }
 
-    /// Draws `element` in the name's place: the output picker of the master row.
+    /// Draws `element` in the name's place: the output picker of the master row. A tag
+    /// then follows the name's room and takes from the slider.
     #[must_use]
     pub(crate) fn name_slot(mut self, element: impl IntoElement) -> Self {
         self.name_slot = Some(element.into_any_element());
@@ -343,6 +348,22 @@ impl SliderRow {
     #[must_use]
     pub(crate) fn note(mut self, note: impl Into<SharedString>) -> Self {
         self.note = Some(note.into());
+        self
+    }
+
+    /// What opens under the row, from the name's left edge and inside the row's line: the
+    /// picture of an effect.
+    #[must_use]
+    pub(crate) fn body(mut self, element: impl IntoElement) -> Self {
+        self.body = Some(element.into_any_element());
+        self
+    }
+
+    /// A quieter name: the thing is listed but does nothing now, like an application that
+    /// plays no sound.
+    #[must_use]
+    pub(crate) const fn idle(mut self) -> Self {
+        self.idle = true;
         self
     }
 
@@ -392,6 +413,8 @@ impl RenderOnce for SliderRow {
         };
         let (name_color, quiet) = if self.muted {
             (t.text_muted, t.text_muted)
+        } else if self.idle {
+            (t.text_secondary, t.text_secondary)
         } else {
             (t.text, t.text_secondary)
         };
@@ -408,6 +431,13 @@ impl RenderOnce for SliderRow {
                         .map(|glyph| icon(glyph).size(t.size.icon_nav).color(quiet)),
                 )
         });
+        // The tag of a control in the name's place stands after the name's room: it takes
+        // from the slider and leaves the control its width.
+        let (tags, tags_after) = if self.name_slot.is_some() {
+            (Vec::new(), self.tags)
+        } else {
+            (self.tags, Vec::new())
+        };
         let name = match self.name_slot {
             Some(slot) => div().min_w_0().child(slot),
             None => div().min_w_0().child(
@@ -435,13 +465,24 @@ impl RenderOnce for SliderRow {
                     })
                     .min_w_0()
                     .child(name)
-                    .children(self.tags),
+                    .children(tags),
             )
+            .children((!tags_after.is_empty()).then(|| {
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(t.space.s8)
+                    .ml(t.space.s8)
+                    .children(tags_after)
+            }))
             .children(self.slider.map(|slider| {
                 div()
                     .ml(t.space.s16)
                     .flex_grow(1000.0)
-                    .flex_shrink(1.0)
+                    // In a row that is too short the slider gives first: the names of a
+                    // list keep their column.
+                    .flex_shrink(1000.0)
                     .flex_basis(t.size.slider_min_w)
                     .min_w_0()
                     .max_w(t.size.slider_max_w)
@@ -519,99 +560,9 @@ impl RenderOnce for SliderRow {
                     .flex_1()
                     .min_w_0()
                     .child(line)
-                    .children(note),
+                    .children(note)
+                    .children(self.body),
             )
-    }
-}
-
-/// A head row with a caret that shows or hides a body under it.
-#[derive(IntoElement)]
-pub(crate) struct Accordion {
-    id: ElementId,
-    expanded: bool,
-    label: SharedString,
-    head: Vec<AnyElement>,
-    children: Vec<AnyElement>,
-    on_toggle: Option<Handler<bool>>,
-}
-
-impl Accordion {
-    /// `label` names what the caret opens ("Fidelity details"), for its tooltip.
-    pub(crate) fn new(
-        id: impl Into<ElementId>,
-        label: impl Into<SharedString>,
-        expanded: bool,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            expanded,
-            label: label.into(),
-            head: Vec::new(),
-            children: Vec::new(),
-            on_toggle: None,
-        }
-    }
-
-    /// Adds an element to the head row, before the caret.
-    #[must_use]
-    pub(crate) fn head(mut self, element: impl IntoElement) -> Self {
-        self.head.push(element.into_any_element());
-        self
-    }
-
-    /// Called with the new state when the caret is used.
-    #[must_use]
-    pub(crate) fn on_toggle(
-        mut self,
-        handler: impl Fn(&bool, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_toggle = Some(std::rc::Rc::new(handler));
-        self
-    }
-}
-
-impl ParentElement for Accordion {
-    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-        self.children.extend(elements);
-    }
-}
-
-impl RenderOnce for Accordion {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let t = cx.theme();
-        let expanded = self.expanded;
-        let caret = IconButton::new(
-            "caret",
-            if expanded {
-                Icon::CaretUp
-            } else {
-                Icon::CaretDown
-            },
-            self.label,
-        )
-        .when_some(self.on_toggle.clone(), |caret, handler| {
-            caret.on_click(move |_, window, cx| handler(&!expanded, window, cx))
-        });
-        div()
-            .id(self.id)
-            .flex()
-            .flex_col()
-            .aria_expanded(expanded)
-            .child(
-                div()
-                    .id("head")
-                    .flex()
-                    .items_center()
-                    .gap(t.space.s12)
-                    // The whole head toggles for the mouse; the caret is the keyboard's way in.
-                    .when_some(self.on_toggle, |head, handler| {
-                        head.cursor_pointer()
-                            .on_click(move |_, window, cx| handler(&!expanded, window, cx))
-                    })
-                    .children(self.head)
-                    .child(caret),
-            )
-            .when(expanded, |accordion| accordion.children(self.children))
     }
 }
 

@@ -10,6 +10,7 @@ use gpui::{
 
 use super::popover::{Align, Popover, PopoverState};
 use super::select::{ListKey, ListNav, Typing, find_typed, list_key, list_row, whole_rows};
+use super::toggle::toggled;
 use super::{Callback, ScrollArea, with_tooltip};
 use crate::icons::{Icon, icon};
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint};
@@ -18,6 +19,7 @@ use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint};
 pub(crate) struct MenuItem {
     label: SharedString,
     icon: Option<Icon>,
+    checked: Option<bool>,
     danger: bool,
     disabled: bool,
     keep_open: bool,
@@ -30,6 +32,7 @@ impl MenuItem {
         Self {
             label: label.into(),
             icon: None,
+            checked: None,
             danger: false,
             disabled: false,
             keep_open: false,
@@ -41,6 +44,14 @@ impl MenuItem {
     #[must_use]
     pub(crate) const fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// An option that is on or off: a check mark in the icon's place while it is on, and
+    /// the same room left empty while it is off.
+    #[must_use]
+    pub(crate) const fn checked(mut self, on: bool) -> Self {
+        self.checked = Some(on);
         self
     }
 
@@ -267,6 +278,13 @@ impl RenderOnce for Menu {
                     .text_color(text)
                     .role(Role::MenuItem)
                     .aria_label(item.label.clone())
+                    .when_some(item.checked, |row, on| {
+                        row.aria_toggled(toggled(on)).child(
+                            div()
+                                .when(!on, Styled::invisible)
+                                .child(icon(Icon::Check).size(t.size.icon_md).color(glyph)),
+                        )
+                    })
                     .children(
                         item.icon
                             .map(|icon_name| icon(icon_name).size(t.size.icon_md).color(glyph)),

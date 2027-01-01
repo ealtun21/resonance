@@ -31,9 +31,6 @@ use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint, Token
 
 const CURVE_POINTS: usize = 160;
 const NO_PROFILE: &str = "No profile";
-/// The plot of the preview takes the spare height of its column up to this; in one column
-/// it is `size.preview_plot_h` high.
-const PLOT_MAX_H: Pixels = px(320.0);
 /// In one column the list shows this many profiles and scrolls inside.
 const LIST_ROWS: f32 = 6.0;
 /// From this window height "Import and export" stands under the list of two columns: the
@@ -355,7 +352,12 @@ impl Presets {
                 div()
                     .flex_none()
                     .mt(t.space.s8)
-                    .children((!all.is_empty()).then(|| self.render_unsaved(cx))),
+                    // With no profile yet there is nothing to be unsaved against; what
+                    // becomes of a typed name is still said.
+                    .children(
+                        (!all.is_empty() || self.save_field != SaveField::Closed)
+                            .then(|| self.render_unsaved(cx)),
+                    ),
             )
             .child(list)
     }
@@ -454,14 +456,14 @@ impl Presets {
         };
         line.when(dirty, |line| {
             line.debug_selector(|| "unsaved".into())
-                .bg(Tint::Hover.of(t.warn))
+                .bg(Tint::Hover.of(t.highlight))
         })
         .child(
             div()
                 .flex_none()
                 .size(t.size.dot)
                 .rounded_full()
-                .bg(if dirty { t.warn } else { t.neutral.s700 }),
+                .bg(if dirty { t.highlight } else { t.neutral.s700 }),
         )
         .child(
             div()
@@ -540,7 +542,7 @@ impl Presets {
                 cx.notify();
             }))
             .child(row);
-        let hint = "click = load · double-click = rename · right-click = more";
+        let hint = "Click to load, double-click to rename, right-click for more";
         kit::with_tooltip(wrapper, Some(hint.into()), cx).into_any_element()
     }
 
@@ -656,7 +658,8 @@ impl Presets {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .gap(t.space.s2)
+                    // Room for the field's focus ring above the note.
+                    .gap(t.space.s4)
                     .child(
                         TextInput::new(&rename.input)
                             .size(ControlSize::H28)
@@ -798,7 +801,9 @@ impl Presets {
                         .map(|_| convolution_words(mode).to_owned()),
                     (!summary.enabled).then(|| "power off".to_owned()),
                 ];
-                let (least, most) = (t.size.preview_plot_h, t.scaled(PLOT_MAX_H));
+                // The plot takes the spare height of its column between these two; in one
+                // column it has the lower one.
+                let (least, most) = (t.size.preview_plot_h, t.size.plot_max_h);
                 let plot = div()
                     .debug_selector(|| "preview-plot".into())
                     .map(|frame| match layout {
@@ -1558,7 +1563,7 @@ mod tests {
     fn the_preview_plot_takes_the_spare_height_within_limits(cx: &mut TestAppContext) {
         let (_app, _page, cx) = testing::open(cx, Session::sample(), Presets::new);
         let plot = |cx: &mut VisualTestContext| testing::bounds(cx, "preview-plot").size.height;
-        let (least, most) = (gpui::px(110.0), PLOT_MAX_H);
+        let (least, most) = (gpui::px(110.0), gpui::px(320.0));
         resize(cx, 720.0, 480.0);
         assert_eq!(plot(cx), least);
         resize(cx, 900.0, 600.0);
@@ -1745,6 +1750,19 @@ mod tests {
             ..Default::default()
         });
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_first_profile_name_is_checked_too(cx: &mut TestAppContext) {
+        let (_app, page, cx) = testing::open(cx, Session::offline(), Presets::new);
+        testing::click(cx, "save-current");
+        let field = page.read_with(cx, |page, _| page.save_name.clone());
+        cx.update(|_, cx| {
+            field.update(cx, |field, cx| field.set_text("a".repeat(251), cx));
+            page.update(cx, |_, cx| cx.notify());
+        });
+        cx.run_until_parked();
+        assert!(testing::shown(cx, "name-problem"));
     }
 
     #[gpui::test]

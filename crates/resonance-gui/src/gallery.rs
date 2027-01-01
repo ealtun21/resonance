@@ -5,8 +5,8 @@
 //! the way a page should.
 
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, Entity, Hsla, IntoElement, ParentElement, Pixels,
-    Render, RenderOnce, ScrollHandle, ScrollStrategy, SharedString, Size, Styled, TaskExt,
+    AnyElement, App, AppContext, Bounds, Context, Div, Entity, Hsla, IntoElement, ParentElement,
+    Pixels, Render, RenderOnce, ScrollHandle, ScrollStrategy, SharedString, Size, Styled, TaskExt,
     TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowDecorations,
     WindowOptions, div, point, prelude::FluentBuilder, px, size,
 };
@@ -14,13 +14,12 @@ use gpui::{
 use crate::app::AppHandle;
 use crate::icons::{Icon, icon};
 use crate::kit::{
-    Accordion, Align, Badge, Button, ButtonStyle, Card, Checkbox, Chip, Dialog, DialogAction,
-    DialogLayer, Divider, EmptyState, Field, Fill, FormRow, IconButton, Kicker, Link, ListRow,
-    Menu, MenuItem, Meter, MiniPlot, NumberField, Pill, PlotFill, Popover, PopoverState,
-    ProgressBar, ScrollArea, SearchBox, SectionHead, Segmented, Select, SelectItem, SelectStyle,
-    Series, Side, Sign, Slider, SliderRow, SliderStyle, Spinner, Tag, TagTone, TextInput,
-    TextInputState, ToastTone, Toggle, VSlider, ValueRange, VirtualList, chrome, dialog,
-    format_number, parse_number,
+    Align, Badge, Button, ButtonStyle, Checkbox, Dialog, DialogAction, DialogLayer, Divider,
+    EmptyState, Field, Fill, FormRow, IconButton, Link, ListRow, Menu, MenuItem, Meter, MiniPlot,
+    NumberField, Pill, PlotFill, Popover, PopoverState, ProgressBar, ScrollArea, SearchBox,
+    SectionHead, Segmented, Select, SelectItem, SelectStyle, Series, Side, Sign, Slider, SliderRow,
+    SliderStyle, Spinner, Tag, TagTone, TextInput, TextInputState, ToastTone, Toggle, VSlider,
+    ValueRange, VirtualList, chrome, dialog, format_number, parse_number,
 };
 use crate::model::session::Startup;
 use crate::model::startup::RunMode;
@@ -42,7 +41,6 @@ const WIDTH: ValueRange = ValueRange::new(-100.0, 100.0, 5.0).fine_step(1.0);
 const TONE: ValueRange = ValueRange::new(-8.0, 8.0, 1.0);
 const HZ: ValueRange = ValueRange::new(20.0, 20_000.0, 1.0);
 const GAIN: ValueRange = ValueRange::new(-40.0, 40.0, 0.1);
-const Q: ValueRange = ValueRange::new(0.1, 10.0, 0.01);
 const RECENT: ValueRange = ValueRange::new(1.0, 20.0, 1.0);
 
 /// Filter types: name and chip code.
@@ -130,7 +128,7 @@ const IN_EAR: [&str; 8] = [
 
 const SIZES: [(ControlSize, &str); 3] = [
     (ControlSize::H28, "Add band"),
-    (ControlSize::H32, "Save current…"),
+    (ControlSize::H32, "Save as…"),
     (ControlSize::H36, "Start the test"),
 ];
 
@@ -201,32 +199,6 @@ fn percent_text(value: f64) -> String {
     format!("{value:.0}%")
 }
 
-struct Band {
-    kind: usize,
-    hz: f64,
-    gain: f64,
-    q: f64,
-}
-
-/// The mockup's ten sample bands.
-fn sample_bands() -> Vec<Band> {
-    [
-        (1, 41.0, 4.7, 0.55),
-        (2, 14216.0, -3.1, 1.33),
-        (0, 285.0, -7.1, 0.40),
-        (0, 81.0, 1.5, 1.69),
-        (0, 2408.0, -2.8, 2.63),
-        (0, 4129.0, 9.9, 3.92),
-        (0, 7889.0, -12.6, 0.73),
-        (0, 8600.0, 11.6, 2.25),
-        (0, 52.0, 1.0, 0.96),
-        (0, 1373.0, -3.5, 0.87),
-    ]
-    .into_iter()
-    .map(|(kind, hz, gain, q)| Band { kind, hz, gain, q })
-    .collect()
-}
-
 /// A labelled row of specimens.
 #[derive(IntoElement)]
 struct Demo {
@@ -276,7 +248,7 @@ impl RenderOnce for Demo {
     }
 }
 
-/// The body of the "Save current…" dialog.
+/// The body of the "Save as…" dialog.
 struct NameForm {
     input: Entity<TextInputState>,
 }
@@ -313,16 +285,10 @@ struct Gallery {
     preamp: f64,
     fidelity: f64,
     fidelity_on: bool,
-    fidelity_open: bool,
     surround: f64,
     volume: f64,
     tones: [f64; 8],
     recent: f64,
-
-    bands: Vec<Band>,
-    band: usize,
-    band_on: bool,
-    solo: bool,
 
     name: Entity<TextInputState>,
     model: Entity<TextInputState>,
@@ -375,15 +341,10 @@ impl Gallery {
             preamp: -6.9,
             fidelity: 72.0,
             fidelity_on: true,
-            fidelity_open: false,
             surround: 50.0,
             volume: 85.0,
             tones: TONES.map(|(_, _, value)| value),
             recent: 5.0,
-            bands: sample_bands(),
-            band: 0,
-            band_on: true,
-            solo: false,
             name,
             model,
             filter,
@@ -408,24 +369,38 @@ impl Gallery {
         cx.notify();
     }
 
-    fn selected_band(&mut self) -> Option<&mut Band> {
-        self.bands.get_mut(self.band)
+    /// The frame of a specimen: a panel under a section heading.
+    fn card(title: &'static str, note: &'static str, t: &Tokens) -> Div {
+        Self::panel(t)
+            .gap(t.space.s12)
+            .px(t.space.s16)
+            .pb(t.space.s16)
+            .child(SectionHead::new(title).note(note))
     }
 
-    fn card(title: &'static str, note: &'static str, t: &Tokens) -> Card {
-        Card::new()
-            .kicker(Kicker::new(title).note(note))
-            .body_gap(t.space.s12)
+    /// The same frame for rows that run from edge to edge.
+    fn list_card(head: SectionHead, t: &Tokens) -> Div {
+        Self::panel(t).child(div().px(t.space.s16).child(head))
+    }
+
+    fn panel(t: &Tokens) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .bg(t.card)
+            .border(t.size.border)
+            .border_color(t.border)
+            .rounded(t.radius.card)
+            .overflow_hidden()
     }
 
     fn type_roles(cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
-        let roles: [(TextRole, &str, &str); 21] = [
+        let roles: [(TextRole, &str, &str); 20] = [
             (TextRole::Heading, "Heading", "Levels and A/B"),
             (TextRole::Wordmark, "Wordmark", "Resonance"),
             (TextRole::Power, "Power", "ON"),
             (TextRole::Caption, "Caption", "10 bands · minimum phase"),
-            (TextRole::CardTitle, "CardTitle", "Listening test"),
             (
                 TextRole::DialogTitle,
                 "DialogTitle",
@@ -460,11 +435,7 @@ impl Gallery {
             (TextRole::Badge, "Badge", "6"),
         ];
         Self::card("Type", "one role per row of the type table", t)
-            .body_gap(t.space.s8)
-            .child(
-                Demo::new("Kicker")
-                    .child(Kicker::new("Equalizer").note("a section name and its note")),
-            )
+            .gap(t.space.s8)
             .children(roles.map(|(role, name, sample)| {
                 // The badge role is dark text for an accent fill: shown on one.
                 if role == TextRole::Badge {
@@ -602,13 +573,14 @@ impl Gallery {
             ("Secondary", ButtonStyle::Secondary),
             ("Ghost", ButtonStyle::Ghost),
             ("Danger", ButtonStyle::Danger),
+            ("Danger ghost", ButtonStyle::DangerGhost),
             // An action inside a line of text: the clip line, the status bar.
             ("Text", ButtonStyle::Text),
         ];
         let said = |what: &'static str| {
             cx.listener(move |this, _: &gpui::ClickEvent, _, cx| this.log(what, cx))
         };
-        Self::card("Buttons", "five styles · heights 28, 32 and 36", t)
+        Self::card("Buttons", "six styles · heights 28, 32 and 36", t)
             .children(styles.map(|(name, style)| {
                 Demo::new(name).children(SIZES.into_iter().enumerate().map(
                     |(index, (size, label))| {
@@ -628,11 +600,11 @@ impl Gallery {
                             .on_click(said("Add band")),
                     )
                     .child(
-                        Button::new("save", "Save current…")
+                        Button::new("save", "Save as…")
                             .primary()
                             .size(ControlSize::H32)
                             .icon(Icon::FloppyDisk)
-                            .on_click(said("Save current")),
+                            .on_click(said("Save as")),
                     )
                     .child(
                         Button::new("import", "Import it")
@@ -1065,183 +1037,6 @@ impl Gallery {
             )
     }
 
-    fn inspector(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let t = cx.theme();
-        let band = self.bands.get(self.band);
-        let (kind, hz, gain, q) = band.map_or((0, 1000.0, 0.0, 1.0), |band| {
-            (band.kind, band.hz, band.gain, band.q)
-        });
-        let chips = self.bands.iter().enumerate().map(|(index, band)| {
-            let code = KINDS.get(band.kind).map_or("PK", |(_, code)| *code);
-            Chip::new(("band", index), format!("{code} {:.0}Hz", band.hz))
-                .index(index + 1)
-                .value(
-                    format_number(band.gain, 1, Sign::Always),
-                    t.sign_color(band.gain),
-                )
-                .when(index == self.band, Chip::selected)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.band = index;
-                    this.log(format!("Band {} selected", index + 1), cx);
-                }))
-        });
-        let strip = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(t.space.s10)
-            .child(Badge::new((self.band + 1).to_string()))
-            .child(
-                Toggle::new("band-on", "Band enabled", self.band_on).on_change(cx.listener(
-                    |this, on, _, cx| {
-                        this.band_on = *on;
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(
-                Select::new("band-kind", Some(kind))
-                    .kind(SelectStyle::Mono)
-                    .label("Filter type")
-                    .items(KINDS.map(|(name, _)| name))
-                    .on_change(cx.listener(|this, index, _, cx| {
-                        if let Some(band) = this.selected_band() {
-                            band.kind = *index;
-                        }
-                        this.log(format!("Filter type {index}"), cx);
-                    })),
-            )
-            .child(
-                Field::new("Freq").child(
-                    NumberField::new("band-hz", hz, HZ)
-                        .format(hz_text)
-                        .drag_speed(2.0)
-                        .min_width(t.size.toggle_w * 2.0)
-                        .label("Frequency")
-                        .on_begin(cx.listener(|this, _, _, cx| this.log("Frequency begin", cx)))
-                        .on_change(cx.listener(|this, value, _, cx| {
-                            if let Some(band) = this.selected_band() {
-                                band.hz = *value;
-                            }
-                            this.log(format!("Frequency change {}", hz_text(*value)), cx);
-                        }))
-                        .on_end(cx.listener(|this, _, _, cx| this.log("Frequency end", cx))),
-                ),
-            )
-            .child(
-                Field::new("Gain").child(
-                    NumberField::new("band-gain", gain, GAIN)
-                        .unit("dB")
-                        .signed()
-                        .label("Gain")
-                        .on_change(cx.listener(|this, value, _, cx| {
-                            if let Some(band) = this.selected_band() {
-                                band.gain = *value;
-                            }
-                            this.log(format!("Gain change {}", db_text(*value, 1)), cx);
-                        })),
-                ),
-            )
-            .child(
-                Field::new("Q").child(
-                    NumberField::new("band-q", q, Q)
-                        .decimals(2)
-                        .label("Q")
-                        .on_change(cx.listener(|this, value, _, cx| {
-                            if let Some(band) = this.selected_band() {
-                                band.q = *value;
-                            }
-                            cx.notify();
-                        })),
-                ),
-            )
-            .child(Divider::vertical())
-            .child(
-                Field::new("Slope").child(
-                    NumberField::new("band-slope", 12.0, ValueRange::new(12.0, 48.0, 12.0))
-                        .decimals(0)
-                        .unit("dB/oct")
-                        .disabled(),
-                ),
-            )
-            .child(div().flex_1())
-            .child(
-                IconButton::new(
-                    "band-solo",
-                    Icon::Ear,
-                    if self.solo {
-                        "Stop the solo"
-                    } else {
-                        "Solo this band"
-                    },
-                )
-                .bordered()
-                .when(self.solo, IconButton::selected)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.solo = !this.solo;
-                    cx.notify();
-                })),
-            )
-            .child(
-                IconButton::new("band-remove", Icon::X, "Remove band")
-                    .bordered()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.bands.len() > 1 && this.band < this.bands.len() {
-                            this.bands.remove(this.band);
-                            this.band = this.band.min(this.bands.len() - 1);
-                        }
-                        this.log("Band removed", cx);
-                    })),
-            )
-            .child(
-                Button::new("band-add", "Add band")
-                    .primary()
-                    .icon(Icon::Plus)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.bands.push(Band {
-                            kind: 0,
-                            hz: 1000.0,
-                            gain: 0.0,
-                            q: 1.0,
-                        });
-                        this.band = this.bands.len() - 1;
-                        this.log("Band added", cx);
-                    })),
-            );
-        Card::new()
-            .tall_head()
-            .kicker(Kicker::new("Equalizer").note("10 bands · minimum phase"))
-            .head_right(
-                Pill::new("head-reference", "Reference", self.reference)
-                    .icon(Icon::Waveform)
-                    .on_change(cx.listener(|this, on, _, cx| {
-                        this.reference = *on;
-                        cx.notify();
-                    })),
-            )
-            .head_right(
-                Pill::new("head-bounds", "Bounds", self.bounds).on_change(cx.listener(
-                    |this, on, _, cx| {
-                        this.bounds = *on;
-                        cx.notify();
-                    },
-                )),
-            )
-            .head_right(
-                Button::new("auto-eq", "Auto-EQ")
-                    .primary()
-                    .icon(Icon::MagicWand)
-                    .on_click(cx.listener(|this, _, _, cx| this.log("Auto-EQ", cx))),
-            )
-            .body_gap(t.space.s12)
-            .child(strip)
-            .child(
-                ScrollArea::new("chips")
-                    .horizontal()
-                    .child(div().flex().gap(t.space.s8).pb(t.space.s10).children(chips)),
-            )
-    }
-
     fn text_fields(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
         let typed = self.name.read(cx).text();
@@ -1321,29 +1116,7 @@ impl Gallery {
                 Demo::new("Badges")
                     .child(Badge::new("1"))
                     .child(Badge::new("6"))
-                    .child(Badge::new("10"))
-                    .child(Divider::vertical().length(t.size.badge))
-                    .child(Kicker::new("Applications").note("per-app volume")),
-            )
-            .child(
-                Demo::new("Chips")
-                    .child(
-                        Chip::new("chip-idle", "PK 285Hz")
-                            .index(3)
-                            .value("−7.1", t.cut),
-                    )
-                    .child(
-                        Chip::new("chip-selected", "LS 41Hz")
-                            .index(1)
-                            .value("+4.7", t.boost)
-                            .selected(),
-                    )
-                    .child(
-                        Chip::new("chip-off", "PK 81Hz")
-                            .index(4)
-                            .value("+1.5", t.boost)
-                            .disabled(),
-                    ),
+                    .child(Badge::new("10")),
             )
             .child(
                 Demo::new("Meters")
@@ -1627,7 +1400,7 @@ impl Gallery {
                             .gap(t.space.s10)
                             .w(t.size.tooltip_max_w)
                             .p(t.space.s12)
-                            .child(Kicker::new("Surround").note("mono to super-wide"))
+                            .child(SectionHead::new("Surround").note("mono to super-wide"))
                             .child(
                                 Slider::new("popover-width", surround, WIDTH)
                                     .fill(Fill::FromZero)
@@ -1729,16 +1502,14 @@ impl Gallery {
             EmptyState::new(Icon::MagnifyingGlass, "No profile matches")
                 .hint("Try a shorter name, or clear the filter.")
         });
-        Card::new()
-            .kicker(Kicker::new("Profiles").note("6 saved"))
-            .flush()
+        Self::list_card(SectionHead::new("Profiles").note("6 saved"), t)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(t.space.s8)
                     .px(t.space.card_x)
-                    .py(t.space.list_y)
+                    .py(t.space.s12)
                     .border_b(t.size.border)
                     .border_color(t.border)
                     .child(
@@ -1750,7 +1521,7 @@ impl Gallery {
                             .flex_1(),
                     )
                     .child(
-                        Button::new("save-current", "Save current…")
+                        Button::new("save-current", "Save as…")
                             .primary()
                             .size(ControlSize::H32)
                             .icon(Icon::FloppyDisk)
@@ -1845,112 +1616,38 @@ impl Gallery {
         }))
     }
 
-    fn effect(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let t = cx.theme();
-        let on = self.fidelity_on;
-        Card::new()
-            .body_gap(t.space.s10)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(t.space.s10)
-                    .child(icon(Icon::Lightning).size(t.size.icon_lg).color(if on {
-                        t.accent
-                    } else {
-                        t.neutral.s600
-                    }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_spec(t.role(TextRole::CardTitle))
-                            .when(!on, |name| name.text_color(t.text_muted))
-                            .child("Fidelity"),
-                    )
-                    .child(
-                        div()
-                            .text_spec(t.role(TextRole::MonoControl))
-                            .text_color(t.text_secondary)
-                            .child(percent_text(self.fidelity)),
-                    )
-                    .child(
-                        Toggle::new("fidelity-on", "Fidelity", on).on_change(cx.listener(
-                            |this, on, _, cx| {
-                                this.fidelity_on = *on;
-                                cx.notify();
-                            },
-                        )),
-                    ),
-            )
-            .child(
-                Slider::new("fidelity-card", self.fidelity, PERCENT)
-                    .kind(SliderStyle::Large)
-                    .label("Fidelity")
-                    .when(!on, Slider::muted)
-                    .on_change(cx.listener(|this, value, _, cx| {
-                        this.fidelity = *value;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Accordion::new("fidelity-details", "Fidelity details", self.fidelity_open)
-                    .head(div().flex_1().text_spec(t.role(TextRole::Help)).child(
-                        "Restores the sparkle lost to lossy compression — adds harmonics \
-                         above the mix.",
-                    ))
-                    .on_toggle(cx.listener(|this, open, _, cx| {
-                        this.fidelity_open = *open;
-                        this.log(format!("Details open {open}"), cx);
-                    }))
-                    .child(
-                        div()
-                            .mt(t.space.s6)
-                            .pt(t.space.s10)
-                            .border_t(t.size.border)
-                            .border_color(t.border)
-                            .text_spec(t.role(TextRole::Help))
-                            .child("Harmonics above 4.5 kHz, mixed in at the level set above."),
-                    ),
-            )
-    }
-
     fn long_list(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let this = cx.entity();
         let handle = self.measurements.clone();
-        Card::new()
-            .title("Measurements")
-            .head_right(
-                Button::new("jump", "Jump to #250")
-                    .size(ControlSize::H28)
-                    .on_click(move |_, window, _| {
-                        handle.scroll_to_item(250, ScrollStrategy::Center);
-                        window.refresh();
-                    }),
-            )
-            .flush()
-            .child(
-                VirtualList::new("measurements", 500, move |range, _, _| {
-                    range
-                        .map(|index| {
-                            let model = OVER_EAR
-                                .get(index % OVER_EAR.len())
-                                .copied()
-                                .unwrap_or_default();
-                            let this = this.clone();
-                            ListRow::new(("measurement", index), format!("{model} · #{index}"))
-                                .icon(Icon::Headphones)
-                                .trailing(Tag::new("oratory1990"))
-                                .on_click(move |_, _, cx| {
-                                    this.update(cx, |this, cx| {
-                                        this.log(format!("Measurement #{index}"), cx);
-                                    });
-                                })
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .track(&self.measurements)
-                .h(LIST_H),
-            )
+        let jump = Button::new("jump", "Jump to #250")
+            .size(ControlSize::H28)
+            .on_click(move |_, window, _| {
+                handle.scroll_to_item(250, ScrollStrategy::Center);
+                window.refresh();
+            });
+        Self::list_card(SectionHead::new("Measurements").action(jump), cx.theme()).child(
+            VirtualList::new("measurements", 500, move |range, _, _| {
+                range
+                    .map(|index| {
+                        let model = OVER_EAR
+                            .get(index % OVER_EAR.len())
+                            .copied()
+                            .unwrap_or_default();
+                        let this = this.clone();
+                        ListRow::new(("measurement", index), format!("{model} · #{index}"))
+                            .icon(Icon::Headphones)
+                            .trailing(Tag::new("oratory1990"))
+                            .on_click(move |_, _, cx| {
+                                this.update(cx, |this, cx| {
+                                    this.log(format!("Measurement #{index}"), cx);
+                                });
+                            })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .track(&self.measurements)
+            .h(LIST_H),
+        )
     }
 
     fn forms(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -2052,7 +1749,7 @@ impl Gallery {
                             }),
                     )
                     .child(
-                        Button::new("open-save", "Save current…")
+                        Button::new("open-save", "Save as…")
                             .primary()
                             .icon(Icon::FloppyDisk)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -2119,7 +1816,7 @@ impl Gallery {
                     .child(toast(
                         "toast-error",
                         "Error",
-                        "Could not reach the daemon",
+                        "Could not reach the sound engine",
                         ToastTone::Error,
                     )),
             )
@@ -2166,168 +1863,164 @@ impl Gallery {
     fn slider_rows(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
         let (on, muted) = (self.fidelity_on, self.speech_muted);
-        Card::new()
-            .kicker(
-                Kicker::new("Slider rows")
-                    .note("the name gets 180, then the slider grows from 160 to 360"),
-            )
-            .flush()
-            .child(
-                SliderRow::new("row-fidelity", "Fidelity")
-                    .leading(
-                        Toggle::new("row-fidelity-on", "Fidelity", on).on_change(cx.listener(
-                            |this, on, _, cx| {
-                                this.fidelity_on = *on;
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .icon(Icon::Lightning)
-                    .slider(
-                        Slider::new("row-fidelity-amount", self.fidelity, PERCENT)
-                            .kind(SliderStyle::Large)
-                            .label("Fidelity")
-                            .when(!on, Slider::muted)
-                            .on_change(cx.listener(|this, value, _, cx| {
-                                this.fidelity = *value;
-                                cx.notify();
-                            })),
-                    )
-                    .value(percent_text(self.fidelity))
-                    .trailing(IconButton::new(
-                        "row-fidelity-detail",
-                        Icon::CaretRight,
-                        "Show what Fidelity does",
-                    ))
-                    .note("Restores the sparkle lost to lossy compression.")
-                    .when(!on, SliderRow::muted)
-                    .current(),
-            )
-            .child(
-                SliderRow::new("row-dither", "Output dither")
-                    .leading(div().w(t.size.toggle_w))
-                    .icon(Icon::Waveform)
-                    // In a row of its own, so that the switch keeps its width in the
-                    // slider's place instead of filling it.
-                    .slider(
-                        div().flex().child(
-                            ["Off", "16", "20", "24"]
-                                .into_iter()
-                                .fold(
-                                    Segmented::new("row-dither-depth", self.dither)
-                                        .label("Bit depth"),
-                                    Segmented::option,
-                                )
-                                .on_change(cx.listener(|this, index, _, cx| {
-                                    this.dither = *index;
-                                    cx.notify();
-                                })),
-                        ),
-                    ),
-            )
-            .child(
-                // A picker in the name's place: the master row of the mixer.
-                SliderRow::new("row-master", "Output")
-                    .icon(Icon::SpeakerHigh)
-                    .name_slot(
-                        Select::new("row-output", self.device)
-                            .label("Output device")
-                            .when(self.device == Some(0), |select| {
-                                select.prefix("Auto \u{b7} ")
-                            })
-                            .placeholder("No output")
-                            // In the list the entry says what it does, closed what it
-                            // stands for.
-                            .item(
-                                SelectItem::new("Automatic")
-                                    .meta("Follows the system: USB DAC")
-                                    .closed("USB DAC"),
-                            )
-                            .items(["Built-in speakers", "USB DAC", "Display audio"])
-                            .on_change(cx.listener(|this, index, _, cx| {
-                                this.device = Some(*index);
-                                cx.notify();
-                            })),
-                    )
-                    .slider(
-                        Slider::new("row-master-volume", self.volume, PERCENT)
-                            .label("Output volume")
-                            .on_change(cx.listener(|this, value, _, cx| {
-                                this.volume = *value;
-                                cx.notify();
-                            })),
-                    )
-                    .value(percent_text(self.volume))
-                    .trailing(IconButton::new(
-                        "row-master-mute",
-                        Icon::SpeakerHigh,
-                        "Mute the output",
+        Self::list_card(
+            SectionHead::new("Slider rows")
+                .note("the name gets 180, then the slider grows from 160 to 360"),
+            t,
+        )
+        .child(
+            SliderRow::new("row-fidelity", "Fidelity")
+                .leading(
+                    Toggle::new("row-fidelity-on", "Fidelity", on).on_change(cx.listener(
+                        |this, on, _, cx| {
+                            this.fidelity_on = *on;
+                            cx.notify();
+                        },
                     )),
-            )
-            .child(
-                SliderRow::new("row-spotify", "Spotify")
-                    .icon(Icon::MusicNotes)
-                    .slider(
-                        Slider::new("row-spotify-volume", self.volume, PERCENT)
-                            .default_value(100.0)
-                            .label("Spotify volume")
-                            .on_change(cx.listener(|this, value, _, cx| {
-                                this.volume = *value;
-                                cx.notify();
-                            })),
-                    )
-                    .value(percent_text(self.volume))
-                    .trailing(IconButton::new(
-                        "row-spotify-mute",
-                        Icon::SpeakerHigh,
-                        "Mute Spotify",
-                    )),
-            )
-            .child(
-                SliderRow::new("row-speech", "speech-dispatcher")
-                    .icon(Icon::ChatCircleText)
-                    .when(muted, |row| row.muted().tag(Tag::new("muted")))
-                    .slider(
-                        Slider::new("row-speech-volume", 40.0, PERCENT)
-                            .label("speech-dispatcher volume")
-                            .when(muted, Slider::muted),
-                    )
-                    .value(percent_text(40.0))
-                    .trailing(
-                        IconButton::new(
-                            "row-speech-mute",
-                            if muted {
-                                Icon::SpeakerSlashFill
-                            } else {
-                                Icon::SpeakerHigh
-                            },
-                            "Mute or unmute speech-dispatcher",
-                        )
-                        .when(muted, IconButton::alert)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.speech_muted = !this.speech_muted;
+                )
+                .icon(Icon::Lightning)
+                .slider(
+                    Slider::new("row-fidelity-amount", self.fidelity, PERCENT)
+                        .kind(SliderStyle::Large)
+                        .label("Fidelity")
+                        .when(!on, Slider::muted)
+                        .on_change(cx.listener(|this, value, _, cx| {
+                            this.fidelity = *value;
                             cx.notify();
                         })),
+                )
+                .value(percent_text(self.fidelity))
+                .trailing(IconButton::new(
+                    "row-fidelity-detail",
+                    Icon::CaretRight,
+                    "Show what Fidelity does",
+                ))
+                .note("Restores the sparkle lost to lossy compression.")
+                .when(!on, SliderRow::muted)
+                .current(),
+        )
+        .child(
+            SliderRow::new("row-dither", "Output dither")
+                .leading(div().w(t.size.toggle_w))
+                .icon(Icon::Waveform)
+                // In a row of its own, so that the switch keeps its width in the
+                // slider's place instead of filling it.
+                .slider(
+                    div().flex().child(
+                        ["Off", "16", "20", "24"]
+                            .into_iter()
+                            .fold(
+                                Segmented::new("row-dither-depth", self.dither).label("Bit depth"),
+                                Segmented::option,
+                            )
+                            .on_change(cx.listener(|this, index, _, cx| {
+                                this.dither = *index;
+                                cx.notify();
+                            })),
                     ),
-            )
-            .child(
-                // A level under its row: blank slots keep its columns under the others.
-                SliderRow::new("row-level", "Level out")
-                    .leading(div().w(t.size.icon_nav))
-                    .slider(Meter::new(0.62).peak(0.8))
-                    .value("\u{2212}9 dB")
-                    .trailing(div().w(t.size.icon_button))
-                    .compact()
-                    .last(),
-            )
+                ),
+        )
+        .child(
+            // A picker in the name's place: the master row of the mixer.
+            SliderRow::new("row-master", "Output")
+                .icon(Icon::SpeakerHigh)
+                .name_slot(
+                    Select::new("row-output", self.device)
+                        .label("Output device")
+                        .when(self.device == Some(0), |select| {
+                            select.prefix("Auto \u{b7} ")
+                        })
+                        .placeholder("No output")
+                        // In the list the entry says what it does, closed what it
+                        // stands for.
+                        .item(
+                            SelectItem::new("Automatic")
+                                .meta("Follows the system: USB DAC")
+                                .closed("USB DAC"),
+                        )
+                        .items(["Built-in speakers", "USB DAC", "Display audio"])
+                        .on_change(cx.listener(|this, index, _, cx| {
+                            this.device = Some(*index);
+                            cx.notify();
+                        })),
+                )
+                .slider(
+                    Slider::new("row-master-volume", self.volume, PERCENT)
+                        .label("Output volume")
+                        .on_change(cx.listener(|this, value, _, cx| {
+                            this.volume = *value;
+                            cx.notify();
+                        })),
+                )
+                .value(percent_text(self.volume))
+                .trailing(IconButton::new(
+                    "row-master-mute",
+                    Icon::SpeakerHigh,
+                    "Mute the output",
+                )),
+        )
+        .child(
+            SliderRow::new("row-spotify", "Spotify")
+                .icon(Icon::MusicNotes)
+                .slider(
+                    Slider::new("row-spotify-volume", self.volume, PERCENT)
+                        .default_value(100.0)
+                        .label("Spotify volume")
+                        .on_change(cx.listener(|this, value, _, cx| {
+                            this.volume = *value;
+                            cx.notify();
+                        })),
+                )
+                .value(percent_text(self.volume))
+                .trailing(IconButton::new(
+                    "row-spotify-mute",
+                    Icon::SpeakerHigh,
+                    "Mute Spotify",
+                )),
+        )
+        .child(
+            SliderRow::new("row-speech", "speech-dispatcher")
+                .icon(Icon::ChatCircleText)
+                .when(muted, |row| row.muted().tag(Tag::new("muted")))
+                .slider(
+                    Slider::new("row-speech-volume", 40.0, PERCENT)
+                        .label("speech-dispatcher volume")
+                        .when(muted, Slider::muted),
+                )
+                .value(percent_text(40.0))
+                .trailing(
+                    IconButton::new(
+                        "row-speech-mute",
+                        if muted {
+                            Icon::SpeakerSlashFill
+                        } else {
+                            Icon::SpeakerHigh
+                        },
+                        "Mute or unmute speech-dispatcher",
+                    )
+                    .when(muted, IconButton::alert)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.speech_muted = !this.speech_muted;
+                        cx.notify();
+                    })),
+                ),
+        )
+        .child(
+            // A level under its row: blank slots keep its columns under the others.
+            SliderRow::new("row-level", "Level out")
+                .leading(div().w(t.size.icon_nav))
+                .slider(Meter::new(0.62).peak(0.8))
+                .value("\u{2212}9 dB")
+                .trailing(div().w(t.size.icon_button))
+                .compact()
+                .last(),
+        )
     }
 
     fn applications(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
         let muted = self.speech_muted;
-        Card::new()
-            .kicker(Kicker::new("Applications").note("per-app volume"))
-            .flush()
+        Self::list_card(SectionHead::new("Applications").note("per-app volume"), t)
             .child(
                 ListRow::new("app-spotify", "Spotify")
                     .icon(Icon::MusicNotes)
@@ -2428,14 +2121,7 @@ impl Render for Gallery {
                 .swatch(theme.swatch())
                 .on_change(move |_, _, cx| theme::set_theme(theme, cx))
         });
-        let column = || {
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .gap(t.space.card_gap)
-        };
+        let column = || div().flex().flex_col().flex_1().min_w_0().gap(t.space.s12);
         let left = column()
             .child(Self::type_roles(cx))
             .child(Self::buttons(cx))
@@ -2446,7 +2132,6 @@ impl Render for Gallery {
         let right = column()
             .child(Self::colours(cx))
             .child(Self::status(cx))
-            .child(self.inspector(cx))
             .child(self.curves(cx))
             .child(self.floating(cx))
             .child(Self::sections(cx))
@@ -2454,7 +2139,6 @@ impl Render for Gallery {
             .child(self.lists(cx))
             .child(self.slider_rows(cx))
             .child(self.applications(cx))
-            .child(self.effect(cx))
             .child(self.long_list(cx))
             .child(self.forms(cx))
             .child(Self::dialogs(cx));
@@ -2494,7 +2178,7 @@ impl Render for Gallery {
                     .py(t.space.s10)
                     .border_b(t.size.border)
                     .border_color(t.border)
-                    .child(Kicker::new("Theme"))
+                    .child(div().text_spec(t.role(TextRole::Heading)).child("Theme"))
                     .children(themes)
                     .child(div().flex_1())
                     .child(div().text_spec(t.role(TextRole::Caption)).child(frame))

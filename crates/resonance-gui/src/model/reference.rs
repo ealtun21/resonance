@@ -72,15 +72,15 @@ pub(crate) enum RefError {
     CurveTooLarge { path: PathBuf },
     #[error("the demo saves nothing")]
     Demo,
-    #[error("could not write the target \"{name}\"")]
+    #[error("could not write the target \u{201c}{name}\u{201d}")]
     WriteTarget { name: String },
-    #[error("could not delete the target \"{name}\"")]
+    #[error("could not delete the target \u{201c}{name}\u{201d}")]
     RemoveTarget { name: String },
     #[error("load a measurement first")]
     NoMeasurement,
     #[error("choose a target first")]
     NoTarget,
-    #[error("no daemon connection")]
+    #[error("the sound engine is not connected")]
     NotConnected,
     #[error("Auto-EQ is already running")]
     FitRunning,
@@ -97,7 +97,7 @@ pub(crate) enum RefError {
 pub(crate) enum TuneError {
     #[error("the headphone list could not be loaded")]
     CatalogueUnavailable { detail: String },
-    #[error("no measurement found for \"{query}\"")]
+    #[error("no measurement found for \u{201c}{query}\u{201d}")]
     NoMatch { query: String },
     #[error("the measurement of {model} could not be downloaded")]
     Download {
@@ -1584,7 +1584,7 @@ impl ReferenceModel {
                 match (&names.measurement, kept) {
                     (None, _) => self.state.clear_measurement(),
                     (Some(_), Some(kept)) => self.state.apply_measurement_bundle(Some(kept)),
-                    (Some(name), None) => gone.push(format!("measurement '{name}'")),
+                    (Some(name), None) => gone.push(format!("measurement \u{201c}{name}\u{201d}")),
                 }
                 // The first option is "None", which a file could be called too.
                 let mut targets = self.target_options().into_iter().skip(1);
@@ -1592,7 +1592,7 @@ impl ReferenceModel {
                     None => self.state.set_target(TargetSel::None),
                     Some(label) => match targets.find(|(option, _)| option == label) {
                         Some((_, target)) => self.state.set_target(target),
-                        None => gone.push(format!("target '{label}'")),
+                        None => gone.push(format!("target \u{201c}{label}\u{201d}")),
                     },
                 }
             }

@@ -3,7 +3,7 @@
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, Pixels, Role, ScrollStrategy, SharedString, WeakEntity, Window, canvas,
-    deferred, div, prelude::*, px, relative,
+    deferred, div, prelude::*, relative,
 };
 use resonance_reference::download::ModelEntry;
 
@@ -24,8 +24,6 @@ use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint, Token
 /// Matches in sight under the search field, once this much is typed.
 const SUGGESTIONS: usize = 6;
 const SUGGESTIONS_MIN_CHARS: usize = 2;
-/// The least height of the hero curve, at 100 %.
-const HERO_MIN_H: Pixels = px(120.0);
 /// The steps of a tune: find the model, download its measurement, fit the EQ.
 const TUNE_STEPS: u8 = 3;
 
@@ -263,8 +261,7 @@ impl Simple {
             .mark(curve_x(60.0), "bass")
             .mark(curve_x(800.0), "mids")
             .mark(curve_x(8000.0), "treble")
-            .flex_1()
-            .rounded(t.radius.card);
+            .flex_1();
         let (glyph, color) = match note {
             HeroNote::Offline => (Icon::Warning, t.warn),
             HeroNote::Testing | HeroNote::TestResult => (Icon::Ear, t.accent),
@@ -326,7 +323,7 @@ impl Simple {
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .min_h(t.scaled(HERO_MIN_H))
+                    .min_h(t.size.simple_hero_plot)
                     .child(plot),
             )
             .child(line)
@@ -1086,11 +1083,11 @@ impl Simple {
                     .debug_selector(|| "import-preset".into())
                     .flex_none()
                     .child(
-                        Button::new("import-preset", "Import it")
-                            .trailing_icon(Icon::ArrowRight)
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        Button::new("import-preset", "Import it").on_click(cx.listener(
+                            |this, _, _, cx| {
                                 this.app.update(cx, |session| session.go_to(Page::Presets));
-                            })),
+                            },
+                        )),
                     ),
             )
     }

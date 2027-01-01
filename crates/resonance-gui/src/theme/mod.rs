@@ -88,7 +88,8 @@ impl Theme {
             Self::Nord => palette::NORD.accent,
             Self::Matrix => palette::MATRIX.accent,
             Self::Light => palette::LIGHT.accent,
-            Self::MatugenAuto => Srgb::hex(0x00c9_a15c),
+            // Its colours come from a file: a hue that no built-in theme has.
+            Self::MatugenAuto => Srgb::hex(0x00d9_7fa6),
         }
         .into()
     }

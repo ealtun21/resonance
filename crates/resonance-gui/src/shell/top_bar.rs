@@ -27,7 +27,7 @@ const PREAMP_STEP_DB: f64 = 0.1;
 /// The device and profile boxes at the least, with some ten letters of the name, and in full.
 const DEVICE_W: (Pixels, Pixels) = (px(170.0), px(228.0));
 const PROFILE_W: (Pixels, Pixels) = (px(124.0), px(200.0));
-pub(super) const NOT_CONNECTED: &str = "Not connected to the daemon";
+pub(super) const NOT_CONNECTED: &str = "The sound engine is not running";
 /// macOS draws its three window buttons on the left of the bar: their height, and the
 /// room they take with the gap after them. The system draws them: the zoom does not apply.
 const TRAFFIC_LIGHT_H: Pixels = px(16.0);
@@ -494,7 +494,8 @@ impl Shell {
                 div()
                     .size(t.size.dot)
                     .rounded(t.size.dot)
-                    .bg(if dirty { t.warn } else { t.neutral.s700 })
+                    // A state, not a warning: the warning colour always comes with its sign.
+                    .bg(if dirty { t.highlight } else { t.neutral.s700 })
                     .when(dirty, |dot| dot.debug_selector(|| "unsaved".into())),
             );
         let dot = kit::with_tooltip(dot, dirty.then(|| "Unsaved changes".into()), cx);
@@ -570,14 +571,10 @@ impl Shell {
         });
         let menu = profiles
             .fold(Menu::new("profile-menu", trigger), Menu::item)
-            .footer(
-                MenuItem::new("Save current…")
-                    .icon(Icon::FloppyDisk)
-                    .on_click({
-                        let app = self.app.clone();
-                        move |window, cx| save::ask_for_name(&app, window, cx)
-                    }),
-            )
+            .footer(MenuItem::new("Save as…").icon(Icon::FloppyDisk).on_click({
+                let app = self.app.clone();
+                move |window, cx| save::ask_for_name(&app, window, cx)
+            }))
             .align(Align::End);
         sized(
             chrome::no_drag(menu.flex_1().min_w_0()),

@@ -89,9 +89,11 @@ impl StatusBar {
         );
         cx.observe(app.meters(), |this, _, cx| this.follow_meters(cx))
             .detach();
+        // What the meters hold already: a source that does not move them again shows too.
+        let shown = Readout::of(app.meters().read(cx));
         Self {
             app,
-            shown: Readout::default(),
+            shown,
             waiting: None,
             toasted: None,
             #[cfg(test)]
@@ -168,10 +170,12 @@ impl Render for StatusBar {
                 .text_color(color)
                 .child(text)
         };
+        let warning = || icon(Icon::Warning).size(t.size.icon_sm).color(t.warn);
         let labelled = |label: &'static str, text: String, color: Hsla| {
             div()
                 .flex()
                 .flex_none()
+                .items_center()
                 .gap(t.space.s4)
                 .child(label)
                 .child(value(text, color))
@@ -192,10 +196,11 @@ impl Render for StatusBar {
         if let (Some(state), UiMode::Advanced) = (state, session.mode()) {
             let [input, output, load] = readout.levels.clone();
             let level = if readout.clipping { t.cut } else { t.text };
-            let load_color = match readout.load {
-                Load::TooHigh => t.cut,
-                Load::High => t.warn,
-                Load::Fine => t.text,
+            // A high load gets the warning sign: its colour alone never says "warning".
+            let (load_color, load_sign) = match readout.load {
+                Load::TooHigh => (t.cut, None),
+                Load::High => (t.text, Some(warning())),
+                Load::Fine => (t.text, None),
             };
             left.push(div().flex_none().child(labels::channel_count_label(
                 state.channels.max(1),
@@ -206,7 +211,10 @@ impl Render for StatusBar {
                 left.extend([
                     labelled("in", input, level).debug_selector(|| "levels".into()),
                     labelled("out", output, level),
-                    labelled("dsp", load, load_color),
+                    labelled("dsp", load, load_color).children(
+                        load_sign
+                            .map(|sign| div().debug_selector(|| "load-high".into()).child(sign)),
+                    ),
                 ]);
             }
             // The switches it points at are in Advanced mode only.
@@ -249,7 +257,6 @@ impl Render for StatusBar {
             (None, Connection::Reconnecting(_)) => Some(("Reconnecting…".to_owned(), t.text, true)),
             (None, Connection::Disconnected) => Some(("Not connected".to_owned(), t.text, true)),
         };
-        let warning = || icon(Icon::Warning).size(t.size.icon_sm).color(t.warn);
         let message = message.map(|(text, color, warns)| {
             div()
                 .flex()

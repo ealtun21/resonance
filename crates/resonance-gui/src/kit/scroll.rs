@@ -333,7 +333,6 @@ pub(super) fn scroll_state(
 enum Axes {
     #[default]
     Vertical,
-    Horizontal,
     Both,
 }
 
@@ -342,7 +341,6 @@ impl Axes {
     const fn scrolling(self) -> (bool, bool) {
         match self {
             Self::Vertical => (true, false),
-            Self::Horizontal => (false, true),
             Self::Both => (true, true),
         }
     }
@@ -373,13 +371,6 @@ impl ScrollArea {
             bar_stays: false,
             children: Vec::new(),
         }
-    }
-
-    /// Scrolls sideways instead.
-    #[must_use]
-    pub(crate) const fn horizontal(mut self) -> Self {
-        self.axes = Axes::Horizontal;
-        self
     }
 
     /// Scrolls both ways.
@@ -505,11 +496,7 @@ impl RenderOnce for ScrollArea {
             .map(|viewport| match self.axes {
                 Axes::Vertical => viewport.overflow_y_scroll().children(self.children),
                 // gpui scrolls as far as the direct children reach, so one child takes the
-                // content's own width: in a row it is not squeezed to the view.
-                Axes::Horizontal => viewport
-                    .flex()
-                    .overflow_x_scroll()
-                    .child(div().flex_none().min_w_full().children(self.children)),
+                // content's own size: it is not squeezed to the view.
                 Axes::Both => viewport.flex().items_start().overflow_scroll().child(
                     div()
                         .flex_none()
@@ -523,10 +510,7 @@ impl RenderOnce for ScrollArea {
             .group(group)
             .relative()
             .flex()
-            .map(|area| match self.axes {
-                Axes::Vertical | Axes::Both => area.flex_col(),
-                Axes::Horizontal => area,
-            })
+            .flex_col()
             .on_scroll(keep_wheel(&handle))
             .child(take_outer)
             .child(viewport)

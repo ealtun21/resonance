@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gpui::{BoxShadow, FontWeight, Hsla, Pixels, Styled, px, relative};
 
-use super::color::{Oklch, Srgb, contrast_color, gain_color};
+use super::color::{Oklch, Srgb, contrast_color, freq_color, gain_color};
 use super::fonts;
 use super::palette::{EMBER, Palette, Ramp, Scheme};
 
@@ -20,7 +20,7 @@ pub(crate) enum Tint {
     Bounds,
     /// 10 %: the hero curve fill.
     CurveFill,
-    /// 12 %: active pill or chip, outline button hover.
+    /// 12 %: active pill, outline button hover.
     Active,
     /// 14 %: active nav item, pressed outline button.
     Pressed,
@@ -116,7 +116,7 @@ pub(crate) struct Radii {
     pub(crate) track: Pixels,
     /// 4: checkbox, scrollbar thumb, vertical slider track.
     pub(crate) small: Pixels,
-    /// 8: every button, field and input, the segmented control, chips, menus, tooltips.
+    /// 8: every button, field and input, the segmented control, menus, tooltips.
     pub(crate) control: Pixels,
     /// 10: cards, plots, nav items, toggle, tags.
     pub(crate) card: Pixels,
@@ -126,7 +126,7 @@ pub(crate) struct Radii {
 }
 
 length_table! {
-/// Gaps and paddings by their pixel value. Layout uses 4, 8, 12, 16, 24, 32 and 48;
+/// Gaps and paddings by their pixel value. Layout uses 4, 8, 12, 16, 24 and 32;
 /// 2, 6 and 10 are for the inside of a control.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Space {
@@ -139,19 +139,15 @@ pub(crate) struct Space {
     pub(crate) s16: Pixels,
     pub(crate) s24: Pixels,
     pub(crate) s32: Pixels,
-    pub(crate) s48: Pixels,
-    /// Padding inside a box: 16 on every side (12 vertical in list bodies).
+    /// Padding inside a box: 16 on every side.
     pub(crate) card_x: Pixels,
     pub(crate) card_y: Pixels,
-    pub(crate) list_y: Pixels,
     /// Page edge: 24, or 16 in a Compact window.
     pub(crate) page: Pixels,
     pub(crate) page_compact: Pixels,
     /// Between two columns (24) and between two sections of one column (32).
     pub(crate) gutter: Pixels,
     pub(crate) section: Pixels,
-    /// Between two cards of the old card grids.
-    pub(crate) card_gap: Pixels,
 }
 }
 
@@ -159,8 +155,6 @@ length_table! {
 /// Heights of controls and fixed chrome.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Heights {
-    /// Head of a card or floating layer.
-    pub(crate) head: Pixels,
     pub(crate) top_bar: Pixels,
     pub(crate) rail: Pixels,
     pub(crate) rail_item: Pixels,
@@ -212,9 +206,15 @@ pub(crate) struct Sizes {
     pub(crate) vtrack_w: Pixels,
     pub(crate) vtrack_h: Pixels,
     pub(crate) vknob: Pixels,
-    /// Tallest the tone slider's track gets when it grows with its column.
+    /// Where the tone slider's track grows with its column: the shortest it gets (in a low
+    /// window), its length before the curve above it starts to grow too, and its tallest.
+    pub(crate) vtrack_min_h: Pixels,
+    pub(crate) vtrack_sharing_h: Pixels,
     pub(crate) vtrack_max_h: Pixels,
-    /// Simple mode: the hero and tone curve wells and an A / B answer card.
+    /// Widest the column of a tone slider gets: wider, the sliders drift apart.
+    pub(crate) tone_column_max_w: Pixels,
+    /// Simple mode: the least height of the hero curve, the tone curve well and an A / B
+    /// answer card.
     pub(crate) simple_hero_plot: Pixels,
     pub(crate) simple_tone_plot: Pixels,
     pub(crate) simple_answer_card: Pixels,
@@ -253,6 +253,8 @@ pub(crate) struct Sizes {
     pub(crate) file_plot_h: Pixels,
     /// The curve well of the preview card.
     pub(crate) preview_plot_h: Pixels,
+    /// The most a plot gets that takes the spare height of its column.
+    pub(crate) plot_max_h: Pixels,
     pub(crate) toast_w: Pixels,
     pub(crate) tooltip_max_w: Pixels,
     /// Narrowest a menu or dropdown list gets.
@@ -270,11 +272,11 @@ pub(crate) struct Sizes {
     /// Least height of the Advanced graph, and in a Low window.
     pub(crate) graph_min_h: Pixels,
     pub(crate) graph_low_h: Pixels,
+    /// What the smallest window leaves a page at 100 %: 480 less the two bars. A page laid
+    /// out for that height scrolls where a large interface size leaves it less.
+    pub(crate) page_least_h: Pixels,
     /// Window height from which the Levels and A/B block stands under the band table.
     pub(crate) dock_min_h: Pixels,
-    /// Heights of the read-only plots inside cards.
-    pub(crate) mini_curve: Pixels,
-    pub(crate) channel_plot: Pixels,
     /// Text caret width, and the shortest a scrollbar thumb gets.
     pub(crate) caret: Pixels,
     pub(crate) thumb_min: Pixels,
@@ -361,8 +363,6 @@ pub(crate) enum TextRole {
     Heading,
     /// The note beside a heading, small field labels, status strip.
     Caption,
-    /// Effect name, "Listening test".
-    CardTitle,
     /// Tour and dialog titles.
     DialogTitle,
     /// Profile, app, output and setting names.
@@ -383,7 +383,7 @@ pub(crate) enum TextRole {
     AbLetter,
     /// Selected band values, number fields.
     MonoValue,
-    /// Preamp readout, chips, effect percent, band type.
+    /// Preamp readout, effect percent, band type.
     MonoControl,
     /// Slope / scope / Dyn boxes, mixer percents, activity values.
     MonoSmall,
@@ -499,19 +499,15 @@ const SPACE: Space = Space {
     s16: px(16.0),
     s24: px(24.0),
     s32: px(32.0),
-    s48: px(48.0),
     card_x: px(16.0),
     card_y: px(16.0),
-    list_y: px(12.0),
     page: px(24.0),
     page_compact: px(16.0),
     gutter: px(24.0),
     section: px(32.0),
-    card_gap: px(12.0),
 };
 
 const HEIGHTS: Heights = Heights {
-    head: px(40.0),
     top_bar: px(52.0),
     rail: px(64.0),
     rail_item: px(52.0),
@@ -547,8 +543,11 @@ const SIZES: Sizes = Sizes {
     vtrack_w: px(8.0),
     vtrack_h: px(120.0),
     vknob: px(18.0),
+    vtrack_min_h: px(88.0),
+    vtrack_sharing_h: px(200.0),
     vtrack_max_h: px(340.0),
-    simple_hero_plot: px(150.0),
+    tone_column_max_w: px(130.0),
+    simple_hero_plot: px(120.0),
     simple_tone_plot: px(96.0),
     simple_answer_card: px(64.0),
     meter: px(6.0),
@@ -578,6 +577,7 @@ const SIZES: Sizes = Sizes {
     file_preview_w: px(248.0),
     file_plot_h: px(92.0),
     preview_plot_h: px(110.0),
+    plot_max_h: px(320.0),
     toast_w: px(320.0),
     tooltip_max_w: px(280.0),
     menu_min_w: px(168.0),
@@ -589,9 +589,8 @@ const SIZES: Sizes = Sizes {
     page_max_w: px(1568.0),
     graph_min_h: px(240.0),
     graph_low_h: px(160.0),
+    page_least_h: px(400.0),
     dock_min_h: px(740.0),
-    mini_curve: px(64.0),
-    channel_plot: px(120.0),
     caret: px(1.5),
     thumb_min: px(24.0),
     drag_slop: px(3.0),
@@ -768,6 +767,15 @@ impl Tokens {
         }
     }
 
+    /// A frequency as a colour ([`freq_color`]), moved until it reads as text on a card and
+    /// on the page: the pale middle of the rainbow is lost on a light theme otherwise.
+    pub(crate) fn pitch_color(&self, hz: f64) -> Hsla {
+        Srgb::from(freq_color(hz))
+            .readable_on(self.card.into(), READABLE_FLOOR)
+            .readable_on(self.bg.into(), READABLE_FLOOR)
+            .into()
+    }
+
     /// Graph colour for a gain in dB: accent near zero, toward boost or cut with size.
     pub(crate) fn gain_color(&self, db: f64) -> Hsla {
         gain_color(db, self.accent, self.boost, self.cut)
@@ -800,7 +808,7 @@ impl Tokens {
         match role {
             TextRole::Wordmark => ui(14.0, FontWeight::MEDIUM, 1.55, self.text),
             TextRole::Power => ui(13.0, FontWeight::SEMIBOLD, NORMAL_LINE, self.boost),
-            TextRole::Heading | TextRole::CardTitle | TextRole::DialogTitle => heading,
+            TextRole::Heading | TextRole::DialogTitle => heading,
             TextRole::Caption | TextRole::RowMeta => {
                 ui(12.0, FontWeight::NORMAL, LINE_12, self.text_muted)
             }
@@ -1105,12 +1113,11 @@ mod tests {
         }
     }
 
-    const ROLES: [TextRole; 20] = [
+    const ROLES: [TextRole; 19] = [
         TextRole::Wordmark,
         TextRole::Power,
         TextRole::Heading,
         TextRole::Caption,
-        TextRole::CardTitle,
         TextRole::DialogTitle,
         TextRole::RowTitle,
         TextRole::RowMeta,
@@ -1143,7 +1150,6 @@ mod tests {
             (heading.size, heading.weight, heading.color),
             (px(14.0), FontWeight::MEDIUM, t.text)
         );
-        assert_eq!(t.role(TextRole::CardTitle), heading);
         assert_eq!(t.role(TextRole::DialogTitle), heading);
         // What is read or operated is 13 px.
         for role in [

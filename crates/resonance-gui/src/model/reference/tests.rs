@@ -410,7 +410,10 @@ fn a_profile_shows_what_is_remembered_for_it() {
         };
         assert_eq!(
             m.on_profile_loaded("Two", Some(&lost)),
-            ["measurement 'Lost'", "target 'Removed'"]
+            [
+                "measurement \u{201c}Lost\u{201d}",
+                "target \u{201c}Removed\u{201d}"
+            ]
         );
         assert!(m.selection() == chosen);
         // A target that left the library is not selected again by the way back either.

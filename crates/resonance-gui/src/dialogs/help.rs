@@ -6,7 +6,8 @@ use gpui::{
 };
 
 use crate::app::AppHandle;
-use crate::kit::{Dialog, DialogAction, Kicker, ScrollArea, dialog};
+use crate::kit::{Dialog, DialogAction, ScrollArea, SectionHead, dialog};
+use crate::model::prefs::UiMode;
 use crate::theme::{ActiveTheme, TextRole, TextStyleExt};
 
 actions!(help, [CloseHelp]);
@@ -26,124 +27,130 @@ const CTRL: &str = if cfg!(target_os = "macos") {
 type Row = (&'static [&'static str], &'static str);
 
 const KEYBOARD: &[Row] = &[
-    (&["Mod+Z"], "undo"),
-    (&["Mod+Y", "Mod+Shift+Z"], "redo"),
-    (&["Mod+S"], "save the profile"),
+    (&["Mod+Z"], "Undo"),
+    (&["Mod+Y", "Mod+Shift+Z"], "Redo"),
+    (&["Mod+S"], "Save the profile"),
     (&["Mod+1…5"], "Equalize, Effects, Mixer, Presets, Setup"),
-    (&["Mod+Plus"], "larger interface"),
-    (&["Mod+Minus"], "smaller interface"),
-    (&["Mod+0"], "interface back to 100 %"),
-    (&["F1", "?"], "show or hide this help"),
-    (&["Esc"], "close the dialog or menu"),
-    (&["Tab", "Shift+Tab"], "next or previous control"),
-    (&["Enter", "Space"], "press the focused control"),
+    (&["Mod+Plus"], "Larger interface"),
+    (&["Mod+Minus"], "Smaller interface"),
+    (&["Mod+0"], "Interface back to 100 %"),
+    (&["F1", "?"], "Show or hide this help"),
+    (&["Esc"], "Close the dialog or menu"),
+    (&["Tab", "Shift+Tab"], "Next or previous control"),
+    (&["Enter", "Space"], "Press the focused control"),
 ];
 
 const PRESETS: &[Row] = &[
-    (&["Click a profile"], "load it"),
-    (&["Double-click a profile"], "rename it"),
-    (&["Hold Space"], "hear the other side of A | B"),
+    (&["Click"], "On a profile: load it"),
+    (&["Double-click"], "On a profile: rename it"),
+    (&["Hold Space"], "Hear the other side of A | B"),
 ];
 
 const TEST: &[Row] = &[
-    (&["A", "B"], "listen to that tuning"),
-    (&["Left", "Right"], "move between the two answers"),
-    (&["Enter"], "choose the focused answer"),
-    (&["S"], "they sound the same"),
+    (&["A", "B"], "Listen to that tuning"),
+    (&["Left", "Right"], "Move between the two answers"),
+    (&["Enter"], "Choose the focused answer"),
+    (&["S"], "They sound the same"),
 ];
 
 const VALUES: &[Row] = &[
-    (&["Drag"], "change a slider or number"),
+    (&["Drag"], "Change a slider or number"),
     (
         &["Scroll wheel"],
-        "scroll the page; over a slider or number, change it by one step instead when you have \
-         clicked or tabbed to it, or when the page has nothing to scroll",
+        "Scroll the page. Over a slider or number it changes the value by one step instead, once \
+         you have clicked or tabbed to it or when the page has nothing to scroll",
     ),
-    (&["Arrows"], "one step"),
-    (&["Shift+Scroll wheel", "Shift+Arrows"], "fine step, if any"),
-    (&["PageUp", "PageDown"], "ten steps"),
-    (&["Home", "End"], "lowest or highest value"),
-    (&["Double-click"], "reset a slider; type into a number"),
-    (&["Enter"], "type into the focused number"),
-    (&["Enter", "Tab"], "keep what was typed"),
-    (&["Esc"], "drop what was typed"),
+    (&["Arrows"], "One step"),
+    // Two rows: both chords on one line leave no room for the words.
+    (&["Shift+Scroll wheel"], "Fine step, if any"),
+    (&["Shift+Arrows"], "Fine step with the keys"),
+    (&["PageUp", "PageDown"], "Ten steps"),
+    (&["Home", "End"], "Lowest or highest value"),
+    (&["Double-click"], "Reset a slider; type into a number"),
+    (&["Enter"], "Type into the focused number"),
+    (&["Enter", "Tab"], "Keep what was typed"),
+    (&["Esc"], "Drop what was typed"),
 ];
 
+// A cap holds a key or a mouse gesture; what it is used on stands in the text.
 const NODES: &[Row] = &[
-    (&["Click node"], "select the band"),
-    (&["Left-drag node"], "move band (frequency + gain)"),
-    (&["Right-drag node"], "adjust Q (drag up = narrower)"),
-    (&["Double-click empty graph"], "add a peaking band there"),
+    (&["Click"], "On a node: select the band"),
+    (&["Drag"], "On a node: move the band (frequency and gain)"),
+    (&["Right-drag"], "On a node: change Q (up is narrower)"),
     (
-        &["Double-right-click node"],
-        "lock frequency; again to release",
+        &["Double-click"],
+        "On empty graph: add a peaking band there",
     ),
     (
-        &["Shift+double-right-click node"],
-        "lock gain; again to release",
+        &["Double-right-click"],
+        "On a node: lock its frequency; again to release",
     ),
-    (&["Delete", "Backspace"], "remove the selected band"),
+    (
+        &["Shift+Double-right-click"],
+        "On a node: lock its gain; again to release",
+    ),
+    (&["Delete", "Backspace"], "Remove the selected band"),
 ];
 
 const VIEW: &[Row] = &[
-    (&["Scroll wheel"], "zoom frequencies around the pointer"),
-    (&["Shift+left-drag"], "zoom to the dragged range"),
+    (&["Scroll wheel"], "Zoom frequencies around the pointer"),
+    (&["Shift+Drag"], "Zoom to the dragged range"),
     (
-        &["Click the round arrow"],
-        "back to the full 20 Hz–20 kHz view; it is next to the zoomed range",
+        &["Click"],
+        "On the round arrow next to the zoomed range: back to the full 20 Hz–20 kHz view",
     ),
-    (&["Click legend entry"], "show or hide that curve"),
+    (&["Click"], "On a legend entry: show or hide that curve"),
 ];
 
 const TOUR: &[Row] = &[
-    (&["Right", "Enter"], "next step"),
-    (&["Left"], "step before"),
-    (&["Esc"], "end the tour"),
+    (&["Right", "Enter"], "Next step"),
+    (&["Left"], "Step before"),
+    (&["Esc"], "End the tour"),
 ];
 
 const TABLE: &[Row] = &[
-    (&["Arrows"], "previous or next band"),
-    (&["Home", "End"], "first or last band"),
-    (&["Enter", "F2"], "type its frequency"),
+    (&["Arrows"], "Previous or next band"),
+    (&["Home", "End"], "First or last band"),
+    (&["Enter", "F2"], "Type its frequency"),
 ];
 
 const REFERENCE: &[(&str, &str)] = &[
     (
         "Reference",
-        "overlay a target and a headphone measurement on the graph",
+        "Overlay a target and a headphone measurement on the graph",
     ),
     (
         "Target",
-        "pick a target to EQ toward (Diffuse Field / Harman / PEQdB or one you added)",
+        "Pick a target to EQ toward (Diffuse Field, Harman, PEQdB or one you added)",
     ),
     (
         "Load measurement",
-        "from squig.link or a file; afterwards also save it or the EQ'd result as a target, \
-         or clear it",
+        "From squig.link or a file; afterwards also save it or the EQ'd result as a target, or \
+         clear it",
     ),
-    ("Raw", "also draw the raw (un-EQ'd) measurement"),
+    ("Raw", "Also draw the raw (un-EQ'd) measurement"),
     (
         "Normalize",
-        "flatten the target to 0 dB and show the EQ'd result as deviation",
+        "Flatten the target to 0 dB and show the EQ'd result as deviation",
     ),
     (
         "Auto-EQ",
-        "fit EQ bands (peqdb AutoEQ) so the measurement matches the target",
+        "Fit EQ bands (peqdb AutoEQ) so the measurement matches the target",
     ),
     (
         "Bounds",
-        "shade the listener-preference tolerance band around the target (tight mids, wider \
-         bass/treble); keep the result inside it",
+        "Shade the listener-preference tolerance band around the target (tight mids, wider bass \
+         and treble); keep the result inside it",
     ),
     (
         "Customize",
-        "tilt + bass + ear-gain + treble on top of any target; Save stores it",
+        "Tilt, bass, ear gain and treble on top of any target; Save stores it",
     ),
     (
         "Manage targets",
-        "add curves or measurements from squig.link, or remove them",
+        "Add curves or measurements from squig.link, or remove them",
     ),
-    ("L+R, L, R", "which measurement channel is shown"),
+    ("L+R, L, R", "Which measurement channel is shown"),
 ];
 
 /// Open the help dialog. `take_tour` runs once it is closed again.
@@ -163,23 +170,30 @@ pub(crate) fn open(
     }
     let content = cx.new(|cx| Help::new(app.clone(), window, cx));
     let focus = content.read(cx).focus.clone();
+    // The tour is of the graph, which Simple mode does not have: there it says where it leads.
+    let tour = match app.read(cx).mode() {
+        UiMode::Simple => "Tour of Advanced mode",
+        UiMode::Advanced => "Take the tour",
+    };
     let dialog = Dialog::new("Controls & shortcuts")
         .width(cx.theme().size.help_w)
         .content(content)
-        .action(DialogAction::new("Take the tour").on_click(take_tour))
+        .action(DialogAction::new(tour).on_click(take_tour))
         .action(DialogAction::cancel("Close"));
     dialog::open(dialog, window, cx);
     window.focus(&focus, cx);
 }
 
 pub(crate) struct Help {
+    app: AppHandle,
     focus: FocusHandle,
     scroll: ScrollHandle,
 }
 
 impl Help {
-    pub(crate) fn new(_app: AppHandle, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(app: AppHandle, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
+            app,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
         }
@@ -252,10 +266,11 @@ fn keys(title: &'static str, rows: &[Row], cx: &App) -> gpui::Div {
 
 fn group(title: &'static str, cx: &App) -> gpui::Div {
     div()
+        .debug_selector(move || format!("help {title}"))
         .flex()
         .flex_col()
         .gap(cx.theme().space.s2)
-        .child(div().pb(cx.theme().space.s6).child(Kicker::new(title)))
+        .child(SectionHead::new(title))
 }
 
 fn line(cx: &App) -> gpui::Div {
@@ -291,27 +306,40 @@ impl Render for Help {
                     .child(div().text_spec(t.role(TextRole::RowTitle)).child(*name))
                     .child(div().text_spec(t.role(TextRole::Help)).child(*what))
             }));
+        // A group shows where its thing exists: the graph and its tools are Advanced, the
+        // listening test is Simple.
+        let (left, right) = match self.app.read(cx).mode() {
+            UiMode::Simple => (
+                column().child(keys("Keyboard", KEYBOARD, cx)).child(keys(
+                    "Presets page",
+                    PRESETS,
+                    cx,
+                )),
+                column()
+                    .child(keys("Sliders and numbers", VALUES, cx))
+                    .child(keys("Listening test", TEST, cx)),
+            ),
+            UiMode::Advanced => (
+                column()
+                    .child(keys("Keyboard", KEYBOARD, cx))
+                    .child(keys("Sliders and numbers", VALUES, cx))
+                    .child(keys("Presets page", PRESETS, cx)),
+                column()
+                    .child(keys("Graph: bands", NODES, cx))
+                    .child(keys("Graph: view", VIEW, cx))
+                    .child(keys("Band table", TABLE, cx))
+                    .child(keys("Tour of the graph", TOUR, cx))
+                    .child(reference),
+            ),
+        };
         let columns = div()
             .flex()
             .flex_wrap()
             .items_start()
             .gap(t.space.page)
             .pr(t.space.s12)
-            .child(
-                column()
-                    .child(keys("Keyboard", KEYBOARD, cx))
-                    .child(keys("Sliders and numbers", VALUES, cx))
-                    .child(keys("Presets page", PRESETS, cx))
-                    .child(keys("Listening test", TEST, cx)),
-            )
-            .child(
-                column()
-                    .child(keys("EQ graph — bands", NODES, cx))
-                    .child(keys("EQ graph — view", VIEW, cx))
-                    .child(keys("Band table", TABLE, cx))
-                    .child(keys("Tour of the graph", TOUR, cx))
-                    .child(reference),
-            );
+            .child(left)
+            .child(right);
         div()
             .track_focus(&self.focus)
             .key_context("Help")
@@ -386,6 +414,41 @@ mod tests {
             "F2",
         ] {
             assert!(listed.contains(&key), "{key} is not in the help");
+        }
+    }
+
+    #[test]
+    fn a_cap_holds_a_key_or_a_gesture_and_a_row_reads_as_a_sentence() {
+        for (choices, what) in [KEYBOARD, PRESETS, TEST, VALUES, NODES, VIEW, TABLE, TOUR]
+            .into_iter()
+            .flatten()
+        {
+            assert!(what.starts_with(char::is_uppercase), "{what}");
+            for cap in choices.iter().flat_map(|chord| chord.split('+')) {
+                assert!(!cap.starts_with(char::is_lowercase), "{cap}");
+                // What a click or a drag is used on stands in the text beside the cap.
+                let gesture = ["click", "drag"]
+                    .iter()
+                    .any(|word| cap.to_lowercase().contains(word));
+                assert!(!gesture || !cap.contains(' '), "{cap}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn each_mode_lists_only_what_it_has(cx: &mut TestAppContext) {
+        let (app, _page, cx) = testing::open(cx, Session::sample(), |_, _, _| Page);
+        for (mode, there, gone) in [
+            (UiMode::Simple, "help Listening test", "help Graph: bands"),
+            (UiMode::Advanced, "help Graph: bands", "help Listening test"),
+        ] {
+            cx.update(|_, cx| app.update(cx, |session| session.set_mode(mode)));
+            cx.update(|window, cx| open(&app, |_, _| {}, window, cx));
+            cx.run_until_parked();
+            assert!(shown(cx, "help Keyboard") && shown(cx, there), "{mode:?}");
+            assert!(!shown(cx, gone), "{mode:?} lists {gone}");
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
         }
     }
 

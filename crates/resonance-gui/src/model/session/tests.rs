@@ -430,7 +430,7 @@ fn what_is_remembered_but_gone_keeps_the_graph_and_is_said_once() {
     assert_eq!(
         session.status_text(),
         Some(
-            "The measurement 'Lost' and the target 'Removed' remembered for 'Late Night' are \
+            "The measurement \u{201c}Lost\u{201d} and the target \u{201c}Removed\u{201d} remembered for \u{201c}Late Night\u{201d} are \
              gone: the graph stays as it is"
         )
     );
@@ -561,7 +561,7 @@ fn a_fit_is_one_undo_step_of_its_own() {
     session.requests();
 
     session.auto_eq();
-    assert_eq!(session.status_text(), Some("load a measurement first"));
+    assert_eq!(session.status_text(), Some("Load a measurement first"));
     session.load_measurement(&curve_file(&dir));
     session.reference_mut().select_target(TargetSel::Ultra);
     session.auto_eq();
@@ -612,7 +612,10 @@ fn a_fit_that_ends_while_reconnecting_is_not_reported_as_applied() {
     let event = fitted.recv_timeout(Duration::from_secs(120)).unwrap();
     session.feed(AppEvent::Daemon(DaemonEvent::Reconnecting));
     session.feed(AppEvent::Reference(event));
-    assert_eq!(session.status_text(), Some("no daemon connection"));
+    assert_eq!(
+        session.status_text(),
+        Some("The sound engine is not connected")
+    );
 }
 
 #[test]

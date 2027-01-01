@@ -91,7 +91,7 @@ impl Shell {
                 if starting {
                     "Starting…"
                 } else {
-                    "Start daemon"
+                    "Start the sound engine"
                 },
             )
             .primary()
@@ -119,7 +119,7 @@ impl Shell {
                 .child(div().debug_selector(|| "start-daemon".into()).child(start))
                 .child(at_login)
         });
-        EmptyState::new(Icon::Plugs, "Resonance is not running")
+        EmptyState::new(Icon::Plugs, "The sound engine is not running")
             .hint(hint)
             .action(
                 div()
@@ -133,4 +133,4 @@ impl Shell {
     }
 }
 
-const HINT: &str = "The sound engine is stopped, so there is nothing to adjust.";
+const HINT: &str = "There is nothing to adjust until it is started.";

@@ -46,6 +46,21 @@ fn the_card_sits_inside_a_tall_part() {
 }
 
 #[test]
+fn the_card_stands_beside_a_tall_part_that_leaves_the_room() {
+    // The band table in its panel at the right, and the graph beside it.
+    let (table, graph) = (
+        rect(560.0, 60.0, 420.0, 500.0),
+        rect(20.0, 60.0, 520.0, 500.0),
+    );
+    let placed = place_card(PAGE, table, CARD, GAP);
+    assert_eq!(placed.edge, Edge::Top(px(60.0)));
+    assert_eq!(placed.left, table.left() - GAP - CARD);
+    let placed = place_card(PAGE, graph, CARD, GAP);
+    assert_eq!(placed.edge, Edge::Top(px(60.0)));
+    assert_eq!(placed.left, graph.right() + GAP);
+}
+
+#[test]
 fn the_card_goes_above_a_part_at_the_bottom() {
     let ring = rect(20.0, 620.0, 960.0, 60.0);
     let placed = place_card(PAGE, ring, CARD, GAP);

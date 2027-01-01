@@ -77,7 +77,7 @@ impl Customizer {
         let saved = self.app.update(cx, |session| {
             let saved = session.reference_mut().save_customized(&name);
             let name = session.report(saved)?;
-            session.model.say(format!("added target: {name}"));
+            session.model.say(format!("Added the target {name}"));
             Some(name)
         });
         if saved.is_some() {
@@ -239,7 +239,7 @@ impl Render for Customizer {
         let hint: SharedString =
             "Stacks on the selected target. Save bakes it into the library.".into();
         let name = TextInput::new(&self.name)
-            .placeholder("saved name…")
+            .placeholder("Target name")
             .label("Name of the saved target")
             .flex_1()
             .min_w_0()
@@ -301,9 +301,13 @@ impl Render for Customizer {
                     .child(import)
                     .children(remove),
             );
-        // Scrolls where the window is lower than the content.
+        // Scrolls where the window is lower than the content. The room of the focus ring
+        // and the lane of the scrollbar lie in the padding of what holds it, so the text
+        // starts under the title and the fields end where the title's row does.
         ScrollArea::new("customizer-scroll")
             .min_h_0()
+            .ml(-(t.size.focus_ring + t.size.focus_offset))
+            .mr(-t.space.s10)
             .child(content)
     }
 }

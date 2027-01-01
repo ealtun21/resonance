@@ -17,7 +17,7 @@ use resonance_ipc::BandState;
 use crate::app::AppHandle;
 use crate::curve::{Response, ViewRange, log_freq};
 use crate::icons::{Icon, icon};
-use crate::kit::{Button, ScrollArea, Segmented, Tag, TagTone, TextInputState};
+use crate::kit::{Button, ScrollArea, Segmented, Tag, TextInputState};
 use crate::model::actions::Switch;
 use crate::model::event::Changes;
 use crate::model::prefs::{Page, TuneTab, Tuned, UiMode};
@@ -362,9 +362,7 @@ impl Simple {
                             .text_spec(t.role(TextRole::Control))
                             .child(sounding),
                     )
-                    .when(model.is_dirty(), |row| {
-                        row.child(Tag::new("unsaved").tone(TagTone::Warn))
-                    }),
+                    .when(model.is_dirty(), |row| row.child(Tag::new("unsaved"))),
             )
             .child(
                 div().debug_selector(|| "to-effects".into()).child(

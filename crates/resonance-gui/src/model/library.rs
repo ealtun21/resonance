@@ -73,10 +73,14 @@ impl Confirm {
     pub(crate) fn body(&self) -> String {
         match self {
             Self::OverwriteProfile { name, .. } => {
-                format!("Profile '{name}' already exists.\nOverwrite it with the current settings?")
+                format!(
+                    "Profile \u{201c}{name}\u{201d} already exists.\nOverwrite it with the current settings?"
+                )
             }
             Self::DeleteProfile { name, mapped } => {
-                let question = format!("Really delete profile '{name}'?\nThis cannot be undone.");
+                let question = format!(
+                    "Really delete profile \u{201c}{name}\u{201d}?\nThis cannot be undone."
+                );
                 match mapped.len() {
                     0 => question,
                     n => format!(
@@ -87,7 +91,10 @@ impl Confirm {
                 }
             }
             Self::OverwriteFile { path, .. } => {
-                format!("'{}' already exists.\nReplace it?", path.display())
+                format!(
+                    "\u{201c}{}\u{201d} already exists.\nReplace it?",
+                    path.display()
+                )
             }
         }
     }
@@ -684,7 +691,7 @@ impl Model {
                         step.dirty = true;
                     }
                 }
-                self.say(format!("Saved '{name}'"));
+                self.say(format!("Saved \u{201c}{name}\u{201d}"));
                 // Undo may have led to another profile since.
                 if load == self.load {
                     self.current = Some(name.clone());
@@ -696,7 +703,7 @@ impl Model {
                 }
             }
             Op::Load { name, before } => {
-                self.say_loaded(format!("Loaded '{name}'"));
+                self.say_loaded(format!("Loaded \u{201c}{name}\u{201d}"));
                 self.activated(name, before, revision);
             }
             Op::MapDevice {
@@ -708,7 +715,7 @@ impl Model {
                 // reporting the profile from before.
                 let active = self.state().and_then(|s| s.active_output.as_deref());
                 if active == Some(node.as_str()) {
-                    self.say_loaded(format!("Loaded '{profile}' for this device"));
+                    self.say_loaded(format!("Loaded \u{201c}{profile}\u{201d} for this device"));
                     self.activated(profile, before, revision);
                 }
             }
@@ -717,7 +724,7 @@ impl Model {
                     OpOutput::Imported(name) => name,
                     OpOutput::Done => path,
                 };
-                self.say_loaded(format!("Imported '{}'", file_name(&name)));
+                self.say_loaded(format!("Imported \u{201c}{}\u{201d}", file_name(&name)));
                 self.activated(name, before, revision);
             }
             Op::Rename { from, to } => {
@@ -736,26 +743,29 @@ impl Model {
                 } else {
                     self.name_due |= self.current.as_ref() == Some(&to);
                 }
-                self.say(format!("Renamed to '{to}'"));
+                self.say(format!("Renamed to \u{201c}{to}\u{201d}"));
                 self.emit(ProfileEvent::Renamed { from, to });
             }
             Op::Duplicate { from, to } => {
                 let to = to.to_string();
-                self.say(format!("Created '{to}'"));
+                self.say(format!("Created \u{201c}{to}\u{201d}"));
                 self.emit(ProfileEvent::Duplicated { from, to });
             }
             Op::Delete { name, .. } => {
                 self.replace_name(&name, None);
-                self.say(format!("Deleted '{name}'"));
+                self.say(format!("Deleted \u{201c}{name}\u{201d}"));
                 self.emit(ProfileEvent::Deleted { name });
             }
             Op::ExportSaved { name, path } => {
-                self.say(format!("Exported '{name}' to {}", file_name(&path)));
+                self.say(format!(
+                    "Exported \u{201c}{name}\u{201d} to {}",
+                    file_name(&path)
+                ));
             }
             Op::ExportLive { path } => {
                 let path = file_name(&path);
                 let text = match self.current_profile() {
-                    Some(name) => format!("Exported '{name}' to {path}"),
+                    Some(name) => format!("Exported \u{201c}{name}\u{201d} to {path}"),
                     None => format!("Exported to {path}"),
                 };
                 self.say(text);
@@ -944,7 +954,7 @@ impl Model {
         // Nobody asked for it here, so it is news only when edits are at stake.
         if self.dirty {
             // A preset file goes by its whole path.
-            self.say_loaded(format!("Loaded '{}'", file_name(&name)));
+            self.say_loaded(format!("Loaded \u{201c}{}\u{201d}", file_name(&name)));
         }
         self.overlay.clear_chain();
         self.dirty = false;
@@ -986,18 +996,20 @@ pub(super) fn file_failure(path: &str, doing: &str, error: &CommandError) -> Str
 
 fn failure_text(op: &Op, error: &CommandError) -> String {
     let what = match op {
-        Op::Save { name, .. } => format!("Could not save '{name}'"),
-        Op::Load { name, .. } => format!("Could not load '{name}'"),
-        Op::Rename { from, .. } => format!("Could not rename '{from}'"),
-        Op::Duplicate { from, .. } => format!("Could not duplicate '{from}'"),
-        Op::Delete { name, .. } => format!("Could not delete '{name}'"),
+        Op::Save { name, .. } => format!("Could not save \u{201c}{name}\u{201d}"),
+        Op::Load { name, .. } => format!("Could not load \u{201c}{name}\u{201d}"),
+        Op::Rename { from, .. } => format!("Could not rename \u{201c}{from}\u{201d}"),
+        Op::Duplicate { from, .. } => format!("Could not duplicate \u{201c}{from}\u{201d}"),
+        Op::Delete { name, .. } => format!("Could not delete \u{201c}{name}\u{201d}"),
         Op::Import { path, .. } => return file_failure(path, "import", error),
         Op::ExportLive { path } | Op::ExportSaved { path, .. } => {
             return file_failure(path, "export", error);
         }
         Op::StoreSlot { slot, .. } => format!("Could not store {}", slot_name(*slot)),
         Op::RecallSlot { slot, .. } => format!("Could not recall {}", slot_name(*slot)),
-        Op::MapDevice { profile, .. } => format!("Could not set '{profile}' for this device"),
+        Op::MapDevice { profile, .. } => {
+            format!("Could not set \u{201c}{profile}\u{201d} for this device")
+        }
     };
     format!("{what}: {}", with_causes(error))
 }

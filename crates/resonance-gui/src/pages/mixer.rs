@@ -30,9 +30,9 @@ const VOLUME: ValueRange = ValueRange::new(0.0, 1.0, 0.01);
 /// The quiet end of the level bars.
 const METER_FLOOR_DB: f32 = -60.0;
 const CURVE_POINTS: usize = 240;
-/// The plot of the channels takes the spare height of its column between these two; in
-/// one column it has the lower one.
-const PLOT_H: (Pixels, Pixels) = (px(120.0), px(320.0));
+/// The plot of the channels takes the spare height of its column from this up to
+/// `size.plot_max_h`; in one column it is this high.
+const PLOT_MIN_H: Pixels = px(120.0);
 
 /// How the page is laid out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -463,7 +463,7 @@ impl Mixer {
             if app.active || app.muted {
                 row
             } else {
-                row.name_slot(idle_name(&app.display_name, cx))
+                row.idle()
             }
         });
         list(cx).children(last_without_line(rows))
@@ -655,7 +655,7 @@ impl Mixer {
                     plot.series(Series::new(curve.points.clone()).color(color(channel)))
                 },
             );
-        let (least, most) = (t.scaled(PLOT_H.0), t.scaled(PLOT_H.1));
+        let (least, most) = (t.scaled(PLOT_MIN_H), t.size.plot_max_h);
         let plot = div()
             .debug_selector(|| "channel-plot".into())
             .map(|frame| match layout {
@@ -782,23 +782,6 @@ fn last_without_line(
     let last = rows.len().saturating_sub(1);
     rows.enumerate()
         .map(move |(index, row)| row.when(index == last, SliderRow::last))
-}
-
-/// The name of an application that is listed but plays nothing: quieter than one that
-/// plays. `SliderRow` has no tone for it.
-fn idle_name(name: &str, cx: &App) -> impl IntoElement + use<> {
-    let t = cx.theme();
-    let name = SharedString::from(name.to_owned());
-    kit::with_tooltip(
-        div()
-            .id("name")
-            .truncate()
-            .text_spec(t.role(TextRole::RowTitle))
-            .text_color(t.text_secondary)
-            .child(name.clone()),
-        Some(name),
-        cx,
-    )
 }
 
 /// A row that switches one thing: its name, a quiet note after it on the same line, and
@@ -1066,10 +1049,14 @@ mod tests {
         sample.active_output = Some(sample.sinks[1].name.clone());
         let (app, _, cx) = open(cx, UiMode::Simple, sample.clone());
         assert!(cx.debug_bounds("master-muted").is_none());
+        // Two columns at their narrowest: the tag must not cut the name of the output.
+        resize(cx, 1240.0, 760.0);
+        let picker = bounds(cx, "output-picker").size.width;
         sample.sinks[1].muted = true;
         cx.update(|_, cx| app.update(cx, |session| session.connect(sample)));
         cx.run_until_parked();
         assert!(cx.debug_bounds("master-muted").is_some());
+        assert!((bounds(cx, "output-picker").size.width - picker).abs() < px(1.0));
     }
 
     #[gpui::test]
@@ -1214,7 +1201,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (_, _, cx) = open(cx, UiMode::Advanced, demo::state());
-        let (least, most) = PLOT_H;
+        let (least, most) = (PLOT_MIN_H, px(320.0));
         let height = |cx: &mut VisualTestContext| bounds(cx, "channel-plot").size.height;
         // More room than the plot may take.
         assert_eq!(height(cx), most);

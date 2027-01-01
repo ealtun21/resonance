@@ -1,6 +1,6 @@
 //! "Tune by ear": eight named tone sliders under the curve they shape.
 
-use gpui::{AnyElement, ClickEvent, Context, Div, IntoElement, Pixels, div, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, Div, IntoElement, Pixels, div, prelude::*};
 
 use super::{Simple, Sound, curve, curve_x};
 use crate::icons::Icon;
@@ -15,10 +15,6 @@ use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tint, Token
 const TONE: ValueRange = ValueRange::new(-TONE_LIMIT_DB, TONE_LIMIT_DB, 1.0);
 /// Values closer than this read the same in a label.
 const SAME_DB: f64 = 0.05;
-/// The widest a slider's column gets, at 100 %: wider, the sliders drift apart.
-const COLUMN_MAX_W: Pixels = px(130.0);
-/// How long the tracks are before the curve above them starts to grow too, at 100 %.
-const TRACK_SHARING_H: Pixels = px(200.0);
 
 /// What a starting point does to the sound, in a few words.
 const fn hint(point: StartingPoint) -> &'static str {
@@ -37,6 +33,14 @@ fn columns_height(track: Pixels, t: &Tokens) -> Pixels {
     let buttons = t.size.icon_button_small * 2.0;
     let between = t.space.s6 * 5.0;
     lines + buttons + between + t.size.vknob + track
+}
+
+/// The shortest the tracks get: a low window gives up a part of them before it scrolls.
+const fn least_track(class: WindowClass, t: &Tokens) -> Pixels {
+    match class.height {
+        HeightClass::Low => t.size.vtrack_min_h,
+        HeightClass::Regular | HeightClass::Tall => t.size.vtrack_h,
+    }
 }
 
 /// `+2 dB`, `−1.5 dB`, `0 dB`.
@@ -112,8 +116,8 @@ impl Simple {
             .flex()
             .flex_grow(1.0)
             .flex_shrink(1.0)
-            .flex_basis(columns_height(t.scaled(TRACK_SHARING_H), t))
-            .min_h(columns_height(t.size.vtrack_h, t))
+            .flex_basis(columns_height(t.size.vtrack_sharing_h, t))
+            .min_h(columns_height(least_track(class, t), t))
             .max_h(columns_height(t.size.vtrack_max_h, t))
             .children(columns);
         // One block, as wide as the curve: every slider stays under its part of it.
@@ -124,7 +128,7 @@ impl Simple {
             .min_w_0()
             // Its parts share the height it is given; it asks for none itself.
             .min_h_0()
-            .max_w(t.scaled(COLUMN_MAX_W) * ToneSlot::ALL.len() as f32)
+            .max_w(t.size.tone_column_max_w * ToneSlot::ALL.len() as f32)
             .gap(t.space.s16)
             .children(plot)
             .child(sliders);
@@ -198,7 +202,8 @@ impl Simple {
             HeightClass::Low => Pixels::ZERO,
             HeightClass::Regular | HeightClass::Tall => t.size.simple_tone_plot + t.space.s16,
         };
-        curve + columns_height(t.size.vtrack_h, t) + t.space.s16 + Self::chips_height(class, t)
+        let sliders = columns_height(least_track(class, t), t);
+        curve + sliders + t.space.s16 + Self::chips_height(class, t)
     }
 
     /// The four starting points; the one the sliders match looks selected.
@@ -284,7 +289,7 @@ impl Simple {
             Some(rest) => plot.series(Series::new(rest).color(t.neutral.s500).dashed()),
             None => plot,
         };
-        let plot = plot.series(whole).flex_1().rounded(t.radius.card);
+        let plot = plot.series(whole).flex_1();
         (plot, layered)
     }
 
