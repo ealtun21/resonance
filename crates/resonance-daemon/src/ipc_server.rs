@@ -1426,7 +1426,7 @@ where
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1552,7 +1552,7 @@ mod tests {
 
     // ── Convolution end-to-end (real WAV file → dispatch → chain) ──────────
 
-    fn test_state() -> (SharedState, rtrb::Consumer<AudioCommand>) {
+    pub(crate) fn test_state() -> (SharedState, rtrb::Consumer<AudioCommand>) {
         let (tx, rx) = rtrb::RingBuffer::new(16);
         let (route_tx, _route_rx) = std::sync::mpsc::channel();
         let (app_tx, _app_rx) = std::sync::mpsc::channel();

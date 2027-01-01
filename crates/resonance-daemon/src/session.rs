@@ -33,6 +33,10 @@ pub(crate) struct Session {
     /// Pinned output node name (`None` = follow the system default).
     #[serde(default)]
     pinned_output: Option<String>,
+    /// The preset or profile the state came from, as clients show it. Without it every
+    /// client comes up after a restart with the sound restored and no preset marked.
+    #[serde(default)]
+    current_preset: Option<String>,
 }
 
 fn session_path(dir: &Path) -> PathBuf {
@@ -48,6 +52,7 @@ fn capture(state: &SharedState) -> Session {
         version: VERSION,
         profile: Profile::from_state(&snap),
         pinned_output: snap.preferred_output,
+        current_preset: snap.current_preset,
     }
 }
 
@@ -109,9 +114,14 @@ pub(crate) fn restore(state: &SharedState) {
         return;
     };
     info!("restoring last session");
+    apply(s, state);
+}
+
+fn apply(s: Session, state: &SharedState) {
     crate::ipc_server::apply_profile_chain(&s.profile, state);
+    let mut inner = state.lock();
+    inner.current_preset = s.current_preset;
     if let Some(name) = s.pinned_output {
-        let mut inner = state.lock();
         // Windows pins by changing the OS default endpoint, which the OS
         // persists itself — never re-assert it behind the user's back; only
         // restore the field so clients keep showing the pin.
@@ -126,18 +136,19 @@ pub(crate) fn restore(state: &SharedState) {
     }
 }
 
-/// Change detector: yields serialised text only when it differs from the last
-/// text written. Polling this at `TICK` is the debounce.
+/// Change detector: the last text that reached the disk. Polling this at `TICK` is the
+/// debounce. A write that failed is not recorded, so the next tick tries it again (on
+/// Windows a scanner can hold the file for a moment).
 #[derive(Default)]
 struct ChangeGate(Option<String>);
 
 impl ChangeGate {
-    fn next(&mut self, current: String) -> Option<String> {
-        if self.0.as_deref() == Some(current.as_str()) {
-            return None;
-        }
-        self.0 = Some(current.clone());
-        Some(current)
+    fn changed(&self, current: &str) -> bool {
+        self.0.as_deref() != Some(current)
+    }
+
+    fn wrote(&mut self, text: String) {
+        self.0 = Some(text);
     }
 }
 
@@ -172,16 +183,14 @@ pub(crate) fn spawn(state: &SharedState) {
             let Ok(text) = toml::to_string_pretty(&capture(&state)) else {
                 continue;
             };
-            if let Some(text) = gate.next(text) {
+            if gate.changed(&text) {
                 let dir = dir.clone();
-                let saved = tokio::task::spawn_blocking(move || {
-                    if let Err(e) = write(&dir, &text) {
-                        warn!("could not autosave session: {e}");
-                    }
-                })
-                .await;
-                if let Err(e) = saved {
-                    warn!("session autosave task failed: {e}");
+                let saved =
+                    tokio::task::spawn_blocking(move || write(&dir, &text).map(|()| text)).await;
+                match saved {
+                    Ok(Ok(text)) => gate.wrote(text),
+                    Ok(Err(e)) => warn!("could not autosave session: {e}"),
+                    Err(e) => warn!("session autosave task failed: {e}"),
                 }
             }
         }
@@ -231,6 +240,7 @@ mod tests {
                 phase_mode: false,
             },
             pinned_output: Some("alsa_output.dac".into()),
+            current_preset: Some("Late Night".into()),
         }
     }
 
@@ -246,6 +256,7 @@ mod tests {
         assert!((s.profile.preamp_db + 3.5).abs() < 1e-9);
         assert_eq!(s.profile.dither_bits, Some(16));
         assert_eq!(s.pinned_output.as_deref(), Some("alsa_output.dac"));
+        assert_eq!(s.current_preset.as_deref(), Some("Late Night"));
         assert_eq!(read_attempts(&dir), 1);
     }
 
@@ -280,13 +291,31 @@ mod tests {
     }
 
     #[test]
-    fn change_gate_coalesces_and_skips_unchanged() {
+    fn change_gate_skips_unchanged_and_retries_a_failed_write() {
         let mut g = ChangeGate::default();
-        assert!(g.next("a".into()).is_some(), "first state is written");
-        assert!(g.next("a".into()).is_none(), "unchanged writes nothing");
+        assert!(g.changed("a"), "first state is written");
+        // The write failed, so nothing was recorded: the next tick tries again.
+        assert!(g.changed("a"));
+        g.wrote("a".into());
+        assert!(!g.changed("a"), "unchanged writes nothing");
         // Several edits between two ticks arrive as one value: one write.
-        assert_eq!(g.next("c".into()).as_deref(), Some("c"));
-        assert!(g.next("c".into()).is_none());
+        assert!(g.changed("c"));
+        g.wrote("c".into());
+        assert!(!g.changed("c"));
+    }
+
+    #[test]
+    fn the_preset_name_survives_a_restart() {
+        let (state, _rx) = crate::ipc_server::tests::test_state();
+        state.lock().current_preset = Some("Late Night".into());
+        let saved = toml::to_string_pretty(&capture(&state)).unwrap();
+
+        let (restarted, _rx) = crate::ipc_server::tests::test_state();
+        apply(parse(&saved).unwrap(), &restarted);
+        assert_eq!(
+            restarted.snapshot().current_preset.as_deref(),
+            Some("Late Night")
+        );
     }
 
     #[test]
@@ -302,10 +331,15 @@ mod tests {
         let toml = toml::to_string_pretty(&sample()).unwrap();
         let stripped: String = toml
             .lines()
-            .filter(|l| !l.starts_with("pinned_output") && !l.starts_with("version"))
+            .filter(|l| {
+                !["pinned_output", "current_preset", "version"]
+                    .iter()
+                    .any(|field| l.starts_with(field))
+            })
             .collect::<Vec<_>>()
             .join("\n");
         let s = parse(&stripped).expect("loads");
         assert_eq!(s.pinned_output, None);
+        assert_eq!(s.current_preset, None);
     }
 }
