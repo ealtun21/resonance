@@ -54,7 +54,7 @@ pub(crate) fn bypassed() -> IconRgba {
 /// for the current menu-bar appearance. The committed PNG is an opaque dark tile
 /// with a bright glyph, so the tile's own alpha (83 % opaque) would render as a
 /// solid black square; instead alpha = tile alpha x smoothstep(luma), which keeps
-/// the bars and curve and drops the dark tile. macOS-only: the desktop backend is
+/// the glyph and drops the dark tile. macOS-only: the desktop backend is
 /// the sole caller (tests also run it on every platform).
 #[cfg(any(target_os = "macos", test))]
 #[must_use]
@@ -108,7 +108,7 @@ mod tests {
         }
         let opaque = t.rgba.chunks_exact(4).filter(|p| p[3] > 128).count();
         // Measured on the guest's menu bar: the old alpha-preserving template was an 83 %
-        // opaque solid square. The glyph alone is about 21 %.
+        // opaque solid square. The glyph alone is about 12 %.
         assert!(
             (n / 10..n * 4 / 10).contains(&opaque),
             "glyph coverage {opaque}/{n} should be a shape, not a filled tile"

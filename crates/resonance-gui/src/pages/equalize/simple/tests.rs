@@ -1,7 +1,7 @@
 //! The Simple page in a headless test window, on the sample session (no threads).
 
 use gpui::{
-    Entity, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px,
+    Entity, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
 };
 use resonance_ipc::Command;
 use resonance_reference::download::{Catalog, DlEvent, ModelEntry};
@@ -20,7 +20,9 @@ use crate::model::tone::{
 };
 use crate::model::worker::DaemonEvent;
 use crate::pages::equalize::Equalize;
+use crate::shell::Shell;
 use crate::testing::{self, bounds, click, press, shown};
+use crate::theme::ActiveTheme;
 
 fn sample(tab: TuneTab) -> Session {
     let mut session = Session::sample();
@@ -189,6 +191,23 @@ fn a_cancelled_tune_leaves_no_name_in_the_search_field(cx: &mut TestAppContext) 
     click(cx, "tune-cancel");
     assert!(!shown(cx, "tune-progress"));
     assert_eq!(text(cx), "");
+}
+
+#[gpui::test]
+fn the_search_says_beforehand_that_a_pick_replaces_the_tuning(cx: &mut TestAppContext) {
+    let (app, _, cx) = open(cx, TuneTab::ForMe);
+    assert!(shown(cx, "search-help") && shown(cx, "replaces-tuning"));
+    // Without a tuning there is nothing to lose.
+    cx.update(|_, cx| {
+        app.update(cx, |session| {
+            session.connect(resonance_ipc::DaemonState {
+                bands: Vec::new(),
+                ..crate::model::demo::state()
+            });
+        });
+    });
+    cx.run_until_parked();
+    assert!(shown(cx, "search-help") && !shown(cx, "replaces-tuning"));
 }
 
 #[gpui::test]
@@ -626,4 +645,59 @@ fn without_a_daemon_the_page_explains_itself(cx: &mut TestAppContext) {
             .abs()
             < 1e-9
     );
+}
+
+#[gpui::test]
+fn the_smallest_window_shows_the_names_of_the_tone_sliders(cx: &mut TestAppContext) {
+    // In the whole frame: the bars around the page take their share of the height.
+    let app = testing::app(cx, sample(TuneTab::ByEar));
+    let (_shell, cx) = cx.add_window_view(|window, cx| Shell::new(app.clone(), window, cx));
+    let curve = cx.read(|cx| cx.theme().size.simple_tone_plot);
+    let above_the_sliders = |cx: &mut VisualTestContext| {
+        bounds(cx, "tone-up-0").top() - bounds(cx, "equalize-simple").top()
+    };
+
+    cx.simulate_resize(size(px(720.0), px(480.0)));
+    cx.run_until_parked();
+    let page = bounds(cx, "equalize-simple");
+    for name in ["tone-name-0", "tone-name-7"] {
+        let name = bounds(cx, name);
+        assert!(
+            page.contains(&name.origin) && page.contains(&name.bottom_right()),
+            "{name:?} is outside {page:?}"
+        );
+    }
+    let without_curve = above_the_sliders(cx);
+
+    // With room for it the curve is back.
+    cx.simulate_resize(size(px(1100.0), px(760.0)));
+    cx.run_until_parked();
+    assert!(above_the_sliders(cx) - without_curve >= curve);
+}
+
+#[gpui::test]
+fn a_tall_window_gives_its_height_to_the_curve(cx: &mut TestAppContext) {
+    let (_, _, cx) = open(cx, TuneTab::ForMe);
+    let (least, edge) = cx.read(|cx| {
+        let t = cx.theme();
+        (t.size.simple_hero_plot, t.space.card_y * 3.0)
+    });
+    let curve = |cx: &mut VisualTestContext| {
+        bounds(cx, "hero-note").top() - bounds(cx, "tune-tabs").bottom()
+    };
+
+    cx.simulate_resize(size(px(1681.0), px(1432.0)));
+    cx.run_until_parked();
+    // The last card ends at the bottom of the page: no empty half below it.
+    let (page, banner) = (bounds(cx, "equalize-simple"), bounds(cx, "import-preset"));
+    assert!(page.bottom() - banner.bottom() < edge);
+    assert!(curve(cx) > least * 4.0);
+
+    // Where the cards need the height themselves, the curve keeps its least: what windows
+    // of 900 by 700 and 720 by 480 leave the page.
+    for (width, height) in [(836.0, 622.0), (656.0, 402.0)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        assert!(curve(cx) >= least && curve(cx) < least + edge);
+    }
 }

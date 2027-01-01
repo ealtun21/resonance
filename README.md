@@ -99,7 +99,7 @@ right-drag for Q. There are ten themes.
 
 Parametric, with as many bands as you add and fourteen filter types. Slopes of
 12, 24 or 48 dB per octave, mid/side and per-channel bands, and bands that
-follow the level of the music. Minimum phase, or linear phase at about 171 ms of
+follow the level of the music. Minimum phase, or linear phase at about 176 ms of
 latency at 48 kHz. More than two channels work on Linux; macOS and Windows are
 stereo.
 

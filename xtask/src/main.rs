@@ -42,7 +42,7 @@ enum E2eCmd {
     Image { os: Os },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum Os {
     Linux,
     Windows,
@@ -130,9 +130,16 @@ fn main() -> Result<ExitCode> {
                         .collect()
                 })
             };
+            // Every leg says why it failed: returning at the first error hid the others.
             let mut ok = true;
-            for code in codes {
-                ok &= code? == ExitCode::SUCCESS;
+            for (os, code) in os.iter().zip(codes) {
+                match code {
+                    Ok(code) => ok &= code == ExitCode::SUCCESS,
+                    Err(e) => {
+                        eprintln!("{os:?} leg: {e:#}");
+                        ok = false;
+                    }
+                }
             }
             Ok(if ok {
                 ExitCode::SUCCESS

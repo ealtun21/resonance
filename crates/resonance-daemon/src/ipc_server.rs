@@ -1166,13 +1166,7 @@ fn flat_chain(channels: usize, sample_rate: f64) -> ProcessorChain {
         .channels(channels)
         .sample_rate(sample_rate)
         .build();
-    for fx in [
-        FxEffect::Fidelity,
-        FxEffect::Ambience,
-        FxEffect::Surround,
-        FxEffect::DynamicBoost,
-        FxEffect::Bass,
-    ] {
+    for fx in FxEffect::ALL {
         chain.set_effect_intensity(fx, 0.0);
         chain.set_effect_enabled(fx, false);
     }
@@ -1428,6 +1422,14 @@ where
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_flat_chain_has_every_effect_off() {
+        let chain = flat_chain(2, 48_000.0);
+        for fx in resonance_dsp::chain::FxEffect::ALL {
+            assert!(!chain.effect_params(fx).1, "{fx:?} is still on");
+        }
+    }
 
     #[test]
     fn result_to_response_maps_ok_and_err() {

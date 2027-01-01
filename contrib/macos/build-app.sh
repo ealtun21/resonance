@@ -81,7 +81,7 @@ mkdir -p "$APP_OUT/Contents/Resources/licenses"
 find "$REPO_DIR/crates/resonance-gui/assets" -name '*LICENSE*' \
     -exec cp {} "$APP_OUT/Contents/Resources/licenses/" \;
 
-# App icon. Render the .icns fresh from our pure-Rust rasteriser
+# App icon. Render the .icns fresh from the app's own picture of the icon
 # (`resonance-gui --dump-iconset`) — gives sharp output at every macOS
 # size (16…1024 with 1×/2× variants) instead of qlmanage's behaviour of
 # embedding a small SVG in the top-left of a larger canvas.

@@ -32,6 +32,13 @@ const NEW_BAND_FREQ: f64 = 1000.0;
 const NEW_BAND_Q: f64 = 1.4;
 const DEFAULT_SLOPE: u8 = 12;
 const IMPULSE_RESPONSE: Edit = Edit::Whole(Cow::Borrowed("impulse response"));
+/// The undo step of turning every effect off.
+pub(super) const EFFECTS_RESET: &str = "effects reset";
+
+/// What a reset of the effects says: it is easy to miss that crossfeed went off too.
+pub(super) fn effects_reset_note() -> String {
+    format!("All effects are off and at zero, crossfeed too: {MODIFIER}+Z brings them back")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Switch {
@@ -74,6 +81,11 @@ pub(crate) struct DeviceRow {
     pub(crate) profile: Option<String>,
 }
 
+/// The undo step of turning an effect on or off.
+pub(super) fn effect_switch(effect: FxEffectId) -> Edit {
+    Edit::Whole(format!("{} effect", effect.label()).into())
+}
+
 /// `None` for NaN and infinities, which must never reach the filters.
 fn within(value: f64, range: &RangeInclusive<f64>) -> Option<f64> {
     value
@@ -106,8 +118,11 @@ impl Model {
         }
     }
 
+    /// Set the preamp by hand. From here on it is the user's own: Simple mode's clip guard
+    /// may lower it, and gives back no more than that.
     pub(crate) fn set_preamp(&mut self, db: f64) {
         if let Some(db) = within(db, &PREAMP_DB) {
+            self.room_from = None;
             self.edit_with(
                 Edit::Dial(Dial::Preamp),
                 Command::SetPreamp { db },
@@ -451,8 +466,7 @@ impl Model {
             return;
         };
         let cmd = Command::SetEffectEnabled { effect, enabled };
-        let edit = Edit::Whole(format!("{} effect", effect.label()).into());
-        self.edit_with(edit, cmd, [Pending::Effects(effects)]);
+        self.edit_with(effect_switch(effect), cmd, [Pending::Effects(effects)]);
     }
 
     fn changed_effects(
@@ -477,10 +491,8 @@ impl Model {
                 effects: EffectsState::default(),
                 ..current
             };
-            if self.restore("effects reset".into(), reset) {
-                self.say(format!(
-                    "All effects are off and at zero, crossfeed too: {MODIFIER}+Z brings them back"
-                ));
+            if self.restore(EFFECTS_RESET.into(), reset) {
+                self.say(effects_reset_note());
             }
         }
     }

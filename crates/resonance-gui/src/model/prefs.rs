@@ -359,6 +359,7 @@ pub(crate) fn save(path: &Path, prefs: &Prefs) -> Result<(), PrefsError> {
 
 /// Write a sibling temp file, then rename it over `path`.
 pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<(), PrefsError> {
+    use std::io::Write as _;
     // Renaming onto a symlink would replace it, breaking configs linked from a dotfiles repo.
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let write = || {
@@ -366,7 +367,10 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<(), PrefsError> {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = target.with_extension("toml.tmp");
-        std::fs::write(&tmp, text)?;
+        // On disk before the rename, or a power cut can leave the settings file full of zeros.
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
         std::fs::rename(&tmp, &target)
     };
     write().map_err(|source| PrefsError::Write {

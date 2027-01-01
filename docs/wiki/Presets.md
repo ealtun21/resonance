@@ -1,27 +1,47 @@
 # Presets & ecosystem
 
-Resonance is built for **preset interop** — the EQ does the tonal heavy lifting,
-so presets from other tools translate faithfully.
+Resonance reads presets from other equalizers and keeps your own sound as
+**profiles**.
+
+- A **preset file** is a file from another tool: FxSound, EqualizerAPO, REW,
+  AutoEq.
+- A **profile** is a sound saved inside Resonance under a name.
 
 ## Supported formats
 
 | Format | Extension | Notes |
 | --- | --- | --- |
-| FxSound preset | `.fac` | Effects map from MIDI knob values; EQ maps to the graphic EQ. |
-| EqualizerAPO config | `.txt` | Full parametric bands (`Filter N: ON PK Fc … Gain … Q …`), preamp, REW-style lines. |
-| REW correction export | `.txt` | Parsed as EqualizerAPO-style `Filter N:` lines. |
-| AutoEq correction | `.txt` | Downloaded on demand (`resonance autoeq`). |
+| FxSound preset | `.fac` | The effect knobs (Fidelity, Ambience, Surround, Dynamic Boost, Bass) and the equalizer bands. The bands become peaking bands with Q 1.41. |
+| EqualizerAPO config | `.txt` | `Preamp`, `Filter` lines (`Filter 1: ON PK Fc 1000 Hz Gain -3 dB Q 1.41`), `GraphicEQ`, `Channel` and `Convolution`. `Include` lines are ignored. |
+| REW correction export | `.txt` | Read as EqualizerAPO `Filter` lines. |
+| AutoEq correction | `.txt` | EqualizerAPO syntax. `resonance autoeq` downloads one for you. |
+| Resonance profile | `.toml` | A profile exported from Resonance. Carries everything a profile holds. |
 
-Load without saving:
+A `GraphicEQ` line is turned into a set of parametric bands that follow the
+same curve. A `Convolution` line loads the named impulse response; a relative
+path is looked up next to the preset file.
+
+## Loading, importing, exporting
 
 ```sh
-resonance load preset.fac         # load and apply
-resonance import preset.txt name  # parse + save as a profile, don't apply
-resonance export my-eq.txt        # write the current EQ back out as APO .txt
+resonance load preset.fac         # apply a .fac or .txt file now
+resonance import preset.txt name  # save it as a profile, do not apply it
+resonance import night.toml       # also takes a profile .toml
+resonance export my-eq.txt        # write the current EQ as an EqualizerAPO .txt
 ```
 
-`export` emits every band type as the correct APO keyword (`PK`, `LS`, `HS`,
-`LP`, `HP`, `NO`, `AP`), so it round-trips.
+`load` reads `.fac` and `.txt` files. For a `.toml` profile use `import`, then
+`resonance profile <name>`. Without a name, `import` uses the file name.
+
+`export` writes the preamp, the bands (`PK`, `LS`, `HS`, `LPQ`, `HPQ`, `BP`,
+`NO`, `AP`), the channels a band is limited to, and the impulse response if one
+is loaded. Frequencies are written in whole Hz. The effects, filter slopes,
+mid/side scope, dynamic EQ, dither and the phase mode are not part of the
+EqualizerAPO format and are left out; export a profile as `.toml` from the
+desktop app or the terminal app to keep those.
+
+In the desktop app all of this is on the Presets page; in the terminal app
+press `l` to load a file and `s` for the profile list.
 
 ## AutoEq
 
@@ -29,43 +49,81 @@ resonance export my-eq.txt        # write the current EQ back out as APO .txt
 resonance autoeq "HD 600"
 ```
 
-Downloads the community AutoEq correction profile for that headphone (the format
-already matches APO `.txt`) and imports it.
+This looks the headphone up in the [AutoEq](https://github.com/jaakkopasanen/AutoEq)
+project on GitHub, downloads its parametric correction, keeps the file in your
+preset library and saves it as a profile. When several measurements match, it
+prefers oratory1990, then crinacle, then Rtings. The profile is not applied;
+load it with `resonance profile <name>` (the command prints the name).
+
+It needs an internet connection.
 
 ## squig.link + reference measurements
 
-In the GUI/TUI you can:
+In the desktop app (Advanced mode) and the terminal app (Settings, Reference)
+you can:
 
-- overlay a **target curve** (Diffuse Field / Harman / PEQdB / custom) on the graph;
-- **Browse** and download a headphone/IEM measurement straight from **squig.link**;
+- overlay a **target curve** on the graph: Diffuse Field, Harman, PEQdB, or one
+  you added;
+- load a headphone or IEM **measurement** from **squig.link** or from a file;
 - shade the **listener-preference bounds** around the target;
-- one-click **Auto-EQ** to fit the bands so the measured response matches the target;
-- **Customize** the target (tilt, bass, ear-gain, treble) on top of any base curve.
+- run **Auto-EQ**, which fits the bands so the measurement matches the target;
+- **Customize** the target with tilt, bass, ear gain and treble.
 
-See [Effects & DSP](Effects) for how the resulting bands are applied.
+In Simple mode the desktop app does these steps for you when you pick your
+headphone model.
+
+Your own curve files (`.txt` or `.csv`) go into the `curves` folder listed
+under [library locations](#preset-library-locations).
+
+See [Effects & DSP](Effects) for how the bands are applied.
 
 ## Profiles
 
-A *profile* is your saved daemon state (EQ + effects + preamp), stored under the
-config dir. Profiles can carry their reference measurement with them.
+A profile holds the preamp, the power state, the equalizer bands (with their
+slope, scope, dynamic EQ and channels), the six effects, the dither setting,
+the impulse response and the phase mode. The desktop app also remembers which
+headphone measurement was loaded with each profile.
 
 ```sh
-resonance save night              # snapshot current state
-resonance profile night           # restore it
+resonance save night              # save the current sound
+resonance profile night           # load it
 resonance profiles                # list
 resonance rename night evening
 resonance rm-profile evening
 ```
 
+Profiles are `.toml` files in the `profiles` folder of the settings folder; see
+[Configuration](Configuration#file-locations). A profile can be linked to an
+output device so it loads when that device is used; see
+[Configuration](Configuration#profiles--per-output-mappings).
+
 ## Preset metadata (sidecar)
 
-A preset file can have a `<preset-file>.toml` sidecar with `author`,
-`description`, and `tags`. The CLI `meta` subcommand reads/writes it, `resonance
-list` shows it, and the TUI browser previews it.
+A preset file can have a small file next to it with an author, a description
+and tags. It is named after the whole preset file name plus `.toml`: for
+`Rock.fac` it is `Rock.fac.toml`.
 
-## Preset library locations (XDG)
+```sh
+resonance meta Rock.fac                                   # show
+resonance meta Rock.fac --author "Me" --desc "Loud" --tag rock --tag live
+resonance meta Rock.fac --clear                           # remove the sidecar
+```
 
-`resonance list` (and the browsers) scan the XDG preset dirs automatically:
+`resonance list` shows the metadata, and the file browser of the terminal app
+previews it. `meta` works without the daemon.
 
-- `$XDG_DATA_HOME/resonance/presets/`
-- `$XDG_DATA_DIRS/*/resonance/presets/`
+## Preset library locations
+
+`resonance list` and the file browsers look for `.fac` and `.txt` files in
+these folders. A file in your own folder wins over a system file with the same
+name.
+
+| | Your own presets | System-wide presets |
+| --- | --- | --- |
+| Linux | `~/.local/share/resonance/presets/` | `/usr/local/share/resonance/presets/`, `/usr/share/resonance/presets/` |
+| macOS | `~/Library/Application Support/resonance/presets/` | `/Library/Application Support/resonance/presets/`, `/usr/local/share/resonance/presets/` |
+| Windows | `%LOCALAPPDATA%\resonance\presets\` | `%ProgramData%\resonance\presets\` |
+
+Your own curve files live next to it in `resonance/curves/`. If
+`XDG_DATA_HOME` or `XDG_DATA_DIRS` are set, they are used instead on every
+platform.

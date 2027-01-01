@@ -622,6 +622,7 @@ impl Presets {
         };
         let gap = cx.theme().space.s10;
         let app = self.app.clone();
+        let [preset_hint, load_hint, export_hint] = file_words(self.app.read(cx).mode());
         Card::new()
             .kicker(Kicker::new("Import"))
             .body_gap(gap)
@@ -631,7 +632,7 @@ impl Presets {
                     "load-preset",
                     Icon::FileArrowDown,
                     "Load a preset file",
-                    ".fac · APO .txt · REW",
+                    preset_hint,
                     window,
                     cx,
                 )
@@ -657,7 +658,7 @@ impl Presets {
                             "load-profile",
                             Icon::FolderOpen,
                             "Load profile",
-                            ".toml",
+                            load_hint,
                             window,
                             cx,
                         )
@@ -670,7 +671,7 @@ impl Presets {
                             "export-profile",
                             Icon::Export,
                             "Export profile",
-                            ".toml",
+                            export_hint,
                             window,
                             cx,
                         )
@@ -1150,6 +1151,19 @@ const fn convolution_words(mode: UiMode) -> &'static str {
     }
 }
 
+/// The hints on "Load a preset file", "Load profile" and "Export profile": where the file
+/// comes from or goes to or, for those who know them, the file types.
+const fn file_words(mode: UiMode) -> [&'static str; 3] {
+    match mode {
+        UiMode::Simple => [
+            "from FxSound, EqualizerAPO, AutoEq or REW",
+            "from a file",
+            "to a file",
+        ],
+        UiMode::Advanced => [".fac · APO .txt · REW", ".toml", ".toml"],
+    }
+}
+
 fn profile_meta(saved: Option<&SavedProfile>, measured: bool, mode: UiMode) -> String {
     let summary = match saved {
         Some(SavedProfile::Ready(summary)) => summary,
@@ -1365,6 +1379,22 @@ mod tests {
             profile_meta(Some(&profile), true, UiMode::Advanced),
             "2 bands · \u{2212}6.5 dB preamp · measurement bundled"
         );
+    }
+
+    #[test]
+    fn simple_mode_names_no_file_types_on_the_import_boxes() {
+        for jargon in [".fac", ".txt", ".toml"] {
+            assert!(
+                file_words(UiMode::Simple)
+                    .iter()
+                    .all(|words| !words.contains(jargon))
+            );
+            assert!(
+                file_words(UiMode::Advanced)
+                    .iter()
+                    .any(|words| words.contains(jargon))
+            );
+        }
     }
 
     #[gpui::test]
