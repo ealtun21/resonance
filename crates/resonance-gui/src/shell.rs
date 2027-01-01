@@ -14,7 +14,9 @@ use gpui::{
 use crate::app::AppHandle;
 use crate::dialogs::{self, confirm};
 use crate::icons::{Icon, icon};
-use crate::kit::{self, DialogLayer, FocusNext, FocusPrev, Spinner, ToastTone, chrome, dialog};
+use crate::kit::{
+    self, DialogLayer, FocusNext, FocusPrev, ScrollArea, Spinner, ToastTone, chrome, dialog,
+};
 use crate::model::browser::{ExportSource, Purpose};
 use crate::model::event::Changes;
 use crate::model::labels::MODIFIER;
@@ -612,20 +614,25 @@ impl Shell {
             |this, window, cx| this.go_to(Page::Setup, window, cx),
         );
         let t = cx.theme();
-        div()
-            .flex()
-            .flex_col()
+        // It scrolls where the window is too low for it: a large interface size.
+        ScrollArea::new("rail")
             .flex_none()
-            .items_center()
-            .gap(t.space.s4)
             .w(t.height.rail)
-            .py(t.space.s10)
             .border_r(t.size.border)
             .border_color(t.border)
-            .children(pages)
-            .child(div().flex_1())
-            .child(help)
-            .child(setup)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(t.space.s4)
+                    .min_h_full()
+                    .py(t.space.s10)
+                    .children(pages)
+                    .child(div().flex_1())
+                    .child(help)
+                    .child(setup),
+            )
     }
 
     fn page_area(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

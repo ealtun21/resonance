@@ -52,6 +52,25 @@ fn page_has_focus(shell: &Entity<Shell>, page: Page, cx: &mut VisualTestContext)
 }
 
 #[gpui::test]
+fn a_window_too_low_for_the_rail_scrolls_it_above_the_status_bar(cx: &mut TestAppContext) {
+    let (_, _, cx) = shell(cx, Session::sample());
+    cx.simulate_resize(size(px(720.0), px(340.0)));
+    cx.run_until_parked();
+    let status = bounds(cx, "status-bar").top();
+    assert!(bounds(cx, "rail-setup").bottom() > status);
+    let position = bounds(cx, "rail-equalize").center();
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-400.0))),
+        ..gpui::ScrollWheelEvent::default()
+    });
+    cx.run_until_parked();
+    assert!(bounds(cx, "rail-setup").bottom() <= status);
+    click(cx, "rail-setup");
+    assert!(shown(cx, "page-setup"));
+}
+
+#[gpui::test]
 fn the_rail_switches_pages(cx: &mut TestAppContext) {
     let (app, shell, cx) = shell(cx, Session::sample());
     assert!(shown(cx, "page-equalize"));

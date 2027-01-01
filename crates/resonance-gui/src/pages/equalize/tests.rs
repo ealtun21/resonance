@@ -57,6 +57,26 @@ fn a_click_on_the_graph_brings_the_keys_to_the_band_under_it(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_narrow_window_lower_than_the_page_needs_scrolls_it(cx: &mut TestAppContext) {
+    let (_, cx) = page(cx, UiMode::Advanced);
+    let least = cx.read(|cx| cx.theme().size.page_least_h);
+    let heights = |cx: &mut VisualTestContext, height: f32| {
+        cx.simulate_resize(size(px(640.0), px(height)));
+        cx.run_until_parked();
+        let (page, area) = (bounds(cx, "equalize-advanced"), bounds(cx, "page-equalize"));
+        (page.size.height, area.size.height)
+    };
+    // The smallest window leaves this much: the page fills it and nothing scrolls.
+    let (page, area) = heights(cx, f32::from(least));
+    assert_eq!(page, area);
+    // Less, as with a large interface size: the page keeps its height and is scrolled.
+    let (page, area) = heights(cx, 300.0);
+    assert!(page == least && area < least, "{page:?} {area:?}");
+    let table = bounds(cx, "equalize-band-strip");
+    assert!(table.bottom() <= bounds(cx, "equalize-advanced").bottom());
+}
+
+#[gpui::test]
 fn the_tour_and_simple_mode_keep_the_bands(cx: &mut TestAppContext) {
     let (app, cx) = page(cx, UiMode::Advanced);
     let count = band_count(&app, cx);

@@ -276,6 +276,9 @@ pub(crate) struct Sizes {
     /// Least height of the Advanced graph, and in a Low window.
     pub(crate) graph_min_h: Pixels,
     pub(crate) graph_low_h: Pixels,
+    /// What the smallest window leaves a page at 100 %: 480 less the two bars. A page laid
+    /// out for that height scrolls where a large interface size leaves it less.
+    pub(crate) page_least_h: Pixels,
     /// Window height from which the Levels and A/B block stands under the band table.
     pub(crate) dock_min_h: Pixels,
     /// Heights of the read-only plots inside cards.
@@ -598,6 +601,7 @@ const SIZES: Sizes = Sizes {
     page_max_w: px(1568.0),
     graph_min_h: px(240.0),
     graph_low_h: px(160.0),
+    page_least_h: px(400.0),
     dock_min_h: px(740.0),
     mini_curve: px(64.0),
     channel_plot: px(120.0),

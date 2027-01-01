@@ -17,7 +17,7 @@ use gpui::{
 use resonance_ipc::BandState;
 
 use crate::app::AppHandle;
-use crate::kit::Divider;
+use crate::kit::{Divider, ScrollArea};
 use crate::model::Model;
 use crate::model::event::Changes;
 use crate::model::prefs::UiMode;
@@ -202,12 +202,22 @@ impl Equalize {
                 div().flex().gap(t.space.gutter).child(graph).child(panel)
             }
         };
-        page_frame(window, cx)
+        let page = page_frame(window, cx)
+            .debug_selector(|| "equalize-advanced".into())
             .flex()
             .flex_col()
             .gap(gap)
             .child(div().flex().flex_none().child(self.reference.clone()))
-            .child(body.flex_1().min_h_0())
+            .child(body.flex_1().min_h_0());
+        match class.width {
+            // Graph and table share a height that must be known: the page's, or the least
+            // they need, and then the page scrolls.
+            WidthClass::Compact => ScrollArea::new("advanced")
+                .size_full()
+                .child(page.min_h(t.size.page_least_h))
+                .into_any_element(),
+            WidthClass::Regular | WidthClass::Wide => page.into_any_element(),
+        }
     }
 }
 

@@ -6,7 +6,7 @@ use std::ops::RangeInclusive;
 use gpui::{
     AnyElement, App, Context, Div, ElementId, Entity, FocusHandle, IntoElement, KeyBinding,
     Keystroke, Pixels, Render, Role, ScrollHandle, SharedString, Size, Stateful, Window, actions,
-    canvas, div, prelude::*, px,
+    div, prelude::*, px,
 };
 use resonance_ipc::{AuditionMode, BandAudition, BandDynamics, BandScope, BandState, BandType};
 
@@ -1045,6 +1045,11 @@ impl BandTable {
         // A window that changed its size may have moved the selected row out of sight.
         let wanted = selected.map(|index| (index, bands.len(), window.viewport_size()));
         let reveal = std::mem::replace(&mut self.revealed, wanted) != wanted;
+        // Selected somewhere else, on the graph for one: the table scrolls to it. A page
+        // that scrolls too stays where it is, under what the user is working on.
+        if reveal && let Some(index) = selected {
+            self.scroll.scroll_to_item(index);
+        }
         // The keyboard does not stay behind on a row that is no longer the selected one.
         if reveal
             && self.rows.iter().any(|row| row.is_focused(window))
@@ -1061,17 +1066,6 @@ impl BandTable {
             .map(|(index, band)| {
                 let is_selected = Some(index) == selected;
                 self.row(index, band, is_selected, window, cx)
-                    // Selected somewhere else, on the graph for one: scroll to it.
-                    .when(reveal && is_selected, |row| {
-                        row.child(
-                            canvas(
-                                |bounds, window, _| window.request_autoscroll(bounds),
-                                |_, (), _, _| {},
-                            )
-                            .absolute()
-                            .size_full(),
-                        )
-                    })
             })
             .collect();
         let empty = bands.is_empty().then(|| {
