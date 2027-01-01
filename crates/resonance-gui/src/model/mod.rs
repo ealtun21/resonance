@@ -417,6 +417,7 @@ impl Model {
         self.profiles = demo::profiles();
         self.saved = demo::saved();
         self.mappings = demo::mappings();
+        self.service = Some(ServiceSnapshot::DEMO);
         self.slots = Slots {
             a: SlotContent::Empty,
             b: SlotContent::Empty,

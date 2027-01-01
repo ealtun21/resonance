@@ -35,11 +35,11 @@ pub(crate) enum ServiceAction {
 impl ServiceAction {
     pub(crate) const fn done_text(self) -> &'static str {
         match self {
-            Self::Start => "Daemon started",
-            Self::Stop => "Daemon stopped",
-            Self::Restart => "Daemon restarted",
-            Self::EnableAutostart => "Daemon starts at login",
-            Self::DisableAutostart => "Daemon no longer starts at login",
+            Self::Start => "Sound engine started",
+            Self::Stop => "Sound engine stopped",
+            Self::Restart => "Sound engine restarted",
+            Self::EnableAutostart => "Sound engine starts at login",
+            Self::DisableAutostart => "Sound engine no longer starts at login",
             Self::StartTray => "Tray started",
             Self::StopTray => "Tray stopped",
             Self::EnableTrayAutostart => "Tray starts at login",
@@ -49,10 +49,12 @@ impl ServiceAction {
 
     pub(crate) const fn failed_text(self) -> &'static str {
         match self {
-            Self::Start => "Could not start the daemon",
-            Self::Stop => "Could not stop the daemon",
-            Self::Restart => "Could not restart the daemon",
-            Self::EnableAutostart | Self::DisableAutostart => "Could not change daemon autostart",
+            Self::Start => "Could not start the sound engine",
+            Self::Stop => "Could not stop the sound engine",
+            Self::Restart => "Could not restart the sound engine",
+            Self::EnableAutostart | Self::DisableAutostart => {
+                "Could not change the sound engine's autostart"
+            }
             Self::StartTray => "The tray could not start",
             Self::StopTray => "Could not stop the tray",
             Self::EnableTrayAutostart | Self::DisableTrayAutostart => {
@@ -154,6 +156,21 @@ pub(crate) enum ServiceManager {
 pub(crate) struct ServiceSnapshot {
     pub(crate) daemon: ServiceManager,
     pub(crate) tray: control::TrayStatus,
+}
+
+impl ServiceSnapshot {
+    /// What demo mode shows: all of it runs, and no button does anything.
+    pub(crate) const DEMO: Self = Self {
+        daemon: ServiceManager::Available(service::Status {
+            installed: true,
+            active: true,
+            enabled: true,
+        }),
+        tray: control::TrayStatus {
+            running: true,
+            autostart: false,
+        },
+    };
 }
 
 #[derive(Debug)]
@@ -533,7 +550,7 @@ mod tests {
         let failure = ServiceFailure::of_action(ServiceAction::Start, &io::Error::other(raw));
         assert_eq!(
             failure.text(),
-            "Could not start the daemon: the system's service manager reported a problem"
+            "Could not start the sound engine: the system's service manager reported a problem"
         );
         assert_eq!(failure.detail.as_deref(), Some(raw));
         assert!(failure.full_text().ends_with(raw));
