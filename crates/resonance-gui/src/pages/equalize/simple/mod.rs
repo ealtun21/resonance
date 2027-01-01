@@ -8,7 +8,7 @@ mod tests;
 use std::ops::Range;
 
 use gpui::{
-    AnyWindowHandle, App, Context, Div, Entity, FocusHandle, HighlightStyle, Hsla, IntoElement,
+    AnyWindowHandle, App, Context, Entity, FocusHandle, HighlightStyle, Hsla, IntoElement,
     KeyBinding, Render, StyledText, Subscription, UniformListScrollHandle, Window, actions, div,
     prelude::*,
 };
@@ -24,7 +24,8 @@ use crate::model::prefs::{Page, TuneTab, Tuned, UiMode};
 use crate::model::reference::TuneStage;
 use crate::model::session::Session;
 use crate::model::tone::{Choice, TestProgress, ToneSlot, Variant};
-use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt, Tokens};
+use crate::pages::{HeightClass, WidthClass, WindowClass};
+use crate::theme::{ActiveTheme, ControlSize, TextRole, TextStyleExt};
 
 actions!(simple, [ListenA, ListenB, SoundTheSame]);
 
@@ -70,6 +71,8 @@ pub(crate) struct Simple {
     /// The highlighted row while the list under the search field is open.
     suggesting: Option<usize>,
     suggestions_scroll: UniformListScrollHandle,
+    /// The list just opened: the page scrolls once, until all of it is in sight.
+    reveal_list: bool,
     /// Focus of the A and the B card.
     answers: [FocusHandle; 2],
     /// The text of the result, from which the focus moves on to "Use it".
@@ -95,6 +98,7 @@ impl Simple {
             listening_on: ListeningOn::Headphones,
             suggesting: None,
             suggestions_scroll: UniformListScrollHandle::new(),
+            reveal_list: false,
             answers,
             result: cx.focus_handle(),
             before_test: None,
@@ -334,7 +338,7 @@ impl Simple {
         };
         div()
             .flex()
-            .flex_wrap()
+            .flex_none()
             .items_center()
             .gap(t.space.s12)
             .child(
@@ -352,10 +356,10 @@ impl Simple {
                     .gap(t.space.s8)
                     .child(
                         div()
+                            .debug_selector(|| "sounding-like".into())
                             .min_w_0()
                             .truncate()
                             .text_spec(t.role(TextRole::Control))
-                            .text_color(t.text_secondary)
                             .child(sounding),
                     )
                     .when(model.is_dirty(), |row| {
@@ -363,41 +367,41 @@ impl Simple {
                     }),
             )
             .child(
-                Button::new("to-effects", "Effects")
-                    .icon(Icon::SlidersHorizontal)
-                    .size(ControlSize::H32)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.app.update(cx, |session| session.go_to(Page::Effects));
-                    })),
+                div().debug_selector(|| "to-effects".into()).child(
+                    Button::new("to-effects", "Effects")
+                        .icon(Icon::SlidersHorizontal)
+                        .size(ControlSize::H32)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.app.update(cx, |session| session.go_to(Page::Effects));
+                        })),
+                ),
             )
     }
 
-    /// Why controls are disabled, with the way out where there is one.
+    /// Why controls are disabled, with the way out where there is one: a line, not a box.
     fn notice(sound: Sound, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let t = cx.theme();
-        let (glyph, color, text) = match sound {
+        let text = match sound {
             Sound::Ready => return None,
-            Sound::SwitchedOff => (
-                Icon::Power,
-                t.text_muted,
-                "The equalizer is switched off, so the sound plays unchanged.",
-            ),
-            Sound::Offline => (
-                Icon::Warning,
-                t.warn,
-                "Not connected to the sound engine. The controls come back when it answers.",
-            ),
+            Sound::SwitchedOff => "The equalizer is switched off, so the sound plays unchanged.",
+            Sound::Offline => {
+                "Not connected to the sound engine. The controls come back when it answers."
+            }
         };
         let switch_on = (sound == Sound::SwitchedOff).then(|| {
-            div().debug_selector(|| "switch-on".into()).child(
-                Button::new("switch-on", "Switch on")
-                    .primary()
-                    .icon(Icon::Power)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.app
-                            .update(cx, |session| session.model.set_power(Switch::On));
-                    })),
-            )
+            div()
+                .debug_selector(|| "switch-on".into())
+                .flex_none()
+                .child(
+                    Button::new("switch-on", "Switch on")
+                        .primary()
+                        .size(ControlSize::H28)
+                        .icon(Icon::Power)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.app
+                                .update(cx, |session| session.model.set_power(Switch::On));
+                        })),
+                )
         });
         Some(
             div()
@@ -405,17 +409,12 @@ impl Simple {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(t.space.s10)
-                .px(t.space.card_x)
-                .py(t.space.s8)
-                .rounded(t.radius.card)
-                .border(t.size.border)
-                .border_color(t.border)
-                .bg(t.card)
-                .child(icon(glyph).size(t.size.icon_md).color(color))
+                .gap(t.space.s8)
+                .min_h(ControlSize::H32.height(t))
+                .child(icon(Icon::Warning).size(t.size.icon_md).color(t.warn))
+                // A narrow window breaks the sentence rather than cutting it.
                 .child(
                     div()
-                        .flex_1()
                         .min_w_0()
                         .text_spec(t.role(TextRole::RowTitle))
                         .child(text),
@@ -428,47 +427,62 @@ impl Simple {
 impl Render for Simple {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sound = self.sound(cx);
-        let body = match self.app.model(cx).prefs().tune_tab {
-            TuneTab::ForMe => self.for_me(sound, window, cx).into_any_element(),
-            TuneTab::ByEar => self.by_ear(sound, window, cx).into_any_element(),
+        let class = WindowClass::of(window, cx);
+        let tab = self.app.model(cx).prefs().tune_tab;
+        let (body, below) = match tab {
+            TuneTab::ForMe => (
+                self.for_me(sound, class, window, cx).into_any_element(),
+                self.list_room(class, window, cx),
+            ),
+            TuneTab::ByEar => (self.by_ear(sound, class, cx).into_any_element(), None),
         };
         let t = cx.theme();
+        let margin = class.margin(t);
+        // As between the bar and the graph in Advanced mode: the curve keeps its top edge.
+        let gap = match class.height {
+            HeightClass::Low => t.space.s8,
+            HeightClass::Regular | HeightClass::Tall => t.space.s12,
+        };
+        let head = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(gap)
+            .px(margin)
+            .pt(margin)
+            // The gap is the row's: what scrolls under it ends clear of the tabs.
+            .pb(gap)
+            .child(self.top_row(cx))
+            .children(Self::notice(sound, cx));
+        let body = div().flex().flex_col().px(margin).pb(margin).child(body);
         div()
             .debug_selector(|| "equalize-simple".into())
             .size_full()
-            .child(
-                ScrollArea::new("simple").size_full().child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_h_full()
-                        .gap(t.space.card_gap)
-                        .px(t.space.card_x)
-                        .py(t.space.card_y)
-                        .child(self.top_row(cx))
-                        .children(Self::notice(sound, cx))
-                        .child(body),
-                ),
-            )
+            .flex()
+            .flex_col()
+            .child(head)
+            .child(match class.width {
+                // One column: the page scrolls under the top row.
+                WidthClass::Compact => ScrollArea::new("simple")
+                    .flex_1()
+                    .min_h_0()
+                    .child(match tab {
+                        // The curve takes what the steps leave of the page.
+                        TuneTab::ForMe => body.min_h_full(),
+                        // Curve and sliders share a height that must be known: the page's,
+                        // or the least they need.
+                        TuneTab::ByEar => body
+                            .h_full()
+                            .min_h(Self::by_ear_least_height(class, t) + margin),
+                    })
+                    .children(below)
+                    .into_any_element(),
+                // The curve fills the page; only the panel beside it may scroll.
+                WidthClass::Regular | WidthClass::Wide => {
+                    body.flex_1().min_h_0().into_any_element()
+                }
+            })
     }
-}
-
-/// The head of a card on this page: an icon, a title and a quiet note at the right.
-fn card_head(glyph: Icon, color: Hsla, title: &'static str, note: Option<Div>, t: &Tokens) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(t.space.s8)
-        .child(icon(glyph).size(t.size.icon_lg).color(color))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_spec(t.role(TextRole::CardTitle))
-                .child(title),
-        )
-        .children(note)
 }
 
 /// `text` with the parts in `stress`, in their order in the text, in `color`.
