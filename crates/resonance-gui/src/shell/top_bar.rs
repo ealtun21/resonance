@@ -24,6 +24,9 @@ use crate::theme::{ActiveTheme, TextRole, TextStyleExt, Tint, Tokens};
 /// The preamp slider: at the least, and in full.
 const PREAMP_SLIDER_W: (Pixels, Pixels) = (px(64.0), px(120.0));
 const PREAMP_STEP_DB: f64 = 0.1;
+/// The preamp box with its longest value, "-20.0 dB". It keeps that width for every value,
+/// so the bar does not shift while the slider is dragged.
+const PREAMP_FIELD: f32 = 81.0;
 /// The device and profile boxes at the least, with some ten letters of the name, and in full.
 const DEVICE_W: (Pixels, Pixels) = (px(170.0), px(228.0));
 const PROFILE_W: (Pixels, Pixels) = (px(124.0), px(200.0));
@@ -96,8 +99,6 @@ impl Squeeze {
         const POWER: f32 = 34.0;
         const POWER_WORD: f32 = 8.0 + 32.0;
         const PREAMP_LABEL: f32 = 48.0 + 8.0;
-        // With its longest value, "-20.0 dB".
-        const PREAMP_FIELD: f32 = 81.0;
         const MODE: f32 = 155.0;
         const HISTORY: f32 = 32.0 + 6.0 + 32.0;
         const DIVIDER: f32 = 1.0;
@@ -346,6 +347,7 @@ impl Shell {
         });
         let field = NumberField::new("preamp-value", db, range)
             .format(format::gain)
+            .min_width(t.scaled(px(PREAMP_FIELD)))
             .label("Preamp")
             .when(!live, NumberField::disabled)
             .on_begin(begin())

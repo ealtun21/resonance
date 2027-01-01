@@ -317,6 +317,20 @@ fn a_clicked_preamp_slider_answers_the_arrow_keys(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_preamp_keeps_its_width_when_the_value_gets_longer(cx: &mut TestAppContext) {
+    let (app, _shell, cx) = shell(cx, Session::sample());
+    let mut at = |db: f64| {
+        cx.update(|_, cx| app.update(cx, |session| session.model.set_preamp(db)));
+        cx.run_until_parked();
+        let shown = cx.read(|cx| app.model(cx).state().map(|state| state.preamp_db));
+        assert_eq!(shown, Some(db));
+        bounds(cx, "preamp").size.width
+    };
+    // "-1.0 dB" and "-20.0 dB": the parts to the right must not move during a drag.
+    assert_eq!(at(-1.0), at(-20.0));
+}
+
+#[gpui::test]
 fn the_page_shortcuts_switch_pages_but_not_behind_a_dialog(cx: &mut TestAppContext) {
     let (app, _shell, cx) = shell(cx, Session::sample());
     let page = |cx: &mut VisualTestContext| cx.read(|cx| app.read(cx).page());
