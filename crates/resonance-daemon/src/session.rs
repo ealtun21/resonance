@@ -7,8 +7,9 @@
 //! ticks coalesce into one write; unchanged state writes nothing) and flushed
 //! once more on clean shutdown. Restore goes through `apply_profile_chain`, so
 //! the IR and the Windows APO snapshot are handled exactly like a profile load.
-//! A mapped profile for the active output still wins: it is applied later, when
-//! the backend reports the output.
+//! The profile mapped to an output loads when the output changes: it replaces the
+//! restored state only if the backend comes up on another output than the session
+//! played on.
 //!
 //! Crash-loop guard: `last-session.attempts` counts restores that did not
 //! survive `STABLE_AFTER`. At `MAX_ATTEMPTS` the session is quarantined
@@ -37,6 +38,10 @@ pub(crate) struct Session {
     /// client comes up after a restart with the sound restored and no preset marked.
     #[serde(default)]
     current_preset: Option<String>,
+    /// The output the state played on. A profile mapped to an output loads when the output
+    /// changes; coming back on the same output is not a change.
+    #[serde(default)]
+    active_output: Option<String>,
 }
 
 fn session_path(dir: &Path) -> PathBuf {
@@ -53,6 +58,7 @@ fn capture(state: &SharedState) -> Session {
         profile: Profile::from_state(&snap),
         pinned_output: snap.preferred_output,
         current_preset: snap.current_preset,
+        active_output: snap.active_output,
     }
 }
 
@@ -121,6 +127,7 @@ fn apply(s: Session, state: &SharedState) {
     crate::ipc_server::apply_profile_chain(&s.profile, state);
     let mut inner = state.lock();
     inner.current_preset = s.current_preset;
+    inner.restored_output = s.active_output;
     if let Some(name) = s.pinned_output {
         // Windows pins by changing the OS default endpoint, which the OS
         // persists itself — never re-assert it behind the user's back; only
@@ -134,6 +141,13 @@ fn apply(s: Session, state: &SharedState) {
         }
         inner.preferred_output = Some(name);
     }
+}
+
+/// Whether `output`, the first one the backend reports after a start, is the one the
+/// restored session played on: then its state stays, and the profile mapped to the output
+/// is not loaded over it. Asked once; any later output is a change.
+pub(crate) fn resumes_on(state: &SharedState, output: &str) -> bool {
+    state.lock().restored_output.take().as_deref() == Some(output)
 }
 
 /// Change detector: the last text that reached the disk. Polling this at `TICK` is the
@@ -241,6 +255,7 @@ mod tests {
             },
             pinned_output: Some("alsa_output.dac".into()),
             current_preset: Some("Late Night".into()),
+            active_output: Some("alsa_output.dac".into()),
         }
     }
 
@@ -305,6 +320,24 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_on_the_same_output_is_not_an_output_change() {
+        let (state, _rx) = crate::ipc_server::tests::test_state();
+        assert!(!resumes_on(&state, "alsa_output.dac"), "nothing restored");
+
+        apply(sample(), &state);
+        assert!(resumes_on(&state, "alsa_output.dac"));
+        assert!(!resumes_on(&state, "alsa_output.dac"), "asked once");
+
+        let (other, _rx) = crate::ipc_server::tests::test_state();
+        apply(sample(), &other);
+        assert!(!resumes_on(&other, "alsa_output.headphones"));
+        assert!(
+            !resumes_on(&other, "alsa_output.dac"),
+            "the first output decides"
+        );
+    }
+
+    #[test]
     fn the_preset_name_survives_a_restart() {
         let (state, _rx) = crate::ipc_server::tests::test_state();
         state.lock().current_preset = Some("Late Night".into());
@@ -332,9 +365,14 @@ mod tests {
         let stripped: String = toml
             .lines()
             .filter(|l| {
-                !["pinned_output", "current_preset", "version"]
-                    .iter()
-                    .any(|field| l.starts_with(field))
+                ![
+                    "pinned_output",
+                    "current_preset",
+                    "active_output",
+                    "version",
+                ]
+                .iter()
+                .any(|field| l.starts_with(field))
             })
             .collect::<Vec<_>>()
             .join("\n");
