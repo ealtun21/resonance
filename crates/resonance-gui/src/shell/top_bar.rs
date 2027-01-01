@@ -571,7 +571,7 @@ impl Shell {
         let menu = profiles
             .fold(Menu::new("profile-menu", trigger), Menu::item)
             .footer(
-                MenuItem::new("Save current…")
+                MenuItem::new("Save as…")
                     .icon(Icon::FloppyDisk)
                     .on_click({
                         let app = self.app.clone();

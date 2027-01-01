@@ -1087,7 +1087,6 @@ impl Simple {
                     .flex_none()
                     .child(
                         Button::new("import-preset", "Import it")
-                            .trailing_icon(Icon::ArrowRight)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.app.update(cx, |session| session.go_to(Page::Presets));
                             })),

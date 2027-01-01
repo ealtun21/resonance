@@ -3200,7 +3200,7 @@ fn an_icon_only_select_keeps_its_text_in_a_tooltip(cx: &mut TestAppContext) {
     assert!(tooltip_at(cx, at));
 }
 
-/// A menu of `count` profiles with "Save current…" pinned under them, that notes what ran.
+/// A menu of `count` profiles with "Save as…" pinned under them, that notes what ran.
 fn profiles_menu(count: usize, ran: &Rc<RefCell<Vec<usize>>>) -> Menu {
     let run = |index: usize| {
         let ran = Rc::clone(ran);
@@ -3211,7 +3211,7 @@ fn profiles_menu(count: usize, ran: &Rc<RefCell<Vec<usize>>>) -> Menu {
             Menu::new("menu", Button::new("open", "Profiles")),
             |menu, index| menu.item(MenuItem::new(format!("Profile {index}")).on_click(run(index))),
         )
-        .footer(MenuItem::new("Save current…").on_click(run(count)))
+        .footer(MenuItem::new("Save as…").on_click(run(count)))
 }
 
 #[gpui::test]

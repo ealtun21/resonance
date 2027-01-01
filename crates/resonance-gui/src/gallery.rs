@@ -130,7 +130,7 @@ const IN_EAR: [&str; 8] = [
 
 const SIZES: [(ControlSize, &str); 3] = [
     (ControlSize::H28, "Add band"),
-    (ControlSize::H32, "Save current…"),
+    (ControlSize::H32, "Save as…"),
     (ControlSize::H36, "Start the test"),
 ];
 
@@ -276,7 +276,7 @@ impl RenderOnce for Demo {
     }
 }
 
-/// The body of the "Save current…" dialog.
+/// The body of the "Save as…" dialog.
 struct NameForm {
     input: Entity<TextInputState>,
 }
@@ -628,11 +628,11 @@ impl Gallery {
                             .on_click(said("Add band")),
                     )
                     .child(
-                        Button::new("save", "Save current…")
+                        Button::new("save", "Save as…")
                             .primary()
                             .size(ControlSize::H32)
                             .icon(Icon::FloppyDisk)
-                            .on_click(said("Save current")),
+                            .on_click(said("Save as")),
                     )
                     .child(
                         Button::new("import", "Import it")
@@ -1750,7 +1750,7 @@ impl Gallery {
                             .flex_1(),
                     )
                     .child(
-                        Button::new("save-current", "Save current…")
+                        Button::new("save-current", "Save as…")
                             .primary()
                             .size(ControlSize::H32)
                             .icon(Icon::FloppyDisk)
@@ -2052,7 +2052,7 @@ impl Gallery {
                             }),
                     )
                     .child(
-                        Button::new("open-save", "Save current…")
+                        Button::new("open-save", "Save as…")
                             .primary()
                             .icon(Icon::FloppyDisk)
                             .on_click(cx.listener(|this, _, window, cx| {
