@@ -108,7 +108,7 @@ impl Browser {
     fn update_preview(&mut self) {
         self.preview = match self.entries.get(self.cursor) {
             Some(it) if !it.is_dir => preview_file(&it.path),
-            Some(it) => vec![format!("📁 {}/", it.name)],
+            Some(it) => vec![format!("{}/", it.name)],
             None => vec!["(empty directory)".to_string()],
         };
     }

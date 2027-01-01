@@ -329,6 +329,9 @@ fn linear_phase_latency_ms(s: &DaemonState) -> Option<f64> {
 }
 
 fn render_status(app: &App, frame: &mut Frame, area: Rect) {
+    /// Label in front of the output's name.
+    const OUT: &str = "out ";
+
     let power_span = if app.state.as_ref().is_some_and(|s| s.enabled) {
         Span::styled("● ON ", Style::default().fg(Color::Green).bold())
     } else {
@@ -356,12 +359,10 @@ fn render_status(app: &App, frame: &mut Frame, area: Rect) {
         Some(b) => (format!("dither {b}-bit"), Color::Cyan),
     };
 
-    let output_str = app
+    let output = app
         .state
         .as_ref()
-        .and_then(|s| s.active_output.as_deref().map(|o| s.sink_label(o)))
-        .map(|o| format!("🔊 {o}"))
-        .unwrap_or_default();
+        .and_then(|s| s.active_output.as_deref().map(|o| s.sink_label(o)));
 
     let status = app.status_text();
     let status_color = if status.is_empty() {
@@ -468,9 +469,10 @@ fn render_status(app: &App, frame: &mut Frame, area: Rect) {
     } else {
         spans.push(Span::styled(" OK ", Style::default().fg(Color::DarkGray)));
     }
-    if !output_str.is_empty() {
+    if let Some(name) = output {
         spans.push(sep());
-        spans.push(Span::styled(output_str, Style::default().fg(Color::Cyan)));
+        spans.push(Span::styled(OUT, Style::default().fg(Color::DarkGray)));
+        spans.push(Span::styled(name, Style::default().fg(Color::Cyan)));
     }
     spans.push(Span::styled(status_str, Style::default().fg(status_color)));
 
@@ -1730,14 +1732,15 @@ fn render_browser(b: &Browser, frame: &mut Frame, area: Rect) {
         .iter()
         .map(|it| {
             if it.is_dir {
+                // Folders are cyan and end in a slash; files are white.
                 let label = if it.name == ".." {
-                    "  ..".to_string()
+                    "..".to_string()
                 } else {
-                    format!("📁 {}/", it.name)
+                    format!("{}/", it.name)
                 };
                 ListItem::new(label).style(Style::default().fg(Color::Cyan))
             } else {
-                ListItem::new(format!("🎵 {}", it.name)).style(Style::default().fg(Color::White))
+                ListItem::new(it.name.as_str()).style(Style::default().fg(Color::White))
             }
         })
         .collect();
