@@ -36,6 +36,25 @@ pub(crate) fn hidden(program: &str) -> Command {
     c
 }
 
+/// Take this process's own standard handles out of what a child inherits. `Stdio::null()` gives
+/// a child null handles of its own, but Windows still hands it every inheritable handle of the
+/// launcher, and a redirected output (`resonance daemon start > log`) is one: the file stayed
+/// locked, and a capturing caller waited, for as long as the detached child lived.
+#[expect(unsafe_code, reason = "the inherit flag of a handle is Win32 FFI")]
+pub(crate) fn keep_std_handles() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    for handle in [
+        io::stdin().as_raw_handle(),
+        io::stdout().as_raw_handle(),
+        io::stderr().as_raw_handle(),
+    ] {
+        // SAFETY: the call only changes a flag of a handle this process owns; for a missing
+        // standard handle (null, in a program without a console) it fails and changes nothing.
+        unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+    }
+}
+
 pub(crate) const UNIT_NAME: &str = "Resonance";
 
 pub(crate) const UNAVAILABLE_MESSAGE: &str =
@@ -175,6 +194,7 @@ fn spawn_daemon() -> io::Result<()> {
     // launcher's stdout/stderr handles: a piped CLI (`resonance daemon restart`)
     // then blocks until the daemon exits (the pipe stays open), and the daemon's
     // own stderr (e.g. a startup bail) leaks back onto the launcher's output.
+    keep_std_handles();
     Command::new(super::daemon_bin())
         .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
         .stdin(Stdio::null())
