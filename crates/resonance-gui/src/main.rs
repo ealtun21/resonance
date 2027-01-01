@@ -39,6 +39,12 @@ use theme::Theme;
 
 const DEFAULT_SIZE: Size<Pixels> = size(px(1240.0), px(760.0));
 const MIN_SIZE: Size<Pixels> = size(px(720.0), px(480.0));
+/// Room for the title bar that Windows draws above the size we ask for.
+const OS_TITLE_BAR: Pixels = px(if cfg!(target_os = "windows") {
+    40.0
+} else {
+    0.0
+});
 /// Also the name of the desktop file, which is where a Wayland desktop finds the icon.
 const APP_ID: &str = "io.github.ealtun21.Resonance";
 /// Pixels of the window icon (X11; other systems take it from the bundle or the exe).
@@ -156,7 +162,12 @@ fn open_app(mut startup: Startup, single: bool, exit: Rc<Cell<ExitCode>>, cx: &m
         .or_else(|| remembered_size(app.model(cx).prefs()))
         .unwrap_or(DEFAULT_SIZE);
     let bounds = Bounds::centered(None, size, cx);
-    let maximized = forced_size.is_none() && app.model(cx).prefs().maximized;
+    // A window that does not fit the screen would start with its edges cut off (on a laptop
+    // at 150 % scale the title bar and the status bar): fill the screen instead.
+    let fits = cx
+        .primary_display()
+        .is_none_or(|display| fits(size, display.visible_bounds().size));
+    let maximized = forced_size.is_none() && (app.model(cx).prefs().maximized || !fits);
     let options = WindowOptions {
         window_bounds: Some(if maximized {
             WindowBounds::Maximized(bounds)
@@ -226,6 +237,11 @@ fn open_app(mut startup: Startup, single: bool, exit: Rc<Cell<ExitCode>>, cx: &m
     .detach();
 }
 
+/// Whether a window of `size`, with the title bar the system adds, fits into `room`.
+fn fits(size: Size<Pixels>, room: Size<Pixels>) -> bool {
+    size.width <= room.width && size.height + OS_TITLE_BAR <= room.height
+}
+
 /// The size the window had when it was last closed, if it is still a usable one.
 fn remembered_size(prefs: &Prefs) -> Option<Size<Pixels>> {
     let saved = prefs.window_size?;
@@ -277,6 +293,15 @@ mod tests {
             testing::shown(cx, "profile-name"),
             "undone is still unsaved"
         );
+    }
+
+    #[test]
+    fn a_window_taller_than_the_screen_does_not_fit() {
+        // The room a 1080p laptop at 150 % scale leaves above its taskbar.
+        let room = size(px(1280.0), px(680.0));
+        assert!(!fits(DEFAULT_SIZE, room));
+        assert!(fits(MIN_SIZE, room));
+        assert!(fits(DEFAULT_SIZE, size(px(1920.0), px(1040.0))));
     }
 
     #[test]
