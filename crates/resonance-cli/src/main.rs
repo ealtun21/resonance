@@ -1021,6 +1021,19 @@ fn run_tray(action: &TrayAction) -> Result<()> {
             return run_tray_config(key.as_deref(), value.as_deref());
         }
     }
+    // A tray that was just started needs a moment before it counts as running: without the
+    // wait a successful start printed "stopped".
+    if matches!(
+        action,
+        TrayAction::Start | TrayAction::Restart | TrayAction::Enable
+    ) {
+        for _ in 0..20 {
+            if control::is_running() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
     let s = control::status();
     let yn = |b: bool, yes: &str, no: &str| {
         if b { p.green(yes) } else { p.dim(no) }
