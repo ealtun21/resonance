@@ -518,6 +518,7 @@ fn the_listening_test_runs_through_its_three_states(cx: &mut TestAppContext) {
     let before = cx.read(|cx| app.read(cx).tone());
     let playing = |cx: &mut VisualTestContext| cx.read(|cx| app.read(cx).playing());
 
+    assert!(shown(cx, "hero-caption"));
     click(cx, "test-start");
     assert_eq!(
         round(&app, cx),
@@ -525,6 +526,8 @@ fn the_listening_test_runs_through_its_three_states(cx: &mut TestAppContext) {
     );
     assert!(shown(cx, "answer-a") && shown(cx, "answer-b") && !shown(cx, "test-start"));
     assert_eq!(playing(cx), Some(Variant::A));
+    // The curve is the sound from before now: nothing beside it may say "right now".
+    assert!(shown(cx, "hero-note") && !shown(cx, "hero-caption"));
 
     // Pointing at a card plays it; choosing it keeps it playing in the next round.
     hover(cx, "answer-b");
@@ -544,6 +547,7 @@ fn the_listening_test_runs_through_its_three_states(cx: &mut TestAppContext) {
     }
     assert_eq!(round(&app, cx), Some(TestProgress::Finished));
     assert!(shown(cx, "test-summary") && shown(cx, "test-use") && !shown(cx, "answer-a"));
+    assert!(!shown(cx, "hero-caption"), "the result is not kept yet");
     // The main action first, on a line of its own; the other two under it.
     let (keep, again) = (bounds(cx, "test-use"), bounds(cx, "test-redo"));
     assert_eq!(keep.size.height, ControlSize::H36.height(&tokens(cx)));
@@ -553,7 +557,7 @@ fn the_listening_test_runs_through_its_three_states(cx: &mut TestAppContext) {
     assert_ne!(result, before);
     click(cx, "test-use");
     assert_eq!(round(&app, cx), None);
-    assert!(shown(cx, "test-start"));
+    assert!(shown(cx, "test-start") && shown(cx, "hero-caption"));
     assert_eq!(cx.read(|cx| app.read(cx).tone()), result);
 
     // The whole test is one undo step.

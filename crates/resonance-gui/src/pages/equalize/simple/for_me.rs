@@ -281,13 +281,21 @@ impl Simple {
             | HeroNote::Custom(_)
             | HeroNote::Flat => "",
         };
-        let caption = Some(
-            div()
-                .debug_selector(|| "hero-caption".into())
-                .flex_none()
-                .text_spec(t.role(TextRole::Caption))
-                .child("what your EQ is doing right now"),
-        );
+        // During a test the curve is the sound from before it, not what plays.
+        let caption = match note {
+            HeroNote::Testing | HeroNote::TestResult => None,
+            HeroNote::Offline
+            | HeroNote::SwitchedOff
+            | HeroNote::Tuned(_)
+            | HeroNote::Custom(_)
+            | HeroNote::Flat => Some(
+                div()
+                    .debug_selector(|| "hero-caption".into())
+                    .flex_none()
+                    .text_spec(t.role(TextRole::Caption))
+                    .child("what your EQ is doing right now"),
+            ),
+        };
         let line = div()
             .debug_selector(|| "hero-note".into())
             .flex()
@@ -980,7 +988,8 @@ impl Simple {
         } else {
             Button::new("test-use", "Done").on_click(stop())
         };
-        let again = Button::new("test-redo", "Redo")
+        // Not "Redo": that is the arrow in the top bar.
+        let again = Button::new("test-redo", "Test again")
             .when(away, Button::disabled)
             .on_click(cx.listener(|this, _, window, cx| this.redo_test(window, cx)));
         let discard = changed.then(|| {
