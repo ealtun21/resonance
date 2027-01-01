@@ -4,8 +4,8 @@
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, Hsla, InteractiveElement,
     IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, TimedTransformation, Transformation, Window, div, linear_color_stop,
-    linear_gradient, prelude::FluentBuilder, svg,
+    StyleRefinement, Styled, TimedTransformation, Transformation, Window, div,
+    prelude::FluentBuilder, svg,
 };
 
 use super::{OnClick, focus_handle, focus_ring};
@@ -495,7 +495,7 @@ impl RenderOnce for Chip {
     }
 }
 
-/// A 5 px level bar with the accent gradient and an optional peak-hold tick.
+/// A 6 px level bar in the accent colour, with an optional peak-hold tick.
 #[derive(IntoElement)]
 pub(crate) struct Meter {
     base: Div,
@@ -544,11 +544,7 @@ impl RenderOnce for Meter {
                     .left_0()
                     .w(gpui::relative(level))
                     .rounded(t.radius.track)
-                    .bg(linear_gradient(
-                        90.0,
-                        linear_color_stop(t.accent_ramp.s700, 0.0),
-                        linear_color_stop(t.accent, 1.0),
-                    )),
+                    .bg(t.accent),
             )
             .children(self.peak.map(|peak| {
                 div()
