@@ -78,8 +78,8 @@ often enough. If yours does, please open an
 ## First steps
 
 1. Open Resonance from your application menu, or run `resonance-gui`. If the
-   window says the engine is not running, press Start daemon and tick the box
-   to start it at login.
+   window says the sound engine is not running, press Start the sound engine
+   and tick the box to start it at login.
 2. In Simple mode, type your headphone model and pick it from the list. For
    speakers, or a model that is not listed, use the tone sliders or the
    listening test.
@@ -93,7 +93,7 @@ often enough. If yours does, please open an
 Simple mode tunes the sound for your headphone model, by ear with eight tone
 sliders, or with a listening test of about two minutes. Advanced mode hands you
 the bands on a graph: double-click to add one, drag it for frequency and gain,
-right-drag for Q. There are ten themes.
+right-drag for Q. There are eleven themes.
 
 ### Equalizer
 
