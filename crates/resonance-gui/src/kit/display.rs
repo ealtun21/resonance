@@ -53,10 +53,16 @@ impl RenderOnce for Tag {
             TagTone::Neutral => (t.text_muted, t.border),
             TagTone::Boost => (t.boost, Tint::TagBorder.of(t.boost)),
             TagTone::Accent => (t.accent_ink, Tint::TagBorder.of(t.accent)),
-            TagTone::Warn => (t.warn, Tint::TagBorder.of(t.warn)),
+            // The icon says "warning"; the colour alone never does.
+            TagTone::Warn => (t.text, Tint::TagBorder.of(t.warn)),
         };
+        let sign = (self.tone == TagTone::Warn)
+            .then(|| icon(Icon::Warning).size(t.size.icon_xs).color(t.warn));
         div()
+            .flex()
             .flex_none()
+            .items_center()
+            .gap(t.space.s4)
             .px(t.space.s8)
             .py(t.size.border)
             .rounded(t.radius.card)
@@ -65,6 +71,7 @@ impl RenderOnce for Tag {
             .text_spec(t.role(TextRole::Tag))
             .text_color(text)
             .whitespace_nowrap()
+            .children(sign)
             .child(self.label)
     }
 }

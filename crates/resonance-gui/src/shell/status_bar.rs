@@ -5,6 +5,7 @@ use std::time::Duration;
 use gpui::{Context, Div, Hsla, IntoElement, Render, Task, Window, div, prelude::*};
 
 use crate::app::{AppHandle, Meters};
+use crate::icons::{Icon, icon};
 use crate::kit::Button;
 use crate::model::event::Changes;
 use crate::model::prefs::UiMode;
@@ -241,19 +242,29 @@ impl Render for StatusBar {
                     StatusKind::Info => t.text,
                     StatusKind::Error => t.cut,
                 },
+                false,
             )),
             (None, Connection::Connected(_)) => None,
-            (None, Connection::Connecting) => Some(("Connecting…".to_owned(), t.text_muted)),
-            (None, Connection::Reconnecting(_)) => Some(("Reconnecting…".to_owned(), t.warn)),
-            (None, Connection::Disconnected) => Some(("Not connected".to_owned(), t.warn)),
+            (None, Connection::Connecting) => Some(("Connecting…".to_owned(), t.text_muted, false)),
+            (None, Connection::Reconnecting(_)) => Some(("Reconnecting…".to_owned(), t.text, true)),
+            (None, Connection::Disconnected) => Some(("Not connected".to_owned(), t.text, true)),
         };
-        let message = message.map(|(text, color)| {
+        let warning = || icon(Icon::Warning).size(t.size.icon_sm).color(t.warn);
+        let message = message.map(|(text, color, warns)| {
             div()
-                .debug_selector(|| "status".into())
+                .flex()
                 .min_w_0()
-                .truncate()
-                .text_color(color)
-                .child(text)
+                .items_center()
+                .gap(t.space.s4)
+                .children(warns.then(warning))
+                .child(
+                    div()
+                        .debug_selector(|| "status".into())
+                        .min_w_0()
+                        .truncate()
+                        .text_color(color)
+                        .child(text),
+                )
         });
         // What the settings allow, next to what the lamp measured.
         let risk = session.clip_risk().map(|risk| {
@@ -265,11 +276,12 @@ impl Render for StatusBar {
                 .min_w_0()
                 .items_center()
                 .gap(t.space.s4)
+                .child(warning())
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_color(t.warn)
+                        .text_color(t.text)
                         .child(format!("Can clip by {:.1} dB", risk.over_db)),
                 )
                 .child(
