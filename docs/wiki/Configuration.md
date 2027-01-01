@@ -17,7 +17,7 @@ resonance unmap                   # remove the link of the current output
 
 `map` loads the profile right away and from then on each time the output
 changes to that device. In the desktop app the link is on the Presets page
-("Device → Profile"); in the terminal app it is under Settings, Mappings and
+("Devices"); in the terminal app it is under Settings, Mappings and
 Settings, Devices.
 
 ## What is restored after a restart
@@ -115,7 +115,8 @@ the window of the desktop app never stops the daemon.
 ## Advanced-feature visibility
 
 Some features are hidden until you switch them on, to keep the apps simple.
-Hiding a feature does not turn it off in the sound.
+Hiding a feature does not turn it off in the sound. The desktop app shows the
+switches, and the features, in Advanced mode only.
 
 | Feature | Desktop app (Setup page, "Advanced features") | Terminal app (Settings, Preferences) |
 | --- | --- | --- |
@@ -128,7 +129,8 @@ Hiding a feature does not turn it off in the sound.
 
 When a hidden feature is in use, for example after loading a profile that has
 dither on, both apps show a short note that starts with `adv:` and names it
-(`adv: dither scope`).
+(`adv: dither scope`). The desktop app shows it in its status bar, in Advanced
+mode.
 
 ## App settings
 

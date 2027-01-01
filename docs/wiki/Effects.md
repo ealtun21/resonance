@@ -63,7 +63,7 @@ switch them on; see [Configuration](Configuration#advanced-feature-visibility).
 Convolution applies a WAV impulse response, for example a room correction or a
 headphone virtualizer.
 
-- Load one with `resonance ir <file.wav>`, in the Convolution section of the
+- Load one with `resonance ir <file.wav>`, in the Convolution row of the
   Effects page in the desktop app, or with `I` in the terminal app. The last
   two are hidden until switched on in the settings.
 - The impulse response is resampled to the rate the chain runs at.
