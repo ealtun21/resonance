@@ -265,6 +265,7 @@ pub(crate) struct SliderRow {
     muted: bool,
     current: bool,
     compact: bool,
+    short_name: bool,
     last: bool,
 }
 
@@ -285,6 +286,7 @@ impl SliderRow {
             muted: false,
             current: false,
             compact: false,
+            short_name: false,
             last: false,
         }
     }
@@ -365,6 +367,13 @@ impl SliderRow {
         self
     }
 
+    /// Every name of the list is short, so the slider gets the room: the effects.
+    #[must_use]
+    pub(crate) const fn short_name(mut self) -> Self {
+        self.short_name = true;
+        self
+    }
+
     /// No line under the row: it is the last one of its list.
     #[must_use]
     pub(crate) const fn last(mut self) -> Self {
@@ -419,7 +428,11 @@ impl RenderOnce for SliderRow {
                     // First to its width, then the slider to its longest, then the rest.
                     .flex_grow(1.0)
                     .flex_shrink(1.0)
-                    .flex_basis(t.size.name_w)
+                    .flex_basis(if self.short_name {
+                        t.size.name_short_w
+                    } else {
+                        t.size.name_w
+                    })
                     .min_w_0()
                     .child(name)
                     .children(self.tags),

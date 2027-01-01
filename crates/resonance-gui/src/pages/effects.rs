@@ -387,6 +387,7 @@ impl Effects {
             move |_, _, cx| app.update(cx, Session::end_effect_gesture)
         });
         let row = SliderRow::new(name, effect.label())
+            .short_name()
             .leading(
                 div()
                     .debug_selector(move || format!("fx-{name}-on"))
@@ -431,6 +432,7 @@ impl Effects {
                 }
             });
         SliderRow::new("dither", "Output dither")
+            .short_name()
             // Blank where an effect has its switch, so that the icons stand in one column.
             .leading(div().w(t.size.toggle_w))
             .icon(Icon::DotsNine)
@@ -452,7 +454,9 @@ impl Effects {
         let caret = Self::detail_button(detail, view, cx);
         let t = cx.theme();
         let title = "Convolution";
-        let row = SliderRow::new("convolution", title).icon(Icon::WaveSine);
+        let row = SliderRow::new("convolution", title)
+            .short_name()
+            .icon(Icon::WaveSine);
         let Some(ir) = &state.convolution else {
             return row
                 .leading(div().w(t.size.toggle_w))
@@ -964,6 +968,10 @@ mod tests {
             slider <= t.slider_max_w && slider > t.slider_min_w,
             "{slider:?}"
         );
+        // The default window: the name of an effect is short, so the slider gets the room.
+        resize(cx, 1240.0, 760.0);
+        let slider = bounds(cx, "fx-bass-amount").size.width;
+        assert!(slider >= px(199.0), "{slider:?}");
         // Rows with a description of one line are equally high, and opening one row in a
         // single column leaves the others as they were.
         resize(cx, 720.0, 480.0);
