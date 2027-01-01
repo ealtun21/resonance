@@ -146,8 +146,8 @@ pub(crate) const fn hit(area: Rect, col: u16, row: u16) -> bool {
 /// y bounds are ±this), so pixel↔gain mapping lines up with the rendered curve.
 pub(crate) const GRAPH_DB_RANGE: f64 = 18.0;
 
-/// Log10 frequency bounds of the EQ curve's x-axis (20 Hz – 20 kHz), matching
-/// `curve::x_axis_ticks()` so mapped positions line up with the rendered chart.
+/// Log10 frequency bounds of the EQ curve's x-axis (20 Hz – 20 kHz): the chart's own bounds, so
+/// mapped positions line up with what it draws.
 pub(crate) fn graph_log_range() -> (f64, f64) {
     (20f64.log10(), 20000f64.log10())
 }

@@ -713,10 +713,7 @@ fn render_eq_curve(app: &App, frame: &mut Frame, area: Rect) {
     let n_points = (inner.width as usize * 2).clamp(240, 1600);
     let curve_data = curve::curve_points(&bands, sr, n_points);
 
-    let ticks = curve::x_axis_ticks();
-    let (Some(&(log_min, _)), Some(&(log_max, _))) = (ticks.first(), ticks.last()) else {
-        return;
-    };
+    let (log_min, log_max) = crate::layout::graph_log_range();
 
     // Band markers: a dot at (log10(freq), gain) for each enabled band, with the
     // selected one split out so it draws last in its highlight colour.
@@ -726,10 +723,9 @@ fn render_eq_curve(app: &App, frame: &mut Frame, area: Rect) {
 
     let zero_pts: Vec<(f64, f64)> = vec![(log_min, 0.0), (log_max, 0.0)];
 
-    let x_labels: Vec<Span> = ticks
-        .iter()
-        .map(|(_, label)| Span::styled(*label, Style::default().fg(Color::DarkGray)))
-        .collect();
+    // The chart spreads its axis labels evenly, which is wrong on a log axis. A blank one makes
+    // it keep the axis line and the label row; `render_freq_labels` fills that row.
+    let x_labels = [""];
     let y_labels = eq_y_axis_labels();
 
     // Reference overlay (target / measurement / result) and its tolerance band,
@@ -817,6 +813,47 @@ fn render_eq_curve(app: &App, frame: &mut Frame, area: Rect) {
         .hidden_legend_constraints((Constraint::Ratio(1, 3), Constraint::Ratio(1, 3)));
 
     frame.render_widget(chart, inner);
+    render_freq_labels(frame, area);
+}
+
+/// Start column and text of the frequency labels under the plot: each one centred on the column
+/// its frequency is plotted at and kept inside the panel. A label that would touch a neighbour
+/// is left out; the two ends of the range stay.
+fn freq_labels(inner: Rect, plot: Rect) -> Vec<(u16, &'static str)> {
+    let place = |&(hz, text): &(f64, &'static str)| {
+        let width = text.len() as u16;
+        let centre = crate::layout::graph_node_col(plot, hz);
+        let last_start = inner.right().saturating_sub(width).max(inner.x);
+        let start = centre.saturating_sub(width.saturating_sub(1) / 2);
+        (start.clamp(inner.x, last_start), text)
+    };
+    let end = |&(start, text): &(u16, &str)| start + text.len() as u16;
+    let [first, middle @ .., last] = &curve::X_AXIS_TICKS;
+    let last = place(last);
+    let mut kept = vec![place(first)];
+    for label in middle.iter().map(place) {
+        // A free cell on both sides.
+        if kept.last().is_some_and(|prev| end(prev) < label.0) && end(&label) < last.0 {
+            kept.push(label);
+        }
+    }
+    if kept.last().is_some_and(|prev| end(prev) < last.0) {
+        kept.push(last);
+    }
+    kept
+}
+
+fn render_freq_labels(frame: &mut Frame, eq: Rect) {
+    let inner = crate::layout::block_inner(eq);
+    // Below this the chart has no label row or narrower y labels, and the plot is elsewhere.
+    if inner.height < 2 || inner.width < 9 {
+        return;
+    }
+    let y = inner.bottom() - 1;
+    let style = Style::default().fg(Color::DarkGray);
+    for (x, text) in freq_labels(inner, crate::layout::eq_plot_area(eq)) {
+        frame.buffer_mut().set_string(x, y, text, style);
+    }
 }
 
 /// Split the response polyline into contiguous colour runs by gain sign so the
@@ -3058,6 +3095,53 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
         term.draw(|f| render(app, f)).unwrap();
         buffer_text(term.backend().buffer())
+    }
+
+    #[test]
+    fn frequency_labels_sit_under_their_frequency() {
+        let known: Vec<&str> = curve::X_AXIS_TICKS.iter().map(|&(_, text)| text).collect();
+        for (w, h) in [(64, 30), (100, 40), (173, 60)] {
+            let mut app = App::new();
+            let mut st = fixture(2);
+            st.bands = vec![band(1000.0, ChannelMask::ALL)];
+            app.state = Some(st);
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| render(&app, f)).unwrap();
+            let buf = term.backend().buffer();
+            let eq = crate::layout::panes(
+                buf.area,
+                app.prefs.show_spectrum,
+                app.apps_visible(),
+                app.sinks_visible(),
+            )
+            .eq;
+            let plot = crate::layout::eq_plot_area(eq);
+            // The column the chart itself drew the 1 kHz band's marker in.
+            let marker = (plot.y..plot.bottom())
+                .flat_map(|y| (plot.x..plot.right()).map(move |x| (x, y)))
+                .find(|&at| buf[at].symbol() == "•")
+                .map(|(x, _)| x)
+                .expect("the band's marker");
+            let inner = crate::layout::block_inner(eq);
+            let row: Vec<&str> = (inner.x..inner.right())
+                .map(|x| buf[(x, inner.bottom() - 1)].symbol())
+                .collect();
+            let one_k = row
+                .windows(4)
+                .position(|cells| cells == [" ", "1", "k", " "])
+                .expect("the 1k label");
+            assert_eq!(
+                inner.x + one_k as u16 + 1,
+                marker,
+                "1k is not under 1 kHz at width {w}"
+            );
+            // Whole labels only, none glued to a neighbour, and both ends of the range.
+            let text = row.concat();
+            let shown: Vec<&str> = text.split_whitespace().collect();
+            assert!(shown.iter().all(|label| known.contains(label)), "{shown:?}");
+            assert_eq!(shown.first(), Some(&"20"), "width {w}");
+            assert_eq!(shown.last(), Some(&"20k"), "width {w}");
+        }
     }
 
     #[test]
