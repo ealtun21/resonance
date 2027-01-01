@@ -283,7 +283,6 @@ impl RenderOnce for Segmented {
                     .items_center()
                     .justify_center()
                     .gap(t.space.s8)
-                    .h(self.size.height(t))
                     .px(self.size.pad_x(t))
                     .when(full_width, Styled::flex_1)
                     .when(index == 0, |s| s.rounded_l(inner))
@@ -313,6 +312,8 @@ impl RenderOnce for Segmented {
             .relative()
             .flex()
             .when(!full_width, Styled::flex_none)
+            // The border is part of the height: the group is as high as a button.
+            .h(self.size.height(t))
             .rounded(radius)
             .border(t.size.border)
             .border_color(t.border)
@@ -386,7 +387,7 @@ impl RenderOnce for Toggle {
         } else {
             (t.border, t.text_secondary)
         };
-        let radius = t.radius.card;
+        let radius = t.size.toggle_h / 2.0;
         let control = div()
             .id(self.id)
             .relative()

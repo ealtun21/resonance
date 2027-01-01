@@ -2306,6 +2306,61 @@ fn a_table_cell_is_lower_than_a_field_and_works_like_one(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn controls_of_one_size_are_one_height(cx: &mut TestAppContext) {
+    const SIZES: [ControlSize; 3] = [ControlSize::H28, ControlSize::H32, ControlSize::H36];
+    let (_host, cx) = host(
+        cx,
+        |window, cx| cx.new(|cx| TextInputState::new(window, cx)),
+        |input, _, _| {
+            div()
+                .absolute()
+                .left(px(100.0))
+                .top(px(100.0))
+                .flex()
+                .flex_col()
+                .items_start()
+                .children(SIZES.into_iter().enumerate().map(|(row, size)| {
+                    div()
+                        .flex()
+                        .items_start()
+                        .debug_selector(move || format!("size-{row}"))
+                        .child(Button::new(("button", row), "Button").size(size))
+                        .child(Pill::new(("pill", row), "Pill", true).size(size))
+                        .child(
+                            Segmented::new(("segments", row), 0)
+                                .option("One")
+                                .option("Two")
+                                .size(size),
+                        )
+                        .child(TextInput::new(input).size(size).w(px(120.0)))
+                }))
+                .child(marked("icon", IconButton::new("icon", Icon::Gear, "Icon")))
+                .child(marked(
+                    "small",
+                    IconButton::new("small", Icon::Gear, "Small").small(),
+                ))
+                .child(marked(
+                    "select",
+                    Select::new("select", Some(0)).items(["One"]),
+                ))
+                .child(marked("number", NumberField::new("number", 1.0, PERCENT)))
+                .into_any_element()
+        },
+    );
+    let heights = cx.read(|cx| SIZES.map(|size| size.height(cx.theme())));
+    // A row is as high as its highest control: none of the four is higher than its size.
+    for (row, height) in heights.into_iter().enumerate() {
+        let selector: &'static str = ["size-0", "size-1", "size-2"][row];
+        assert_eq!(bounds(cx, selector).size.height, height, "{selector}");
+    }
+    let [small, default, _] = heights;
+    for control in ["icon", "select", "number"] {
+        assert_eq!(bounds(cx, control).size.height, default, "{control}");
+    }
+    assert_eq!(bounds(cx, "small").size.height, small);
+}
+
+#[gpui::test]
 fn a_form_row_keeps_its_control_near_its_label(cx: &mut TestAppContext) {
     let (_host, cx) = host(
         cx,

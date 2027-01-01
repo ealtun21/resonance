@@ -89,7 +89,6 @@ pub(crate) struct Button {
     trailing: Option<Icon>,
     mono: Option<Hsla>,
     full_width: bool,
-    pill: bool,
     busy: bool,
     disabled: bool,
     tooltip: Option<SharedString>,
@@ -107,7 +106,6 @@ impl Button {
             trailing: None,
             mono: None,
             full_width: false,
-            pill: false,
             busy: false,
             disabled: false,
             tooltip: None,
@@ -163,13 +161,6 @@ impl Button {
         self
     }
 
-    /// Fully rounded, to sit in a row of pills.
-    #[must_use]
-    pub(crate) const fn pill(mut self) -> Self {
-        self.pill = true;
-        self
-    }
-
     /// Work is running: a spinner takes the place of the icon, so the width stays.
     #[must_use]
     pub(crate) const fn busy(mut self) -> Self {
@@ -210,11 +201,8 @@ impl RenderOnce for Button {
         let focus = focus_handle(&self.id, window, cx);
         let t = cx.theme();
         let paint = self.style.paint(t);
-        let radius = if self.pill {
-            self.size.height(t) / 2.0
-        } else {
-            t.radius.control
-        };
+        // An action is always this shape; a pill says on or off.
+        let radius = t.radius.control;
         // A value button stands next to selects: same caret.
         let glyph_size = if self.mono.is_some() {
             t.size.icon_xs
@@ -295,7 +283,6 @@ pub(crate) struct IconButton {
     icon: Icon,
     tooltip: SharedString,
     style: IconButtonStyle,
-    round: bool,
     small: bool,
     selected: bool,
     alert: bool,
@@ -315,7 +302,6 @@ impl IconButton {
             icon,
             tooltip: tooltip.into(),
             style: IconButtonStyle::default(),
-            round: false,
             small: false,
             selected: false,
             alert: false,
@@ -328,13 +314,6 @@ impl IconButton {
     #[must_use]
     pub(crate) const fn bordered(mut self) -> Self {
         self.style = IconButtonStyle::Bordered;
-        self
-    }
-
-    /// A circle, to sit in a row of pills.
-    #[must_use]
-    pub(crate) const fn round(mut self) -> Self {
-        self.round = true;
         self
     }
 
@@ -419,11 +398,7 @@ impl RenderOnce for IconButton {
             (false, IconButtonStyle::Bordered) => (t.accent_ramp.s700, t.accent_ramp.s200, fill),
         };
         let pressed = Tint::Halo.of(if self.danger { t.cut } else { t.neutral.s400 });
-        let radius = if self.round {
-            side / 2.0
-        } else {
-            t.radius.control
-        };
+        let radius = t.radius.control;
         let control = div()
             .id(self.id)
             .relative()
