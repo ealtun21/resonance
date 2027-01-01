@@ -89,9 +89,11 @@ impl StatusBar {
         );
         cx.observe(app.meters(), |this, _, cx| this.follow_meters(cx))
             .detach();
+        // What the meters hold already: a source that does not move them again shows too.
+        let shown = Readout::of(app.meters().read(cx));
         Self {
             app,
-            shown: Readout::default(),
+            shown,
             waiting: None,
             toasted: None,
             #[cfg(test)]
