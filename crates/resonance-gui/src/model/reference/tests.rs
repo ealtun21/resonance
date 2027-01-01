@@ -163,7 +163,7 @@ impl Rig {
         let mut r = rig();
         r.model.install(measurement("HD 650", false));
         r.model
-            .select_target(TargetSel::File(DEFAULT_OVER_EAR_TARGET.to_owned()));
+            .select_target(TargetSel::File("Harman OE 2018".to_owned()));
         r
     }
 }
@@ -630,7 +630,7 @@ fn overlay_compares_shapes_and_morphs() {
         assert_eq!(o.results[0].0, SeriesKey::Result);
         near(mean(&o.results[0].1), 0.0, 0.1);
 
-        m.select_target(TargetSel::File(DEFAULT_OVER_EAR_TARGET.to_owned()));
+        m.select_target(TargetSel::File("Harman OE 2018".to_owned()));
         let absolute = m.overlay(&input, ViewRange::FULL, 241).unwrap();
         let target = absolute.target.clone().unwrap();
         assert_eq!(absolute.bounds.len(), 241);
@@ -968,7 +968,7 @@ fn tune_waits_for_the_catalogue_and_picks_the_target_by_type() {
 
             r.job(DlEvent::Fetched(measurement("Acme 1", true)));
             assert!(matches!(r.model.tune_stage(), TuneStage::Fitting { .. }));
-            assert_eq!(r.model.target_label(), DEFAULT_IN_EAR_TARGET);
+            assert_eq!(r.model.target_label(), "PEQdB Diamond β");
             let event = r.fit_event();
             let update = r.model.handle(event, Some(&daemon(0.2)));
             assert!(matches!(update, Some(RefUpdate::Fitted { .. })));
@@ -1138,7 +1138,7 @@ fn the_real_worker_tunes_from_a_filled_cache() {
         }
         assert!(fitted, "{:?}", m.tune_stage());
         assert_eq!(m.measurement_name(), Some("Acme One"));
-        assert_eq!(m.target_label(), DEFAULT_OVER_EAR_TARGET);
+        assert_eq!(m.target_label(), "PEQdB Diamond β");
         assert_eq!(m.browse_targets("some").count(), 1);
     });
 }

@@ -30,8 +30,6 @@ const AUTO_EQ_STEPS: usize = 3000;
 const CAPTURE_POINTS: usize = 240;
 /// Far above any real measurement; it only stops a wrong pick from filling the memory.
 const MAX_CURVE_BYTES: u64 = 8 * 1024 * 1024;
-const DEFAULT_OVER_EAR_TARGET: &str = "Harman OE 2018";
-const DEFAULT_IN_EAR_TARGET: &str = "Harman IE 2019";
 
 // Shared because the download pump and every fit thread each keep a handle for as long as they run.
 type Emit = Arc<dyn Fn(RefEvent) + Send + Sync>;
@@ -1462,7 +1460,7 @@ impl ReferenceModel {
     }
 
     /// Download this model's measurement, then fit the EQ to the selected target. Without a
-    /// target the Harman curve for the headphone type is selected.
+    /// target `PEQdB` Diamond β is selected.
     pub(crate) fn tune_with(&mut self, model: &ModelEntry) {
         self.cancel_tune();
         self.abandon_fetches();
@@ -1521,12 +1519,7 @@ impl ReferenceModel {
 
     fn fit_tune(&mut self, model: String) {
         if self.state.target.is_none() {
-            let name = if self.state.measurement_iem {
-                DEFAULT_IN_EAR_TARGET
-            } else {
-                DEFAULT_OVER_EAR_TARGET
-            };
-            self.state.set_target(TargetSel::File(name.to_owned()));
+            self.state.set_target(TargetSel::DiamondBeta);
         }
         self.tune = match self.start_fit(FitFor::Tune) {
             Ok(()) => TuneStage::Fitting { model },
