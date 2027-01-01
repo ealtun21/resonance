@@ -30,25 +30,25 @@ rust-version = "1.85"
 # never `#[allow]`, so it disappears when the code no longer needs it. Test code
 # may unwrap, expect, panic and index (see `clippy.toml`).
 [workspace.lints.rust]
-unsafe_code = "warn"
+unsafe_code = "deny"
 unreachable_pub = "warn"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 
 # No avoidable panics.
-unwrap_used = "warn"
-expect_used = "warn"
-panic = "warn"
-unreachable = "warn"
-todo = "warn"
-unimplemented = "warn"
-indexing_slicing = "warn"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"
+indexing_slicing = "deny"
 # Exemptions are `#[expect(…, reason = "…")]`.
-allow_attributes = "warn"
-allow_attributes_without_reason = "warn"
-undocumented_unsafe_blocks = "warn"
-dbg_macro = "warn"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+undocumented_unsafe_blocks = "deny"
+dbg_macro = "deny"
 # Errors are not dropped.
 map_err_ignore = "warn"
 let_underscore_must_use = "warn"
@@ -94,7 +94,6 @@ assert_is_empty = "allow"
 
 [workspace.dependencies]
 # DSP
-biquad = "0.6"
 rustfft = "6"
 # Async sample-rate conversion (sinc/FFT) for capture↔playback rate
 # reconciliation. Pure Rust, allocation-free hot path via process_into_buffer.
@@ -177,6 +176,10 @@ criterion = "0.7"
 ksni = "0.2"
 tray-icon = "0.19"
 winit = "0.30"
+
+# Build scripts: version information and icon of the Windows executables
+# (contrib/windows/resource.rs). gpui builds it for Windows anyway.
+embed-resource = "3"
 
 [profile.release]
 opt-level = "z"

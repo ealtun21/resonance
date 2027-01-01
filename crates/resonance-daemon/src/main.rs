@@ -6,7 +6,13 @@
 // routing) and assorted PipeWire-only / virtual-cable helpers are compiled but
 // never run. Allow the resulting dead code on Windows instead of cfg-gating
 // every audio-path item individually.
-#![cfg_attr(windows, allow(dead_code))]
+#![cfg_attr(
+    windows,
+    expect(
+        dead_code,
+        reason = "the RT audio path and the PipeWire-only helpers are compiled but never run here"
+    )
+)]
 
 mod audio;
 mod config;
@@ -22,6 +28,7 @@ use anyhow::Result;
 use config::{KnownSinks, Mappings, Profile};
 use resonance_dsp::chain::ProcessorChain;
 use rtrb::RingBuffer;
+use std::sync::Arc;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
@@ -44,7 +51,7 @@ fn init_logging() {
                 tracing_subscriber::fmt()
                     .with_env_filter(filter())
                     .with_ansi(false)
-                    .with_writer(move || file.try_clone().expect("clone daemon log file"))
+                    .with_writer(file)
                     .init();
                 true
             }
@@ -249,15 +256,19 @@ fn spawn_output_mapping_task(
             info!("active output changed: {output}");
             let mapped = Mappings::load().get(&output).map(str::to_owned);
             {
-                let mut inner = output_state.0.lock().unwrap();
+                let mut inner = output_state.lock();
                 inner.active_output = Some(output.clone());
                 inner.mapped_profile.clone_from(&mapped);
+            }
+            if session::resumes_on(&output_state, &output) {
+                info!("same output as in the last session: keeping its state");
+                continue;
             }
             if let Some(name) = mapped {
                 match apply_profile(&name, &output_state) {
                     Ok(()) => {
                         info!("auto-loaded profile '{name}' for output '{output}'");
-                        output_state.0.lock().unwrap().current_preset = Some(name);
+                        output_state.lock().current_preset = Some(name);
                     }
                     Err(e) => warn!("auto-load profile '{name}' failed: {e}"),
                 }
@@ -294,7 +305,7 @@ fn spawn_sinks_task(
                     descriptions.push((name, desc));
                 }
             }
-            let mut inner = sinks_state.0.lock().unwrap();
+            let mut inner = sinks_state.lock();
             inner.available_sinks = sinks.iter().map(|(name, _)| name.clone()).collect();
             inner.sink_descriptions = descriptions;
             // Keep mapped_profile in sync with the active output's mapping; with
@@ -391,11 +402,15 @@ fn init_windows_control_plane(
             if default.is_some() && default != last_default {
                 last_default.clone_from(&default);
                 if let Some(id) = default.clone() {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "the receiver only goes away when the daemon exits"
+                    )]
                     let _ = output_tx.send(id);
                 }
             }
             {
-                let mut inner = dev_state.0.lock().unwrap();
+                let mut inner = dev_state.lock();
                 inner.available_sinks = endpoints.iter().map(|(id, _)| id.clone()).collect();
                 inner.sink_descriptions = endpoints;
                 inner.active_output = default;
@@ -460,8 +475,14 @@ async fn main() -> Result<()> {
         .sample_rate(48000.0)
         .build();
 
-    let meters = std::sync::Arc::new(meters::AtomicMeters::default());
-    let shared = state::SharedState::new(cmd_tx, route_tx, meters.clone(), app_ctl_tx, sink_ctl_tx);
+    let meters = Arc::new(meters::AtomicMeters::default());
+    let shared = state::SharedState::new(
+        cmd_tx,
+        route_tx,
+        Arc::clone(&meters),
+        app_ctl_tx,
+        sink_ctl_tx,
+    );
     shutdown::install_signal_handlers(&shared);
 
     spawn_spectrum_task(spectrum_rx, &shared);
@@ -512,8 +533,8 @@ async fn main() -> Result<()> {
         init_windows_control_plane(&shared, output_tx);
     }
 
-    // Bring back the pre-crash/restart state before any client can connect (and
-    // before the output-mapping task can run: a mapped profile still wins).
+    // Bring back the pre-crash/restart state before any client can connect, and
+    // before the output-mapping task can run: it has to know the session's output.
     session::restore(&shared);
     session::spawn(&shared);
 

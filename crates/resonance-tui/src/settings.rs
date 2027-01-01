@@ -1,4 +1,4 @@
-pub const TABS: [&str; 7] = [
+pub(crate) const TABS: [&str; 7] = [
     "Profiles",
     "Mappings",
     "Devices",
@@ -9,7 +9,7 @@ pub const TABS: [&str; 7] = [
 ];
 
 #[derive(Debug, Clone)]
-pub struct SettingsState {
+pub(crate) struct SettingsState {
     pub tab: usize,
     pub cursor: usize,
     pub profiles: Vec<String>,
@@ -21,7 +21,7 @@ pub struct SettingsState {
 }
 
 #[derive(Debug, Clone)]
-pub struct TextInput {
+pub(crate) struct TextInput {
     pub buf: String,
     pub cursor: usize,
     pub purpose: TextPurpose,
@@ -29,7 +29,7 @@ pub struct TextInput {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum TextPurpose {
+pub(crate) enum TextPurpose {
     SaveProfile,
     /// Export the current chain to `<preset dir>/<name>.toml`.
     ExportProfile,
@@ -46,13 +46,13 @@ pub enum TextPurpose {
 }
 
 #[derive(Debug, Clone)]
-pub enum ConfirmAction {
+pub(crate) enum ConfirmAction {
     DeleteProfile(String),
     UnmapOutput,
 }
 
 #[derive(Debug, Clone)]
-pub struct SubPicker {
+pub(crate) struct SubPicker {
     pub profiles: Vec<String>,
     pub cursor: usize,
     /// None = map the currently active output; Some = route+map this specific sink.
@@ -60,7 +60,11 @@ pub struct SubPicker {
 }
 
 impl TextInput {
-    pub fn new(initial: impl Into<String>, purpose: TextPurpose, label: &'static str) -> Self {
+    pub(crate) fn new(
+        initial: impl Into<String>,
+        purpose: TextPurpose,
+        label: &'static str,
+    ) -> Self {
         let buf = initial.into();
         let cursor = buf.len();
         Self {
@@ -71,12 +75,12 @@ impl TextInput {
         }
     }
 
-    pub fn insert(&mut self, c: char) {
+    pub(crate) fn insert(&mut self, c: char) {
         self.buf.insert(self.cursor, c);
         self.cursor += c.len_utf8();
     }
 
-    pub fn backspace(&mut self) {
+    pub(crate) fn backspace(&mut self) {
         if self.cursor > 0 {
             let prev = self.buf[..self.cursor]
                 .char_indices()
@@ -87,7 +91,7 @@ impl TextInput {
         }
     }
 
-    pub fn cursor_left(&mut self) {
+    pub(crate) fn cursor_left(&mut self) {
         if self.cursor > 0 {
             self.cursor = self.buf[..self.cursor]
                 .char_indices()
@@ -96,7 +100,7 @@ impl TextInput {
         }
     }
 
-    pub fn cursor_right(&mut self) {
+    pub(crate) fn cursor_right(&mut self) {
         if self.cursor < self.buf.len() {
             self.cursor = self.buf[self.cursor..]
                 .char_indices()
@@ -107,7 +111,11 @@ impl TextInput {
 }
 
 impl SettingsState {
-    pub fn new(profiles: Vec<String>, mappings: Vec<(String, String)>, sinks: Vec<String>) -> Self {
+    pub(crate) const fn new(
+        profiles: Vec<String>,
+        mappings: Vec<(String, String)>,
+        sinks: Vec<String>,
+    ) -> Self {
         Self {
             tab: 0,
             cursor: 0,
@@ -120,7 +128,7 @@ impl SettingsState {
         }
     }
 
-    pub fn max_cursor(&self) -> usize {
+    pub(crate) fn max_cursor(&self) -> usize {
         match self.tab {
             0 => self.profiles.len().saturating_sub(1),
             1 => self.mappings.len().saturating_sub(1),

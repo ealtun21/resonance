@@ -1,7 +1,8 @@
-//! macOS environment control: CoreAudio devices via the `audiodev` helper,
+//! macOS environment control: `CoreAudio` devices via the `audiodev` helper,
 //! the daemon via launchd (the TCC grant belongs to the launchd-started
 //! process, not to a child of the agent).
 
+use crate::common::warn_if_failed;
 use anyhow::{Context, Result, ensure};
 use std::path::Path;
 use std::process::Command;
@@ -40,7 +41,7 @@ pub fn audiodev(dir: &Path, args: &[&str]) -> Result<String> {
     run(Command::new(dir.join("audiodev")).args(args))
 }
 
-/// Put both BlackHole devices at `rate` and make `input` the default output.
+/// Put both `BlackHole` devices at `rate` and make `input` the default output.
 pub fn set_devices(dir: &Path, input: &str, output: &str, rate: u32) -> Result<()> {
     for d in [input, output] {
         audiodev(dir, &["rate", d, &rate.to_string()])?;
@@ -50,12 +51,14 @@ pub fn set_devices(dir: &Path, input: &str, output: &str, rate: u32) -> Result<(
 }
 
 #[cfg(target_os = "macos")]
+#[expect(unsafe_code, reason = "getuid is libc FFI")]
 fn uid() -> String {
     // SAFETY: getuid has no preconditions.
     unsafe { getuid() }.to_string()
 }
 
 #[cfg(target_os = "macos")]
+#[expect(unsafe_code, reason = "getuid is libc FFI")]
 unsafe extern "C" {
     fn getuid() -> u32;
 }
@@ -72,6 +75,10 @@ fn target() -> String {
 
 /// Start the daemon through launchd and wait for its IPC socket.
 pub fn start_daemon() -> Result<()> {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "there is no old log to remove on the first start"
+    )]
     let _ = std::fs::remove_file(DAEMON_LOG);
     run(Command::new("launchctl").args(["kickstart", "-k", &target()]))?;
     let end = Instant::now() + Duration::from_secs(20);
@@ -87,9 +94,10 @@ pub fn start_daemon() -> Result<()> {
 }
 
 pub fn stop_daemon() {
-    let _ = Command::new("launchctl")
+    let asked = Command::new("launchctl")
         .args(["kill", "TERM", &target()])
         .status();
+    warn_if_failed("asking launchd to stop the daemon", asked);
     let end = Instant::now() + Duration::from_secs(10);
     while resonance_ipc::transport::is_reachable() && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(200));

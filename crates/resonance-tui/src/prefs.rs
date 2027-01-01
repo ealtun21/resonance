@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Prefs {
+pub(crate) struct Prefs {
     #[serde(default = "default_fps")]
     pub fps: u64,
     #[serde(default = "default_refresh_ms")]
@@ -42,10 +42,10 @@ pub struct Prefs {
     pub show_channels: bool,
 }
 
-fn default_fps() -> u64 {
+const fn default_fps() -> u64 {
     144
 }
-fn default_refresh_ms() -> u64 {
+const fn default_refresh_ms() -> u64 {
     // ~30 Hz. The daemon poll carries the meters and spectrum, which animate, so
     // this is effectively the perceived frame rate of the live readouts — not a
     // background-only refresh. 250 ms (4 Hz) made the meters/spectrum visibly
@@ -53,22 +53,22 @@ fn default_refresh_ms() -> u64 {
     // stays cheap (the snapshot round-trip is sub-millisecond on a local socket).
     33
 }
-fn default_confirm() -> bool {
+const fn default_confirm() -> bool {
     true
 }
-fn default_band_q() -> f64 {
+const fn default_band_q() -> f64 {
     1.4
 }
-fn default_band_type() -> BandType {
+const fn default_band_type() -> BandType {
     BandType::Peaking
 }
-fn default_show_spectrum() -> bool {
+const fn default_show_spectrum() -> bool {
     true
 }
-fn default_true() -> bool {
+const fn default_true() -> bool {
     true
 }
-fn default_false() -> bool {
+const fn default_false() -> bool {
     false
 }
 
@@ -94,17 +94,17 @@ impl Default for Prefs {
 }
 
 impl Prefs {
-    pub fn config_dir() -> PathBuf {
+    pub(crate) fn config_dir() -> PathBuf {
         // Defer to the shared platform-aware resolver: Linux → XDG, macOS →
         // ~/Library/Application Support/resonance, XDG vars honoured everywhere.
         resonance_ipc::paths::config_dir()
     }
 
-    pub fn path() -> PathBuf {
+    pub(crate) fn path() -> PathBuf {
         Self::config_dir().join("tui.toml")
     }
 
-    pub fn load() -> Self {
+    pub(crate) fn load() -> Self {
         let p = Self::path();
         std::fs::read_to_string(&p)
             .ok()
@@ -112,21 +112,27 @@ impl Prefs {
             .unwrap_or_default()
     }
 
-    pub fn save(&self) {
+    pub(crate) fn save(&self) {
         // Unit tests exercise the panel toggles (which persist prefs); they must
         // never write the user's real config, or one test's save would leak into
         // another `App::new()`/`Prefs::load()`.
-        #[cfg(test)]
-        let _ = self;
-        #[cfg(not(test))]
-        {
-            let p = Self::path();
-            if let Some(parent) = p.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            if let Ok(s) = toml::to_string(self) {
-                let _ = std::fs::write(p, s);
-            }
+        if cfg!(test) {
+            return;
+        }
+        let p = Self::path();
+        if let Some(parent) = p.parent() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a missing directory makes the write below fail, which is ignored for its own reason"
+            )]
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(s) = toml::to_string(self) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the preference still holds for this session; only remembering it is lost"
+            )]
+            let _ = std::fs::write(p, s);
         }
     }
 }

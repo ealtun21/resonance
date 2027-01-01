@@ -17,9 +17,13 @@ use resonance_preset::{
 use tracing::{error, info, warn};
 
 #[cfg(unix)]
-pub async fn run(state: SharedState) -> Result<()> {
+pub(crate) async fn run(state: SharedState) -> Result<()> {
     use tokio::net::UnixListener;
     let sock_path = crate::shutdown::socket_path();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "usually there is no stale socket; if one cannot be removed, bind fails below"
+    )]
     let _ = tokio::fs::remove_file(&sock_path).await;
 
     let listener = UnixListener::bind(&sock_path)?;
@@ -34,7 +38,7 @@ pub async fn run(state: SharedState) -> Result<()> {
 }
 
 #[cfg(windows)]
-pub async fn run(state: SharedState) -> Result<()> {
+pub(crate) async fn run(state: SharedState) -> Result<()> {
     use tokio::net::TcpListener;
     // Windows has no usable AF_UNIX in tokio; bind a loopback TCP socket on an
     // ephemeral port and advertise it via the port file so clients can dial it.
@@ -42,6 +46,10 @@ pub async fn run(state: SharedState) -> Result<()> {
     let port = listener.local_addr()?.port();
     let port_file = resonance_ipc::paths::port_file_path();
     if let Some(dir) = port_file.parent() {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the port file write below reports a missing directory"
+        )]
         let _ = tokio::fs::create_dir_all(dir).await;
     }
     tokio::fs::write(&port_file, port.to_string()).await?;
@@ -53,6 +61,10 @@ pub async fn run(state: SharedState) -> Result<()> {
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "only a latency hint; the connection works without it"
+                )]
                 let _ = stream.set_nodelay(true);
                 spawn_client(stream, state.clone());
             }
@@ -96,6 +108,10 @@ where
         }
         if is_shutdown {
             use tokio::io::AsyncWriteExt;
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the shutdown goes ahead even if the client is already gone"
+            )]
             let _ = writer.flush().await;
             info!("shutdown requested");
             state.publish_apo_bypass();
@@ -338,7 +354,7 @@ fn handle_set_dither(state: &SharedState, bits: Option<u32>) -> Response {
 /// thread; the RT thread only installs the finished kernel.
 async fn handle_set_convolution_ir(state: &SharedState, path: String) -> Response {
     let (channels, sample_rate) = {
-        let inner = state.0.lock().unwrap();
+        let inner = state.lock();
         // Live format, not the frozen shadow (see SharedState::rebuild_chain).
         let sr = inner
             .meters
@@ -397,7 +413,7 @@ fn handle_clear_convolution(state: &SharedState) -> Response {
 
 /// Bypass or re-arm the convolution stage without dropping the loaded IR.
 fn handle_set_convolution_enabled(state: &SharedState, enabled: bool) -> Response {
-    let loaded = state.0.lock().unwrap().chain.convolution.source().is_some();
+    let loaded = state.lock().chain.convolution.source().is_some();
     if !loaded {
         return Response::Error("no impulse response loaded — load a .wav IR first".to_string());
     }
@@ -411,7 +427,7 @@ fn handle_set_convolution_enabled(state: &SharedState, enabled: bool) -> Respons
 /// zeroed filter/effect state (see `Command::ResetAndExportChain`).
 fn handle_reset_and_export_chain(state: &SharedState, path: &str) -> Response {
     use resonance_apo::state::{ApoStateWriter, MAX_FILTERS};
-    let mut chain = state.0.lock().unwrap().chain.clone();
+    let mut chain = state.lock().chain.clone();
     if chain.filters.len() > MAX_FILTERS {
         return Response::Error(format!(
             "chain has {} bands; a snapshot holds at most {MAX_FILTERS}",
@@ -433,7 +449,7 @@ fn handle_reset_and_export_chain(state: &SharedState, path: &str) -> Response {
 /// while the rolling buffer is still filling; empty where the daemon owns no
 /// audio path (Windows — the APO does the DSP in audiodg).
 fn handle_capture_output(state: &SharedState, frames: u32) -> Response {
-    let inner = state.0.lock().unwrap();
+    let inner = state.lock();
     let want = (frames as usize).min(crate::state::CAPTURE_BUF);
     let have = inner.capture.len();
     let take = have.min(want);
@@ -472,7 +488,7 @@ async fn handle_load_preset(state: &SharedState, path: String) -> Response {
             // Chain-replacing commands are logged (issue #43): a surprising
             // chain state must be explainable from the daemon log alone.
             info!("preset loaded: {path}");
-            state.0.lock().unwrap().current_preset = Some(path);
+            state.lock().current_preset = Some(path);
             Response::Ok
         }
         Ok(Err(e)) => Response::Error(e),
@@ -497,7 +513,7 @@ fn handle_save_profile(state: &SharedState, name: &str) -> Response {
     match config::save_profile(name, &profile) {
         Ok(()) => {
             info!("profile saved: {name}");
-            state.0.lock().unwrap().current_preset = Some(config::stored_name(name));
+            state.lock().current_preset = Some(config::stored_name(name));
             Response::Ok
         }
         Err(e) => Response::Error(e),
@@ -533,7 +549,7 @@ fn handle_export_profile_named(name: &str, path: &str) -> Response {
 
 /// Map a profile to the active output device and apply it immediately.
 fn handle_map_output(state: &SharedState, profile: String) -> Response {
-    let Some(output) = state.0.lock().unwrap().active_output.clone() else {
+    let Some(output) = state.lock().active_output.clone() else {
         return Response::Error("no active output device detected yet".to_string());
     };
     if config::load_profile(&profile).is_err() {
@@ -545,7 +561,7 @@ fn handle_map_output(state: &SharedState, profile: String) -> Response {
         Ok(()) => {
             // Apply immediately so the mapping takes effect now.
             if load_profile(&profile, state).is_ok() {
-                state.0.lock().unwrap().mapped_profile = Some(profile);
+                state.lock().mapped_profile = Some(profile);
             }
             Response::Ok
         }
@@ -555,14 +571,14 @@ fn handle_map_output(state: &SharedState, profile: String) -> Response {
 
 /// Drop the mapping for the active output device.
 fn handle_unmap_output(state: &SharedState) -> Response {
-    let Some(output) = state.0.lock().unwrap().active_output.clone() else {
+    let Some(output) = state.lock().active_output.clone() else {
         return Response::Error("no active output device detected yet".to_string());
     };
     let mut maps = Mappings::load();
     maps.remove(&output);
     match maps.save() {
         Ok(()) => {
-            state.0.lock().unwrap().mapped_profile = None;
+            state.lock().mapped_profile = None;
             Response::Ok
         }
         Err(e) => Response::Error(e),
@@ -579,9 +595,9 @@ fn handle_map_output_for(state: &SharedState, node_name: &str, profile: &str) ->
     match maps.save() {
         Ok(()) => {
             // If this is the device we're feeding right now, apply it.
-            let is_active = state.0.lock().unwrap().active_output.as_deref() == Some(node_name);
+            let is_active = state.lock().active_output.as_deref() == Some(node_name);
             if is_active && load_profile(profile, state).is_ok() {
-                state.0.lock().unwrap().mapped_profile = Some(profile.to_owned());
+                state.lock().mapped_profile = Some(profile.to_owned());
             }
             Response::Ok
         }
@@ -596,7 +612,7 @@ fn handle_unmap_output_for(state: &SharedState, node_name: &str) -> Response {
     maps.remove(node_name);
     match maps.save() {
         Ok(()) => {
-            let mut inner = state.0.lock().unwrap();
+            let mut inner = state.lock();
             if inner.active_output.as_deref() == Some(node_name) {
                 inner.mapped_profile = None;
             }
@@ -621,7 +637,7 @@ fn handle_forget_sink(state: &SharedState, node_name: &str) -> Response {
     if let Err(e) = maps.save() {
         return Response::Error(e);
     }
-    let mut inner = state.0.lock().unwrap();
+    let mut inner = state.lock();
     let present: std::collections::HashSet<String> =
         inner.available_sinks.iter().cloned().collect();
     // Drop the description only if the device isn't currently present.
@@ -652,6 +668,10 @@ fn handle_set_band(state: &SharedState, index: usize, freq: f64, gain_db: f64, q
             // slope + scope on every live edit and diverged from the RT chain.
             let sr = chain.sample_rate;
             if let Some(f) = chain.filters.get_mut(index) {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the RT thread fails the same way, so the shadow stays in step with it"
+                )]
                 let _ = f.update(f.filter_type, freq, gain_db, q, sr);
             }
         },
@@ -724,6 +744,10 @@ fn handle_set_band_type(state: &SharedState, index: usize, band_type: BandType) 
             // are dropped by `update` itself when the type leaves Peaking.
             let sr = chain.sample_rate;
             if let Some(f) = chain.filters.get_mut(index) {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the RT thread fails the same way, so the shadow stays in step with it"
+                )]
                 let _ = f.update(band_type.into(), f.freq, f.gain_db, f.q, sr);
             }
         },
@@ -741,6 +765,10 @@ fn handle_set_band_slope(state: &SharedState, index: usize, slope_db_oct: u8) ->
         move |chain| {
             let sr = chain.sample_rate;
             if let Some(f) = chain.filters.get_mut(index) {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the RT thread fails the same way, so the shadow stays in step with it"
+                )]
                 let _ = f.set_slope(slope_db_oct, sr);
             }
         },
@@ -791,7 +819,7 @@ fn handle_set_band_audition(
 ) -> Response {
     let audition = match index {
         Some(i) => {
-            let n = state.0.lock().unwrap().chain.filters.len();
+            let n = state.lock().chain.filters.len();
             if i >= n {
                 return Response::Error(format!("band index {i} out of range (have {n})"));
             }
@@ -818,7 +846,7 @@ fn handle_set_band_audition(
 /// profile load (a stale index could otherwise mute or mis-target audio). No-op
 /// when nothing is auditioned, so the common path adds no RT traffic.
 fn clear_audition_if_active(state: &SharedState) {
-    let active = state.0.lock().unwrap().chain.audition.is_some();
+    let active = state.lock().chain.audition.is_some();
     if active {
         state.send(AudioCommand::SetBandAudition(None), |chain| {
             chain.set_audition(None);
@@ -832,7 +860,7 @@ fn clear_audition_if_active(state: &SharedState) {
 fn re_render_eq_fir(state: &SharedState) {
     use resonance_dsp::chain::PhaseMode;
     let engine = {
-        let inner = state.0.lock().unwrap();
+        let inner = state.lock();
         if inner.chain.phase_mode != PhaseMode::Linear {
             return;
         }
@@ -870,7 +898,7 @@ fn handle_set_band_dynamics(
     dynamics: Option<resonance_ipc::BandDynamics>,
 ) -> Response {
     {
-        let inner = state.0.lock().unwrap();
+        let inner = state.lock();
         let Some(f) = inner.chain.filters.get(index) else {
             let nbands = inner.chain.filters.len();
             return Response::Error(format!("no band at index {index} (have {nbands})"));
@@ -888,6 +916,10 @@ fn handle_set_band_dynamics(
         move |chain| {
             let sr = chain.sample_rate;
             if let Some(f) = chain.filters.get_mut(index) {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the RT thread fails the same way, so the shadow stays in step with it"
+                )]
                 let _ = f.set_dynamics(dynamics.map(Into::into), sr);
             }
         },
@@ -912,7 +944,7 @@ fn handle_set_band_dynamics(
 /// Rejects an out-of-range band index rather than silently no-op'ing (mirrors
 /// `SwapChannels`' range check).
 fn handle_set_band_channels(state: &SharedState, index: usize, channels: ChannelMask) -> Response {
-    let nbands = state.0.lock().unwrap().chain.filters.len();
+    let nbands = state.lock().chain.filters.len();
     if index >= nbands {
         return Response::Error(format!("no band at index {index} (have {nbands})"));
     }
@@ -935,7 +967,7 @@ fn handle_set_band_channels(state: &SharedState, index: usize, channels: Channel
 /// RT thread so a mismatched matrix never misframes a buffer (up/downmix to a
 /// different width is a daemon-path feature).
 fn handle_set_channel_routing(state: &SharedState, matrix: &RoutingMatrix) -> Response {
-    let channels = state.0.lock().unwrap().chain.channels;
+    let channels = state.lock().chain.channels;
     match matrix.to_dsp() {
         Some(m) if m.in_ch() == channels && m.out_ch() == channels => {
             state.send(
@@ -956,7 +988,7 @@ fn handle_set_channel_routing(state: &SharedState, matrix: &RoutingMatrix) -> Re
 /// Swap two processing channels (square remap at the current channel count).
 /// Replaces any existing routing.
 fn handle_swap_channels(state: &SharedState, a: usize, b: usize) -> Response {
-    let channels = state.0.lock().unwrap().chain.channels;
+    let channels = state.lock().chain.channels;
     if !channel_indices_in_range(channels, a, b) {
         return Response::Error(format!(
             "channel index out of range (chain has {channels} channels)"
@@ -991,12 +1023,12 @@ fn handle_set_output_target(state: &SharedState, node_name: String) -> Response 
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let route_tx = state.0.lock().unwrap().route_tx.clone();
+        let route_tx = state.lock().route_tx.clone();
         if route_tx.send(node_name.clone()).is_err() {
             warn!("audio thread unavailable; output route '{node_name}' not applied live");
         }
     }
-    state.0.lock().unwrap().preferred_output = Some(node_name);
+    state.lock().preferred_output = Some(node_name);
     Response::Ok
 }
 
@@ -1007,12 +1039,12 @@ fn handle_set_output_target(state: &SharedState, node_name: String) -> Response 
 fn handle_follow_system_output(state: &SharedState) -> Response {
     #[cfg(not(target_os = "windows"))]
     {
-        let route_tx = state.0.lock().unwrap().route_tx.clone();
+        let route_tx = state.lock().route_tx.clone();
         if route_tx.send(String::new()).is_err() {
             warn!("audio thread unavailable; system-default follow not applied live");
         }
     }
-    state.0.lock().unwrap().preferred_output = None;
+    state.lock().preferred_output = None;
     Response::Ok
 }
 
@@ -1050,7 +1082,7 @@ fn handle_apply_state(
 fn handle_reset(state: &SharedState) -> Response {
     state.rebuild_chain(flat_chain);
     info!("chain reset to defaults");
-    state.0.lock().unwrap().current_preset = None;
+    state.lock().current_preset = None;
     Response::Ok
 }
 
@@ -1073,13 +1105,20 @@ fn handle_export_profile(state: &SharedState, path: &str) -> Response {
 /// Capture the current state into an A/B comparison slot.
 fn handle_store_slot(state: &SharedState, slot: AbSlot) -> Response {
     let profile = Profile::from_state(&state.snapshot());
-    state.0.lock().unwrap().ab_slots[slot_index(slot)] = Some(profile);
+    if let Some(stored) = state.lock().ab_slots.get_mut(slot_index(slot)) {
+        *stored = Some(profile);
+    }
     Response::Ok
 }
 
 /// Recall a stored A/B slot, rebuilding the chain from it.
 fn handle_recall_slot(state: &SharedState, slot: AbSlot) -> Response {
-    let stored = state.0.lock().unwrap().ab_slots[slot_index(slot)].clone();
+    let stored = state
+        .lock()
+        .ab_slots
+        .get(slot_index(slot))
+        .cloned()
+        .flatten();
     match stored {
         Some(profile) => {
             apply_profile_chain(&profile, state);
@@ -1092,7 +1131,7 @@ fn handle_recall_slot(state: &SharedState, slot: AbSlot) -> Response {
 
 /// Whether both channel indices are valid for a chain of `channels` channels.
 /// Pure bounds check extracted so the swap range rule is unit-testable.
-fn channel_indices_in_range(channels: usize, a: usize, b: usize) -> bool {
+const fn channel_indices_in_range(channels: usize, a: usize, b: usize) -> bool {
     a < channels && b < channels
 }
 
@@ -1140,7 +1179,7 @@ fn flat_chain(channels: usize, sample_rate: f64) -> ProcessorChain {
     chain
 }
 
-fn slot_index(slot: AbSlot) -> usize {
+const fn slot_index(slot: AbSlot) -> usize {
     match slot {
         AbSlot::A => 0,
         AbSlot::B => 1,
@@ -1166,7 +1205,7 @@ fn export_apo_text(snap: &resonance_ipc::DaemonState) -> String {
     write_apo(snap.preamp_db, &bands, ir)
 }
 
-fn band_type_to_apo(t: BandType) -> ApoFilterType {
+const fn band_type_to_apo(t: BandType) -> ApoFilterType {
     match t {
         BandType::Peaking => ApoFilterType::Peaking,
         BandType::LowShelf => ApoFilterType::LowShelf,
@@ -1266,7 +1305,7 @@ fn apply_preset(preset: &resonance_preset::model::Preset, state: &SharedState) {
 /// A missing/corrupt file degrades to a warning, never a failed apply.
 fn load_ir_reusing_live(state: &SharedState, path: &str) -> Option<std::sync::Arc<IrData>> {
     let live = {
-        let inner = state.0.lock().unwrap();
+        let inner = state.lock();
         inner
             .chain
             .convolution
@@ -1287,7 +1326,7 @@ fn load_ir_reusing_live(state: &SharedState, path: &str) -> Option<std::sync::Ar
 fn load_profile(name: &str, state: &SharedState) -> Result<(), String> {
     let profile = config::load_profile(name)?;
     apply_profile_chain(&profile, state);
-    state.0.lock().unwrap().current_preset = Some(config::stored_name(name));
+    state.lock().current_preset = Some(config::stored_name(name));
     Ok(())
 }
 
@@ -1321,6 +1360,10 @@ fn list_presets(dir: Option<&str>) -> Vec<String> {
     if let Some(d) = dir {
         list_dir_presets(std::path::Path::new(d))
     } else {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a preset directory that cannot be created simply lists no presets"
+        )]
         let _ = std::fs::create_dir_all(resonance_ipc::paths::user_preset_dir());
         // filename → full path; first writer wins (search dirs are user-first).
         let mut by_name = std::collections::BTreeMap::new();
@@ -1383,7 +1426,7 @@ where
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1509,7 +1552,7 @@ mod tests {
 
     // ── Convolution end-to-end (real WAV file → dispatch → chain) ──────────
 
-    fn test_state() -> (SharedState, rtrb::Consumer<AudioCommand>) {
+    pub(crate) fn test_state() -> (SharedState, rtrb::Consumer<AudioCommand>) {
         let (tx, rx) = rtrb::RingBuffer::new(16);
         let (route_tx, _route_rx) = std::sync::mpsc::channel();
         let (app_tx, _app_rx) = std::sync::mpsc::channel();
@@ -1602,7 +1645,7 @@ mod tests {
             );
         }
 
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[tokio::test]
@@ -1699,7 +1742,7 @@ mod tests {
             conv.taps
         );
 
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[tokio::test]
@@ -1750,7 +1793,7 @@ mod tests {
             );
         }
 
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[tokio::test]
@@ -1781,7 +1824,7 @@ mod tests {
         assert!(matches!(resp, Response::Ok));
         assert!(state.snapshot().convolution.is_none());
 
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[tokio::test]
@@ -1926,6 +1969,6 @@ mod tests {
         apply_profile_chain(&broken, &state);
         assert!(state.snapshot().convolution.is_none());
 
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
     }
 }

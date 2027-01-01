@@ -3,243 +3,522 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Resonance — system-wide equalizer & audio effects</title>
-<meta name="description" content="A system-wide parametric equalizer and audio-effects engine for Linux, macOS and Windows. GUI, TUI and CLI, with FxSound and EqualizerAPO preset support.">
-<meta property="og:title" content="Resonance">
-<meta property="og:description" content="System-wide equalizer & audio effects for Linux, macOS & Windows.">
-<meta property="og:image" content="media/banner.png">
+<title>Resonance: a system-wide equalizer for Linux, macOS and Windows</title>
+<meta name="description" content="Resonance is a free, open-source system-wide equalizer for Linux, macOS and Windows: a parametric EQ, effects, headphone correction and per-application volume, with a desktop app, a terminal UI and a command line.">
+<meta name="color-scheme" content="dark light">
 <meta property="og:type" content="website">
-<link rel="icon" href="media/banner.png">
+<meta property="og:title" content="Resonance">
+<meta property="og:description" content="A system-wide equalizer for Linux, macOS and Windows.">
+<meta property="og:url" content="https://ealtun21.github.io/resonance/">
+<meta property="og:image" content="https://ealtun21.github.io/resonance/media/banner.png">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Crect width='20' height='20' rx='4.5' fill='%23161826'/%3E%3Cpath d='M2.5 10c1.7 0 1.7-5 3.3-5s1.7 10 3.4 10 1.6-10 3.3-10 1.7 5 3.3 5h1.7' fill='none' stroke='%23d8a35c' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E">
 <style>
+/* Inter and JetBrains Mono are the desktop app's typefaces (SIL OFL 1.1, licences in media/fonts/). */
+@font-face{font-family:"Inter";font-weight:400;font-style:normal;font-display:swap;src:url(media/fonts/Inter-Regular.woff2) format("woff2")}
+@font-face{font-family:"Inter";font-weight:500;font-style:normal;font-display:swap;src:url(media/fonts/Inter-Medium.woff2) format("woff2")}
+@font-face{font-family:"JetBrains Mono";font-weight:400;font-style:normal;font-display:swap;src:url(media/fonts/JetBrainsMono-Regular.woff2) format("woff2")}
+
+/* Colours are the app's own: Nocturne (its default theme) in the dark, its Light theme otherwise.
+   The one accent is the app's "highlight" amber, kept for the response trace. */
+:root{
+  --bg:#161826; --surface:#232532; --text:#e9e9ed; --text-2:#b2b6ca; --muted:#9397ab;
+  --line:rgba(230,230,236,.16); --grid:rgba(230,230,236,.07);
+  --trace:#d8a35c; --trace-fill:rgba(216,163,92,.10); --press:#cfd3e5;
+  --sans:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;
+}
+@media (prefers-color-scheme:light){
   :root{
-    --bg:#0e0b16; --bg2:#15111f; --card:#181322; --border:#2a2340;
-    --text:#e9e6f2; --muted:#9a92b0; --dim:#6d6484;
-    --pur:#7c4dff; --pur2:#a98bff; --teal:#18e0d8; --teal2:#18b3ab;
-    --maxw:1120px;
+    --bg:#f2f5fc; --surface:#fcfdff; --text:#1d222b; --text-2:#575e6c; --muted:#626a79;
+    --line:rgba(31,31,44,.16); --grid:rgba(31,31,44,.07);
+    --trace:#b86a00; --trace-fill:rgba(184,106,0,.10); --press:#3d434d;
   }
-  *{box-sizing:border-box;}
-  html{scroll-behavior:smooth;}
-  body{
-    margin:0;background:var(--bg);color:var(--text);
-    font-family:"Montserrat",-apple-system,"Segoe UI",Roboto,Helvetica,Arial,"DejaVu Sans",sans-serif;
-    line-height:1.6;-webkit-font-smoothing:antialiased;
-  }
-  a{color:var(--teal);text-decoration:none;}
-  a:hover{text-decoration:underline;}
-  img{max-width:100%;height:auto;display:block;}
-  .wrap{max-width:var(--maxw);margin:0 auto;padding:0 20px;}
-  .grad{background:linear-gradient(100deg,var(--pur2),var(--pur) 45%,var(--teal));
-    -webkit-background-clip:text;background-clip:text;color:transparent;}
+}
 
-  /* nav */
-  header.nav{position:sticky;top:0;z-index:20;backdrop-filter:blur(10px);
-    background:rgba(14,11,22,.72);border-bottom:1px solid var(--border);}
-  .nav .wrap{display:flex;align-items:center;gap:18px;height:60px;}
-  .brand{display:flex;align-items:center;gap:10px;font-weight:800;letter-spacing:-.3px;font-size:19px;}
-  .brand .dot{width:26px;height:26px;border-radius:7px;
-    background:linear-gradient(160deg,#2b2240,#15101f);border:1px solid #3a2f55;
-    display:grid;place-items:center;}
-  .brand .dot i{width:13px;height:9px;border-radius:2px;
-    background:linear-gradient(0deg,var(--pur),var(--teal));display:block;}
-  .nav nav{margin-left:auto;display:flex;gap:22px;align-items:center;}
-  .nav nav a{color:var(--muted);font-size:14.5px;font-weight:600;}
-  .nav nav a:hover{color:var(--text);text-decoration:none;}
-  .nav .gh{padding:8px 16px;border-radius:8px;border:1px solid var(--border);color:var(--text);}
-  .nav .gh:hover{border-color:var(--pur);}
-  @media(max-width:680px){.nav nav a.hideable{display:none;}}
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:400 1rem/1.6 var(--sans);
+  font-feature-settings:"calt","kern";-webkit-font-smoothing:antialiased}
+img,svg{display:block}
+img{max-width:100%;height:auto}
+h1,h2,h3,p,ul,ol,dl,dd,figure,pre,table{margin:0}
+ul,ol{padding:0;list-style:none}
+h1,h2,h3{font-weight:500}
+a{color:inherit;text-decoration:underline;text-decoration-color:var(--line);
+  text-decoration-thickness:1px;text-underline-offset:.22em;transition:text-decoration-color .15s}
+a:hover{text-decoration-color:currentColor}
+:focus-visible{outline:2px solid var(--trace);outline-offset:3px;border-radius:4px}
+code,kbd,pre,.num{font-family:var(--mono);font-size:.875em;font-feature-settings:"zero" 0}
+code{overflow-wrap:anywhere}
 
-  /* hero */
-  .hero{position:relative;overflow:hidden;padding:64px 0 40px;text-align:center;}
-  .hero::before{content:"";position:absolute;inset:-40% 0 auto 0;height:520px;
-    background:radial-gradient(60% 100% at 50% 0,rgba(124,77,255,.22),transparent 70%),
-               radial-gradient(50% 80% at 80% 10%,rgba(24,224,216,.14),transparent 70%);
-    pointer-events:none;}
-  .hero .wrap{position:relative;}
-  .hero img.banner{max-width:640px;margin:0 auto 6px;filter:drop-shadow(0 20px 60px rgba(0,0,0,.5));}
-  .tag{font-size:clamp(20px,3.4vw,30px);font-weight:700;margin:14px 0 6px;letter-spacing:-.5px;}
-  .sub{color:var(--muted);font-size:clamp(15px,2vw,18px);max-width:680px;margin:0 auto 26px;}
-  .cta{display:flex;gap:14px;justify-content:center;flex-wrap:wrap;margin-bottom:14px;}
-  .btn{display:inline-flex;align-items:center;gap:8px;padding:12px 22px;border-radius:10px;
-    font-weight:700;font-size:15px;transition:transform .1s ease,box-shadow .2s ease;}
-  .btn:hover{text-decoration:none;transform:translateY(-1px);}
-  .btn.primary{background:linear-gradient(100deg,var(--pur),var(--teal2));color:#fff;
-    box-shadow:0 8px 24px rgba(124,77,255,.35);}
-  .btn.ghost{background:var(--card);color:var(--text);border:1px solid var(--border);}
-  .btn.ghost:hover{border-color:var(--pur);}
-  .platforms{color:var(--dim);font-size:13.5px;font-weight:600;letter-spacing:.3px;margin-top:6px;}
-  .shot{margin-top:38px;border-radius:14px;overflow:hidden;border:1px solid var(--border);
-    box-shadow:0 30px 80px rgba(0,0,0,.55);}
+.wrap{max-width:1168px;margin-inline:auto;padding-inline:24px}
+.skip{position:absolute;left:24px;top:-48px;padding:8px 12px;background:var(--text);color:var(--bg);border-radius:8px;text-decoration:none}
+.skip:focus{top:12px}
 
-  section{padding:56px 0;}
-  h2{font-size:clamp(24px,3.6vw,34px);font-weight:800;letter-spacing:-.5px;margin:0 0 6px;text-align:center;}
-  .lead{color:var(--muted);text-align:center;max-width:640px;margin:0 auto 36px;}
+/* header */
+.top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 24px;padding-block:20px}
+.brand{display:inline-flex;align-items:center;gap:10px;font-weight:500;font-size:1.0625rem;text-decoration:none}
+.brand svg{color:var(--trace)}
+.top nav ul{display:flex;gap:4px 24px;flex-wrap:wrap}
+.top nav a{display:inline-block;padding-block:6px;font-size:.9375rem;color:var(--text-2);text-decoration:none}
+.top nav a:hover{color:var(--text)}
 
-  /* features */
-  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:16px;}
-  .feat{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:22px;}
-  .feat:hover{border-color:#3a2f55;}
-  .feat .ic{font-size:22px;margin-bottom:10px;}
-  .feat h3{margin:0 0 6px;font-size:16.5px;font-weight:700;}
-  .feat p{margin:0;color:var(--muted);font-size:14.5px;}
+/* hero */
+.hero{padding-block:64px 80px}
+.hero h1{max-width:15em;font-size:clamp(2.125rem,1.3rem + 3.4vw,3.5rem);line-height:1.07;letter-spacing:-.022em;text-wrap:balance}
+.lede{max-width:37em;margin-top:24px;font-size:1.125rem;line-height:1.6;color:var(--text-2)}
+.actions{display:flex;flex-wrap:wrap;align-items:center;gap:12px 24px;margin-top:32px}
+.button{display:inline-flex;align-items:center;height:44px;padding-inline:20px;border-radius:8px;
+  background:var(--text);color:var(--bg);font-weight:500;text-decoration:none;transition:background-color .15s}
+.button:hover{background:var(--press)}
+.note{margin-top:16px;font-size:.875rem;color:var(--muted)}
 
-  /* screenshots */
-  .shots-alt{background:var(--bg2);}
-  .figrow{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start;margin-top:22px;}
-  @media(max-width:760px){.figrow{grid-template-columns:1fr;}}
-  figure{margin:0;}
-  figure img{border-radius:12px;border:1px solid var(--border);box-shadow:0 16px 40px rgba(0,0,0,.4);}
-  figcaption{color:var(--muted);font-size:13.5px;margin-top:10px;text-align:center;}
-  .tray-row{display:flex;gap:24px;align-items:center;flex-wrap:wrap;justify-content:center;margin-top:22px;}
-  .tray-row .txt{max-width:360px;color:var(--muted);}
-  .themegrid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:22px;}
-  @media(max-width:760px){.themegrid{grid-template-columns:repeat(2,1fr);}}
-  .themegrid figcaption{font-size:12.5px;}
+/* the response plot: SVG lines stretch with the box, labels and points stay HTML so they keep their size */
+.response{margin-top:64px}
+.plot{position:relative;height:clamp(200px,26vw,304px);border-block:1px solid var(--line)}
+.plot svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.plot path{fill:none;vector-effect:non-scaling-stroke}
+.plot .minor{stroke:var(--grid)}
+.plot .major{stroke:var(--line)}
+.plot .area{fill:var(--trace-fill)}
+.plot .trace{stroke:var(--trace);stroke-width:2;stroke-linejoin:round}
+.plot .tick{position:absolute;font:400 .6875rem/1 var(--mono);color:var(--muted);white-space:nowrap}
+.plot .db{left:8px;transform:translateY(calc(-100% - 4px))}
+.plot .db.edge{transform:translateY(8px)}
+.plot .hz{bottom:8px;transform:translateX(-50%)}
+.plot .hz.first{transform:none;margin-left:8px}
+.plot .hz.last{transform:translateX(-100%);margin-left:-8px}
+.plot .node{position:absolute;width:11px;height:11px;margin:-5.5px 0 0 -5.5px;border-radius:50%;
+  background:var(--trace);box-shadow:0 0 0 3px var(--bg)}
+.plot .node b{position:absolute;left:50%;bottom:calc(100% + 8px);transform:translateX(-50%);
+  font:400 .6875rem/1 var(--mono);color:var(--text-2)}
+.plot .node.cut b{bottom:auto;top:calc(100% + 8px)}
+.plot .node.beside b{bottom:auto;top:50%;left:calc(100% + 8px);transform:translateY(-50%)}
+.sweep{animation:sweep 1.2s cubic-bezier(.4,0,.2,1) both}
+@keyframes sweep{from{clip-path:inset(-20px 100% -20px 0)}to{clip-path:inset(-20px 0 -20px 0)}}
+.response figcaption{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:24px 64px;align-items:start;margin-top:24px}
+.response figcaption p{max-width:34em;font-size:.9375rem;color:var(--text-2)}
+.bands{border-collapse:collapse;font-size:.875rem}
+.bands th{padding:0 0 8px 24px;font-weight:400;color:var(--muted);text-align:right}
+.bands td{padding:2px 0 2px 24px;text-align:right;white-space:nowrap}
+.bands th:first-child,.bands td:first-child{padding-left:0}
+.bands th:nth-child(2),.bands td:nth-child(2){text-align:left}
+.bands td:first-child{color:var(--muted)}
 
-  /* install */
-  .instgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:20px;}
-  @media(max-width:820px){.instgrid{grid-template-columns:1fr;}}
-  .inst{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:20px;}
-  .inst h3{margin:0 0 12px;font-size:16px;display:flex;align-items:center;gap:8px;}
-  pre{background:#0b0912;border:1px solid var(--border);border-radius:9px;padding:12px 14px;
-    overflow-x:auto;font-size:13px;color:#d4cfe6;margin:0 0 10px;}
-  code{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;}
-  .inst p{margin:0;color:var(--muted);font-size:13.5px;}
-  .inst a{font-weight:600;}
+/* sections: heading in the margin, content beside it */
+.section{padding-block:80px;border-top:1px solid var(--line);scroll-margin-top:8px}
+.row{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));column-gap:32px;row-gap:24px}
+.section .wrap > * + *{margin-top:64px}
+.side{grid-column:span 4}
+.main{grid-column:span 8}
+.section h2{font-size:1.5rem;line-height:1.25;letter-spacing:-.012em}
+.section h3{font-size:1.0625rem;line-height:1.4}
+.side p{margin-top:8px;font-size:.9375rem;color:var(--text-2)}
+.main > p{max-width:38em;color:var(--text-2)}
+.main > p + p,.main > pre + p,.main > p + pre,.main > pre + pre{margin-top:16px}
+.main > p.lead{color:var(--text);font-size:1.0625rem}
 
-  footer{border-top:1px solid var(--border);padding:34px 0;color:var(--dim);font-size:14px;}
-  footer .wrap{display:flex;gap:18px;flex-wrap:wrap;align-items:center;justify-content:space-between;}
-  footer a{color:var(--muted);font-weight:600;}
-  .flinks{display:flex;gap:20px;flex-wrap:wrap;}
+.shot a{display:block;border-radius:10px}
+.shot img{width:100%;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.shot figcaption,.pair figcaption{margin-top:12px;font-size:.875rem;color:var(--muted)}
+.pair{display:flex;gap:32px;align-items:flex-start}
+.pair .shot:first-child{flex:1.1667 1 0}
+.pair .shot:last-child{flex:.9038 1 0}
+
+pre{padding:12px 16px;border:1px solid var(--line);border-radius:8px;background:var(--surface);
+  font-size:.8125rem;line-height:1.7;overflow-x:auto;white-space:pre}
+pre code{font-size:inherit}
+pre.cmd{user-select:all;white-space:pre-wrap;overflow-wrap:anywhere}
+
+.cmds{display:grid;grid-template-columns:auto minmax(0,1fr);border-bottom:1px solid var(--line)}
+.cmds dt,.cmds dd{padding-block:12px;border-top:1px solid var(--line)}
+.cmds dt{padding-right:32px;white-space:nowrap}
+.cmds dd{color:var(--text-2);font-size:.9375rem}
+
+.tray{display:flex;gap:32px;align-items:flex-start}
+.tray img{flex:none;width:246px;border:1px solid var(--line);border-radius:8px}
+
+/* the detail list */
+.specs{display:grid;grid-template-columns:11rem minmax(0,1fr);border-bottom:1px solid var(--line)}
+.specs dt,.specs dd{padding-block:16px;border-top:1px solid var(--line)}
+.specs dt{font-weight:500;padding-right:24px}
+.specs dd{color:var(--text-2);max-width:40em}
+
+.steps{counter-reset:step}
+.steps li{position:relative;padding-left:44px;color:var(--text-2);max-width:40em}
+.steps li + li{margin-top:20px}
+.steps li::before{counter-increment:step;content:counter(step);position:absolute;left:0;top:.05em;
+  font:400 .875rem/1.6 var(--mono);color:var(--muted)}
+.steps strong{font-weight:500;color:var(--text)}
+
+.docs li{padding-block:12px;border-top:1px solid var(--line);color:var(--text-2)}
+.docs li:last-child{border-bottom:1px solid var(--line)}
+.docs a{color:var(--text);font-weight:500}
+
+footer{border-top:1px solid var(--line);padding-block:40px 64px;font-size:.875rem;color:var(--muted)}
+footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:16px 48px}
+footer p{max-width:44em}
+footer ul{display:flex;flex-wrap:wrap;gap:8px 24px}
+
+@media (max-width:900px){
+  .row{grid-template-columns:minmax(0,1fr);row-gap:8px}
+  .row > .shot,.row > .tray{margin-top:16px}
+  .side,.main{grid-column:auto}
+  .hero{padding-block:40px 64px}
+  .response{margin-top:48px}
+  .response figcaption{grid-template-columns:minmax(0,1fr)}
+  .section{padding-block:64px}
+  .section .wrap > * + *{margin-top:48px}
+  .pair{flex-direction:column}
+  .pair .shot{flex:none;width:100%}
+  .specs,.cmds{grid-template-columns:minmax(0,1fr)}
+  .specs dt,.cmds dt{padding-bottom:0}
+  .specs dd,.cmds dd{border-top:0;padding-top:4px}
+}
+@media (max-width:560px){
+  .wrap{padding-inline:20px}
+  .plot .hz.opt{display:none}
+  .tray{flex-direction:column}
+  .bands{width:100%;font-size:.8125rem}
+  .bands th,.bands td{padding-left:8px}
+}
+@media (prefers-reduced-motion:reduce){
+  .sweep{animation:none}
+  *{transition:none !important}
+}
 </style>
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
 
-<header class="nav">
-  <div class="wrap">
-    <span class="brand"><span class="dot"><i></i></span>Resonance</span>
-    <nav>
-      <a class="hideable" href="#features">Features</a>
-      <a class="hideable" href="#screenshots">Screenshots</a>
-      <a class="hideable" href="#install">Install</a>
-      <a href="https://github.com/ealtun21/resonance/wiki">Docs</a>
-      <a class="gh" href="https://github.com/ealtun21/resonance">GitHub</a>
-    </nav>
-  </div>
+<header class="wrap top">
+  <a class="brand" href="./">
+    <svg width="22" height="22" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M1 10c2 0 2-6 4-6s2 12 4 12 2-12 4-12 2 6 4 6h2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    Resonance
+  </a>
+  <nav aria-label="Site">
+    <ul>
+      <li><a href="#install">Install</a></li>
+      <li><a href="https://github.com/ealtun21/resonance/wiki">Wiki</a></li>
+      <li><a href="https://github.com/ealtun21/resonance/releases">Releases</a></li>
+      <li><a href="https://github.com/ealtun21/resonance">GitHub</a></li>
+    </ul>
+  </nav>
 </header>
 
-<section class="hero">
-  <div class="wrap">
-    <img class="banner" src="media/banner.png" alt="Resonance">
-    <p class="tag">A <span class="grad">system-wide equalizer</span> for every OS.</p>
-    <p class="sub">Resonance routes your system audio through a high-precision DSP chain — a full
-      parametric EQ plus FxSound-style effects — and plays it back. One daemon, three front-ends.</p>
-    <div class="cta">
-      <a class="btn primary" href="#install">Install</a>
-      <a class="btn ghost" href="https://github.com/ealtun21/resonance">★ Star on GitHub</a>
-    </div>
-    <p class="platforms">Linux&nbsp;·&nbsp;macOS&nbsp;·&nbsp;Windows&nbsp;&nbsp;—&nbsp;&nbsp;GUI&nbsp;·&nbsp;TUI&nbsp;·&nbsp;CLI</p>
-    <div class="shot"><img src="media/gui-breeze.png" alt="Resonance desktop GUI"></div>
+<main id="main">
+
+<div class="wrap hero">
+  <h1>An equalizer for everything your computer plays</h1>
+  <p class="lede">Resonance runs in the background on Linux, macOS and Windows. It puts a parametric equalizer and a set of effects between your applications and your speakers or headphones, and you control it from a desktop app, a terminal UI or the command line.</p>
+  <div class="actions">
+    <a class="button" href="#install">Install</a>
+    <a href="https://github.com/ealtun21/resonance">Source on GitHub</a>
   </div>
-</section>
+  <p class="note">Free software, GPL-3.0-or-later</p>
 
-<section id="features">
-  <div class="wrap">
-    <h2>Everything an EQ should be</h2>
-    <p class="lead">Precise, cross-platform, and built for preset interop — the tonal heavy lifting
-      done right.</p>
-    <div class="grid">
-      <div class="feat"><div class="ic">🎛️</div><h3>Parametric EQ</h3><p>Unlimited bands, 14 biquad
-        filter types, per-band slope (12/24/48 dB/oct) and Stereo/Mid/Side scope.</p></div>
-      <div class="feat"><div class="ic">✨</div><h3>FxSound effects</h3><p>Fidelity, Ambience,
-        Surround, Dynamic Boost and Bass — tuned to sound like FxSound.</p></div>
-      <div class="feat"><div class="ic">📈</div><h3>Reference & Auto-EQ</h3><p>Overlay a target and a
-        real measurement, stay inside preference bounds, or one-click Auto-EQ. squig.link built in.</p></div>
-      <div class="feat"><div class="ic">🧪</div><h3>Advanced DSP</h3><p>Dynamic EQ, linear-phase EQ,
-        crossfeed, ISO&nbsp;226 loudness, convolution/IR loader and dithering.</p></div>
-      <div class="feat"><div class="ic">🎚️</div><h3>Per-app & per-output</h3><p>Independent volume/mute
-        per application and per output sink, synced with the system mixer.</p></div>
-      <div class="feat"><div class="ic">🔀</div><h3>N-channel + routing</h3><p>Per-channel EQ and an
-        N×N routing matrix — not just stereo.</p></div>
-      <div class="feat"><div class="ic">🖥️</div><h3>Three clients</h3><p>A desktop GUI, a terminal
-        TUI, and a scriptable CLI — plus an optional system tray.</p></div>
-      <div class="feat"><div class="ic">🧩</div><h3>Preset interop</h3><p>FxSound <code>.fac</code>,
-        EqualizerAPO <code>.txt</code>, REW imports, AutoEq downloads and <code>.toml</code> metadata.</p></div>
+  <!-- The trace is computed, not drawn: the five bands in the table through the engine's biquad
+       formulas (crates/resonance-dsp/src/filter.rs) at 48 kHz. x is log 20 Hz..20 kHz, y is +12..-12 dB. -->
+  <figure class="response">
+    <div class="plot" role="img" aria-label="Frequency response from 20 hertz to 20 kilohertz of the five bands listed below. It starts at plus 4.4 decibels, dips to minus 7.6 at 280 hertz, rises to plus 2.8 at 1 kilohertz and ends at plus 5.8.">
+      <svg viewBox="0 0 1000 480" preserveAspectRatio="none" aria-hidden="true">
+        <path class="minor" d="M58.7 0V480M100.3 0V480M132.6 0V480M159.0 0V480M181.4 0V480M200.7 0V480M217.7 0V480M333.3 0V480M392.0 0V480M433.7 0V480M466.0 0V480M492.4 0V480M514.7 0V480M534.0 0V480M551.1 0V480M666.7 0V480M725.4 0V480M767.0 0V480M799.3 0V480M825.7 0V480M848.0 0V480M867.4 0V480M884.4 0V480"/>
+        <path class="major" d="M233.0 0V480M566.3 0V480M899.7 0V480M0 120H1000M0 360H1000M0 240H1000"/>
+        <g class="sweep">
+          <path class="area" d="M0.0 152.3 L6.2 152.7 L12.5 153.0 L18.8 153.5 L25.0 154.0 L31.2 154.5 L37.5 155.2 L43.8 156.0 L50.0 156.8 L56.2 157.9 L62.5 159.0 L68.8 160.4 L75.0 161.9 L81.2 163.6 L87.5 165.6 L93.8 167.9 L100.0 170.4 L106.2 173.2 L112.5 176.3 L118.8 179.8 L125.0 183.5 L131.2 187.6 L137.5 192.0 L143.8 196.6 L150.0 201.5 L156.2 206.6 L162.5 211.9 L168.8 217.4 L175.0 222.9 L181.2 228.6 L187.5 234.3 L193.8 240.1 L200.0 246.0 L206.2 251.9 L212.5 257.9 L218.8 263.8 L225.0 269.8 L231.2 275.5 L237.5 281.0 L243.8 286.1 L250.0 290.6 L256.2 294.3 L262.5 297.2 L268.8 299.4 L275.0 301.0 L281.2 302.2 L287.5 303.4 L293.8 304.7 L300.0 306.5 L306.2 309.0 L312.5 312.2 L318.8 316.5 L325.0 321.8 L331.2 328.3 L337.5 335.9 L343.8 344.8 L350.0 354.5 L356.2 364.8 L362.5 375.0 L368.8 383.8 L375.0 389.8 L381.2 391.8 L387.5 389.1 L393.8 382.0 L400.0 371.8 L406.2 359.8 L412.5 347.3 L418.8 335.0 L425.0 323.4 L431.2 312.8 L437.5 303.1 L443.8 294.3 L450.0 286.4 L456.2 279.2 L462.5 272.6 L468.8 266.5 L475.0 260.7 L481.2 255.2 L487.5 249.9 L493.8 244.7 L500.0 239.4 L506.2 234.0 L512.5 228.5 L518.8 222.6 L525.0 216.5 L531.2 210.2 L537.5 203.8 L543.8 197.6 L550.0 192.0 L556.2 187.5 L562.5 184.6 L568.8 183.6 L575.0 184.6 L581.2 187.3 L587.5 191.2 L593.8 195.7 L600.0 200.4 L606.2 205.0 L612.5 209.2 L618.8 213.0 L625.0 216.4 L631.2 219.4 L637.5 221.9 L643.8 224.2 L650.0 226.1 L656.2 227.7 L662.5 229.1 L668.8 230.3 L675.0 231.4 L681.2 232.3 L687.5 233.1 L693.8 233.7 L700.0 234.3 L706.2 234.7 L712.5 235.1 L718.8 235.4 L725.0 235.7 L731.2 235.9 L737.5 235.9 L743.8 236.0 L750.0 235.9 L756.2 235.8 L762.5 235.5 L768.8 235.2 L775.0 234.7 L781.2 234.1 L787.5 233.4 L793.8 232.5 L800.0 231.3 L806.2 230.0 L812.5 228.4 L818.8 226.4 L825.0 224.2 L831.2 221.6 L837.5 218.5 L843.8 215.0 L850.0 211.1 L856.2 206.7 L862.5 201.8 L868.8 196.5 L875.0 190.8 L881.2 184.8 L887.5 178.7 L893.8 172.4 L900.0 166.2 L906.2 160.2 L912.5 154.5 L918.8 149.2 L925.0 144.5 L931.2 140.3 L937.5 136.6 L943.8 133.6 L950.0 131.1 L956.2 129.1 L962.5 127.5 L968.8 126.3 L975.0 125.5 L981.2 124.9 L987.5 124.5 L993.8 124.2 L1000.0 124.1 L1000.0 240.0 L0.0 240.0Z"/>
+          <path class="trace" d="M0.0 152.3 L6.2 152.7 L12.5 153.0 L18.8 153.5 L25.0 154.0 L31.2 154.5 L37.5 155.2 L43.8 156.0 L50.0 156.8 L56.2 157.9 L62.5 159.0 L68.8 160.4 L75.0 161.9 L81.2 163.6 L87.5 165.6 L93.8 167.9 L100.0 170.4 L106.2 173.2 L112.5 176.3 L118.8 179.8 L125.0 183.5 L131.2 187.6 L137.5 192.0 L143.8 196.6 L150.0 201.5 L156.2 206.6 L162.5 211.9 L168.8 217.4 L175.0 222.9 L181.2 228.6 L187.5 234.3 L193.8 240.1 L200.0 246.0 L206.2 251.9 L212.5 257.9 L218.8 263.8 L225.0 269.8 L231.2 275.5 L237.5 281.0 L243.8 286.1 L250.0 290.6 L256.2 294.3 L262.5 297.2 L268.8 299.4 L275.0 301.0 L281.2 302.2 L287.5 303.4 L293.8 304.7 L300.0 306.5 L306.2 309.0 L312.5 312.2 L318.8 316.5 L325.0 321.8 L331.2 328.3 L337.5 335.9 L343.8 344.8 L350.0 354.5 L356.2 364.8 L362.5 375.0 L368.8 383.8 L375.0 389.8 L381.2 391.8 L387.5 389.1 L393.8 382.0 L400.0 371.8 L406.2 359.8 L412.5 347.3 L418.8 335.0 L425.0 323.4 L431.2 312.8 L437.5 303.1 L443.8 294.3 L450.0 286.4 L456.2 279.2 L462.5 272.6 L468.8 266.5 L475.0 260.7 L481.2 255.2 L487.5 249.9 L493.8 244.7 L500.0 239.4 L506.2 234.0 L512.5 228.5 L518.8 222.6 L525.0 216.5 L531.2 210.2 L537.5 203.8 L543.8 197.6 L550.0 192.0 L556.2 187.5 L562.5 184.6 L568.8 183.6 L575.0 184.6 L581.2 187.3 L587.5 191.2 L593.8 195.7 L600.0 200.4 L606.2 205.0 L612.5 209.2 L618.8 213.0 L625.0 216.4 L631.2 219.4 L637.5 221.9 L643.8 224.2 L650.0 226.1 L656.2 227.7 L662.5 229.1 L668.8 230.3 L675.0 231.4 L681.2 232.3 L687.5 233.1 L693.8 233.7 L700.0 234.3 L706.2 234.7 L712.5 235.1 L718.8 235.4 L725.0 235.7 L731.2 235.9 L737.5 235.9 L743.8 236.0 L750.0 235.9 L756.2 235.8 L762.5 235.5 L768.8 235.2 L775.0 234.7 L781.2 234.1 L787.5 233.4 L793.8 232.5 L800.0 231.3 L806.2 230.0 L812.5 228.4 L818.8 226.4 L825.0 224.2 L831.2 221.6 L837.5 218.5 L843.8 215.0 L850.0 211.1 L856.2 206.7 L862.5 201.8 L868.8 196.5 L875.0 190.8 L881.2 184.8 L887.5 178.7 L893.8 172.4 L900.0 166.2 L906.2 160.2 L912.5 154.5 L918.8 149.2 L925.0 144.5 L931.2 140.3 L937.5 136.6 L943.8 133.6 L950.0 131.1 L956.2 129.1 L962.5 127.5 L968.8 126.3 L975.0 125.5 L981.2 124.9 L987.5 124.5 L993.8 124.2 L1000.0 124.1"/>
+        </g>
+      </svg>
+      <span class="tick db edge" style="top:0">+12 dB</span>
+      <span class="tick db" style="top:25%">+6</span>
+      <span class="tick db" style="top:50%">0</span>
+      <span class="tick db" style="top:75%">&minus;6</span>
+      <span class="tick hz first" style="left:0">20 Hz</span>
+      <span class="tick hz opt" style="left:13.26%">50</span>
+      <span class="tick hz" style="left:23.3%">100</span>
+      <span class="tick hz opt" style="left:33.33%">200</span>
+      <span class="tick hz opt" style="left:46.6%">500</span>
+      <span class="tick hz" style="left:56.63%">1k</span>
+      <span class="tick hz opt" style="left:66.67%">2k</span>
+      <span class="tick hz opt" style="left:79.93%">5k</span>
+      <span class="tick hz opt" style="left:89.97%">10k</span>
+      <span class="tick hz last" style="left:100%">20k</span>
+      <i class="node beside" style="left:15.9%;top:31.25%"><b>1</b></i>
+      <i class="node cut" style="left:25.94%;top:58.75%"><b>2</b></i>
+      <i class="node cut" style="left:38.2%;top:80.83%"><b>3</b></i>
+      <i class="node" style="left:56.63%;top:36.67%"><b>4</b></i>
+      <i class="node" style="left:88.44%;top:25.83%"><b>5</b></i>
     </div>
-  </div>
-</section>
+    <figcaption>
+      <p>Five bands and the response they add up to, computed with the filter formulas the engine runs, at 48 kHz. Each point is one band at its frequency and gain. The line is what they do to the sound together.</p>
+      <table class="bands">
+        <thead><tr><th scope="col">Band</th><th scope="col">Type</th><th scope="col">Frequency</th><th scope="col">Gain</th><th scope="col">Q</th></tr></thead>
+        <tbody class="num">
+          <tr><td>1</td><td>low shelf</td><td>60 Hz</td><td>+4.5 dB</td><td>0.71</td></tr>
+          <tr><td>2</td><td>peak</td><td>120 Hz</td><td>&minus;2.1 dB</td><td>1.20</td></tr>
+          <tr><td>3</td><td>peak</td><td>280 Hz</td><td>&minus;7.4 dB</td><td>1.40</td></tr>
+          <tr><td>4</td><td>peak</td><td>1000 Hz</td><td>+3.2 dB</td><td>1.41</td></tr>
+          <tr><td>5</td><td>high shelf</td><td>9000 Hz</td><td>+5.8 dB</td><td>0.71</td></tr>
+        </tbody>
+      </table>
+    </figcaption>
+  </figure>
+</div>
 
-<section id="screenshots" class="shots-alt">
+<section class="section" id="app">
   <div class="wrap">
-    <h2>See it in action</h2>
-    <p class="lead">The desktop GUI, the terminal UI, the CLI, and the tray — all driving the same daemon.</p>
+    <div class="row">
+      <div class="side"><h2>The desktop app</h2></div>
+      <div class="main">
+        <p class="lead">Five pages: Equalize, Effects, Mixer, Presets and Setup. Two modes: Simple asks what you are listening on and does the tuning, Advanced hands you the bands.</p>
+        <p>It comes with ten themes. One follows your desktop's accent colour and its light or dark setting, one takes its colours from a matugen or pywal palette. The pictures here show four.</p>
+      </div>
+    </div>
 
-    <figure>
-      <img src="media/gui-reference.png" alt="Reference target and Auto-EQ overlay">
-      <figcaption>Reference target + measurement overlay with one-click Auto-EQ</figcaption>
+    <figure class="shot">
+      <a href="media/gui-reference.png"><img src="media/gui-reference.png" width="1600" height="1080" loading="lazy" decoding="async" alt="The Equalize page in Advanced mode: a frequency graph with six bands, the result for the left and right channel, a dashed target curve with shaded bounds around it, and the band controls below."></a>
+      <figcaption>Advanced mode in the default theme, with a headphone measurement and a target loaded. The two coloured lines are the result for the left and right channel, the dashed line is the target.</figcaption>
     </figure>
 
-    <div class="figrow">
-      <figure><img src="media/tui.png" alt="Resonance TUI"><figcaption>Terminal UI (ratatui)</figcaption></figure>
-      <figure><img src="media/cli.png" alt="resonance status in the CLI"><figcaption>Scriptable CLI</figcaption></figure>
+    <div class="row">
+      <div class="side"><h3>Advanced mode</h3></div>
+      <div class="main">
+        <p>Double-click the graph to add a band, drag it to set frequency and gain, right-drag for Q. Load a headphone or earphone measurement from squig.link or a file, choose a target (Diffuse Field, Harman, PEQdB or one of your own) and Auto-EQ fits the bands to it. A 60-second tour explains the graph.</p>
+        <p>Slopes, mid/side, dynamic bands and per-channel EQ stay hidden until you switch them on in Setup.</p>
+      </div>
     </div>
 
-    <div class="tray-row">
-      <img src="media/tray.png" alt="Resonance tray menu" width="230">
-      <p class="txt">An optional standalone <strong>system tray</strong> toggles power, swaps presets,
-        opens or quits a UI, and manages the daemon.</p>
+    <div class="row">
+      <div class="side">
+        <h3>Simple mode</h3>
+        <p>Type your headphone model and pick it from the list. Resonance fetches its measurement and tunes the sound to it.</p>
+        <p>Or tune by ear with eight tone sliders, from Rumble to Air. Or take the listening test: for about two minutes it switches between two tunings while your music plays, you pick the one you like, and the EQ is shaped to your taste.</p>
+      </div>
+      <figure class="main shot">
+        <a href="media/gui-light.png"><img src="media/gui-light.png" width="1600" height="1080" loading="lazy" decoding="async" alt="The Equalize page in Simple mode: the current curve, a search box for a headphone model, and a card that starts the listening test."></a>
+        <figcaption>Simple mode, Light theme</figcaption>
+      </figure>
     </div>
 
-    <h2 style="margin-top:52px;">Themes</h2>
-    <p class="lead">Several built-in themes, plus a matugen/pywal auto theme.</p>
-    <div class="themegrid">
-      <figure><img src="media/gui-gruvbox.png" alt="Gruvbox"><figcaption>Gruvbox</figcaption></figure>
-      <figure><img src="media/gui-nord.png" alt="Nord"><figcaption>Nord</figcaption></figure>
-      <figure><img src="media/gui-matrix.png" alt="Matrix"><figcaption>Matrix</figcaption></figure>
-      <figure><img src="media/gui-light.png" alt="Light"><figcaption>Light</figcaption></figure>
+    <div class="row">
+      <div class="side"><h3>Effects</h3></div>
+      <div class="main">
+        <p>Fidelity, Ambience, Surround, Dynamic Boost, Bass and Crossfeed, one slider each. Convolution and output dither appear on the same page once you switch them on in Setup.</p>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="side">
+        <h3>Mixer</h3>
+        <p>Volume and mute for each application and each output device. Changes made here show up in the system mixer, and the other way round.</p>
+        <p>Left and right swap and per-channel EQ are on the same page.</p>
+      </div>
+      <figure class="main shot">
+        <a href="media/gui-nord.png"><img src="media/gui-nord.png" width="1600" height="1080" loading="lazy" decoding="async" alt="The Mixer page: volume sliders for three applications and three outputs, input and output meters, channel options and the response of each channel."></a>
+        <figcaption>Mixer, Nord theme</figcaption>
+      </figure>
+    </div>
+
+    <div class="row">
+      <div class="side">
+        <h3>Presets and profiles</h3>
+        <p>A profile holds the equalizer, the effects and the preamp. Save as many as you like and compare two in the A and B slots.</p>
+        <p>Tie a profile to an output device and it loads when that device becomes active, so your headphones and your speakers each keep their own sound.</p>
+      </div>
+      <figure class="main shot">
+        <a href="media/gui-gruvbox.png"><img src="media/gui-gruvbox.png" width="1600" height="1080" loading="lazy" decoding="async" alt="The Presets page: a list of five saved profiles, import options, a preview of the selected curve, A/B compare, and a table that maps three devices to profiles."></a>
+        <figcaption>Presets, Gruvbox theme</figcaption>
+      </figure>
     </div>
   </div>
 </section>
 
-<section id="install">
+<section class="section" id="terminal">
   <div class="wrap">
-    <h2>Install</h2>
-    <p class="lead">Native on every platform — no virtual cables, no kernel drivers.</p>
-    <div class="instgrid">
-      <div class="inst">
-        <h3>🐧 Linux</h3>
-        <pre><code>curl -fsSL https://raw.githubusercontent.com/ealtun21/resonance/master/install.sh | bash</code></pre>
-        <p>PipeWire virtual sink. Handles immutable distros (SteamOS/Silverblue) and Arch
-          <code>PKGBUILD</code>. <a href="https://github.com/ealtun21/resonance/wiki/Installation#linux">Details →</a></p>
+    <div class="row">
+      <div class="side"><h2>In the terminal</h2></div>
+      <div class="main">
+        <p class="lead">The terminal UI and the command line talk to the same daemon as the desktop app. Use whichever you like, or several at once.</p>
       </div>
-      <div class="inst">
-        <h3>🍏 macOS</h3>
-        <pre><code>git clone https://github.com/ealtun21/resonance
-cd resonance
-contrib/macos/build-app.sh</code></pre>
-        <p>macOS 14.2+ Core Audio process tap — no BlackHole/kext.
-          <a href="https://github.com/ealtun21/resonance/wiki/Installation#macos">Details →</a></p>
+    </div>
+
+    <div class="pair">
+      <figure class="shot">
+        <a href="media/tui.png"><img src="media/tui.png" width="1400" height="1200" loading="lazy" decoding="async" alt="The terminal UI: the equalizer curve, a live spectrum, the band table with a gain bar per band, the effects and the volume of each application."></a>
+        <figcaption><code>resonance-tui</code>: the curve with bands you can drag, a live spectrum, the band table, effects, and application and output volume. Mouse and keyboard, undo and redo.</figcaption>
+      </figure>
+      <figure class="shot">
+        <a href="media/cli.png"><img src="media/cli.png" width="940" height="1040" loading="lazy" decoding="async" alt="Output of the status command: output device, profile, preamp, sample rate, levels, the effects and a table of ten bands."></a>
+        <figcaption><code>resonance status</code></figcaption>
+      </figure>
+    </div>
+
+    <div class="row">
+      <div class="side">
+        <h3>Command line</h3>
+        <p>One command per action, with shell completions for bash, zsh, fish, elvish and PowerShell. The <a href="https://github.com/ealtun21/resonance/wiki/Usage">usage page</a> lists all of them.</p>
       </div>
-      <div class="inst">
-        <h3>🪟 Windows</h3>
-        <pre><code>Download resonance-setup-x.y.z.exe
-from the Releases page &amp; run it.</code></pre>
-        <p>In-graph Audio Processing Object (APO). No virtual cable or driver.
-          <a href="https://github.com/ealtun21/resonance/wiki/Installation#windows">Details →</a></p>
+      <div class="main">
+        <dl class="cmds">
+          <dt><code>resonance status</code></dt><dd>power, profile, effects, bands and levels</dd>
+          <dt><code>resonance load preset.fac</code></dt><dd>load an FxSound <code>.fac</code> or EqualizerAPO <code>.txt</code></dd>
+          <dt><code>resonance autoeq &quot;HD 600&quot;</code></dt><dd>fetch a headphone correction from AutoEq</dd>
+          <dt><code>resonance set fidelity 70</code></dt><dd>set an effect, 0 to 100</dd>
+          <dt><code>resonance preamp -3.5</code></dt><dd>preamp gain in dB</dd>
+          <dt><code>resonance save night</code></dt><dd>keep the current sound as a profile</dd>
+          <dt><code>resonance map night</code></dt><dd>load that profile whenever this output is active</dd>
+        </dl>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="side">
+        <h3>Tray</h3>
+        <p>Optional, and a separate program: <code>resonance-tray</code>. It switches the power, picks a recent preset, opens the UI you chose, and starts or stops the daemon.</p>
+      </div>
+      <div class="main tray">
+        <img src="media/tray.png" width="246" height="181" loading="lazy" decoding="async" alt="The tray menu: Power, Presets, Open UI, Daemon, Tray autostart at login, Quit Resonance.">
       </div>
     </div>
   </div>
 </section>
+
+<section class="section" id="detail">
+  <div class="wrap">
+    <div class="row">
+      <div class="side"><h2>In detail</h2></div>
+      <div class="main">
+        <dl class="specs">
+          <dt>Equalizer</dt>
+          <dd>Parametric, with as many bands as you add. Fourteen filter types, among them peak, low and high shelf, low-pass, high-pass, band-pass, notch and all-pass. Shelves and pass filters at 12, 24 or 48 dB per octave. A band can act on the whole signal, on mid or side only, or on chosen channels.</dd>
+          <dt>Phase</dt>
+          <dd>Minimum phase by default, with no added latency. A linear-phase mode avoids phase rotation and adds about 171 ms at 48 kHz.</dd>
+          <dt>Dynamic bands</dt>
+          <dd>A peak band can change its gain with the level of the music in its range. Threshold, range, attack and release are yours to set.</dd>
+          <dt>Audition</dt>
+          <dd>Solo one band, or listen to only the frequency range it works on.</dd>
+          <dt>Effects</dt>
+          <dd>Fidelity, Ambience, Surround, Dynamic Boost and Bass, tuned to match FxSound so that its presets sound the same here. Headphone crossfeed. Convolution with a WAV impulse response, for room correction or HRTF. Output dither to 16, 20 or 24 bit.</dd>
+          <dt>Reference</dt>
+          <dd>A target curve, a measurement and the preference bounds around the target, all on the graph. Auto-EQ fits the bands to the target. Measurements come from squig.link or a file; <code>resonance autoeq</code> downloads ready-made corrections from the AutoEq project.</dd>
+          <dt>Mixer</dt>
+          <dd>Volume and mute per application and per output device, in step with the system mixer.</dd>
+          <dt>Profiles</dt>
+          <dd>Saved sounds, an A and a B slot to compare, and a profile per output device that loads when the device becomes active.</dd>
+          <dt>Formats</dt>
+          <dd>Reads FxSound <code>.fac</code> and EqualizerAPO <code>.txt</code>, including the filter lines Room EQ Wizard exports. Writes EqualizerAPO <code>.txt</code>.</dd>
+          <dt>Channels</dt>
+          <dd>Per-channel EQ and channel swap. More than two channels on Linux; stereo on macOS and Windows.</dd>
+          <dt>Engine</dt>
+          <dd>The equalizer and the effects work in 64-bit floating point. The audio thread does not allocate memory.</dd>
+        </dl>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="install">
+  <div class="wrap">
+    <div class="row">
+      <div class="side"><h2>Install</h2></div>
+      <div class="main">
+        <p class="lead">Resonance uses each system's own way into its audio, so there is no virtual cable and no kernel driver to install. The <a href="https://github.com/ealtun21/resonance/wiki/Installation">installation page</a> has every option.</p>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="side">
+        <h3>Linux</h3>
+        <p>PipeWire. Prebuilt for x86_64, glibc 2.39 or later.</p>
+      </div>
+      <div class="main">
+<pre class="cmd"><code>curl -fsSL https://raw.githubusercontent.com/ealtun21/resonance/master/install.sh | bash</code></pre>
+        <p>The <a href="https://github.com/ealtun21/resonance/blob/master/install.sh">script</a> downloads the latest release, checks its SHA-256 and installs the daemon and the clients. On Arch it builds a pacman package from those binaries, <code>resonance-eq-bin</code>, so pacman can remove it again. Elsewhere the binaries go to <code>/usr/local/bin</code>, or to <code>~/.local/bin</code> without sudo and on immutable systems such as SteamOS and Fedora Silverblue.</p>
+        <p>An RPM is attached to each <a href="https://github.com/ealtun21/resonance/releases">release</a>. The daemon adds a virtual output named Resonance EQ in front of your real device.</p>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="side">
+        <h3>macOS</h3>
+        <p>14.2 or later. Core Audio process tap.</p>
+      </div>
+      <div class="main">
+        <p>The same command works on a Mac. On Apple silicon it downloads <code>Resonance.app</code>; on Intel it builds it, which needs Xcode and Rust. To build it yourself from a checkout:</p>
+<pre class="cmd"><code>git clone https://github.com/ealtun21/resonance &amp;&amp; cd resonance
+contrib/macos/build-app.sh &amp;&amp; mv Resonance.app ~/Applications/</code></pre>
+        <p>Then allow Resonance under System Settings, Privacy &amp; Security, Screen Recording, and open it from Spotlight or Launchpad rather than from a terminal. macOS keeps system audio capture behind that permission; Resonance does not record the screen. Release builds are not signed with a developer certificate yet, so macOS asks for the permission again after an update.</p>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="side">
+        <h3>Windows</h3>
+        <p>10 (version 1703) or later. Audio Processing Object.</p>
+      </div>
+      <div class="main">
+        <p>Download <code>resonance-setup.exe</code> from the latest <a href="https://github.com/ealtun21/resonance/releases">release</a> and run it. It installs the daemon and the clients and attaches an Audio Processing Object to your playback device, so the processing runs inside the Windows audio engine.</p>
+        <p>The object is unsigned, so the installer sets the <code>DisableProtectedAudioDG</code> registry value to let it load. Some applications that play protected audio may go silent while it is active. Uninstalling from Windows Settings detaches it and restores the audio settings.</p>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="side">
+        <h3>From source</h3>
+        <p>Rust, pinned in <code>rust-toolchain.toml</code>.</p>
+      </div>
+      <div class="main">
+<pre class="cmd"><code>cargo build --release --all</code></pre>
+        <p>The packages to install first are in the <a href="https://github.com/ealtun21/resonance#building-from-source">README</a>. Inside a checkout, <code>./install.sh</code> builds and installs in one go; on Arch that makes the <code>resonance-eq</code> package.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="start">
+  <div class="wrap">
+    <div class="row">
+      <div class="side"><h2>First steps</h2></div>
+      <div class="main">
+        <ol class="steps">
+          <li><strong>Open Resonance</strong> from your application menu, or run <code>resonance-gui</code>. If the engine is not running, the window says so: press Start daemon, and tick the box to start it at login. From a terminal the same is <code>resonance daemon enable</code>.</li>
+          <li><strong>Tell it what you listen on.</strong> In Simple mode, type your headphone model and pick it from the list. For speakers, or a model that is not listed, use the tone sliders or the listening test.</li>
+          <li><strong>Keep the result.</strong> Save it as a profile on the Presets page and tie it to the output device, so it comes back whenever you use that device.</li>
+        </ol>
+      </div>
+    </div>
+
+  </div>
+</section>
+
+<section class="section" id="docs">
+  <div class="wrap">
+    <div class="row">
+      <div class="side"><h2>Documentation</h2></div>
+      <div class="main">
+        <ul class="docs">
+          <li><a href="https://github.com/ealtun21/resonance/wiki/Usage">Usage</a>: every command, the terminal UI, keyboard and mouse shortcuts</li>
+          <li><a href="https://github.com/ealtun21/resonance/wiki/Presets">Presets</a>: formats, profiles, AutoEq, squig.link</li>
+          <li><a href="https://github.com/ealtun21/resonance/wiki/Effects">Effects and DSP</a>: the signal chain and each effect</li>
+          <li><a href="https://github.com/ealtun21/resonance/wiki/Troubleshooting">Troubleshooting</a>: platform notes and the <code>resonance verify</code> tool</li>
+          <li><a href="https://github.com/ealtun21/resonance/blob/master/docs/ROADMAP.md">Roadmap</a>: what is planned</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+</main>
 
 <footer>
   <div class="wrap">
-    <span class="brand"><span class="dot"><i></i></span>Resonance</span>
-    <div class="flinks">
-      <a href="https://github.com/ealtun21/resonance">GitHub</a>
-      <a href="https://github.com/ealtun21/resonance/wiki">Wiki</a>
-      <a href="https://github.com/ealtun21/resonance/releases">Releases</a>
-      <a href="https://github.com/ealtun21/resonance/blob/master/docs/ROADMAP.md">Roadmap</a>
-      <a href="https://github.com/ealtun21/resonance/blob/master/LICENSE">GPL-3.0</a>
-    </div>
+    <p>Resonance is free software under the <a href="https://github.com/ealtun21/resonance/blob/master/LICENSE">GPL-3.0-or-later</a>. This page is set in Inter and JetBrains Mono, the typefaces of the app, under the SIL Open Font License (<a href="media/fonts/Inter-LICENSE.txt">Inter</a>, <a href="media/fonts/JetBrainsMono-LICENSE.txt">JetBrains Mono</a>).</p>
+    <ul>
+      <li><a href="https://github.com/ealtun21/resonance">GitHub</a></li>
+      <li><a href="https://github.com/ealtun21/resonance/wiki">Wiki</a></li>
+      <li><a href="https://github.com/ealtun21/resonance/releases">Releases</a></li>
+      <li><a href="https://github.com/ealtun21/resonance/issues">Issues</a></li>
+    </ul>
   </div>
 </footer>
 

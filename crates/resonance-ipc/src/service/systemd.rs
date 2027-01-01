@@ -10,9 +10,9 @@ use std::io;
 use std::path::PathBuf;
 use std::process::Command;
 
-pub const UNIT_NAME: &str = "resonanced.service";
+pub(super) const UNIT_NAME: &str = "resonanced.service";
 
-pub const UNAVAILABLE_MESSAGE: &str =
+pub(super) const UNAVAILABLE_MESSAGE: &str =
     "systemctl --user is not available — start the daemon by running `resonanced`";
 
 fn config_home() -> PathBuf {
@@ -25,7 +25,7 @@ fn config_home() -> PathBuf {
     PathBuf::from(home).join(".config")
 }
 
-pub fn unit_path() -> PathBuf {
+pub(super) fn unit_path() -> PathBuf {
     config_home().join("systemd").join("user").join(UNIT_NAME)
 }
 
@@ -53,7 +53,7 @@ fn unit_text() -> String {
     )
 }
 
-pub fn manager_available() -> bool {
+pub(super) fn manager_available() -> bool {
     Command::new("systemctl")
         .args(["--user", "--version"])
         .output()
@@ -78,19 +78,19 @@ fn check(out: &std::process::Output, what: &str) -> io::Result<()> {
     }
 }
 
-pub fn is_installed() -> bool {
+pub(super) fn is_installed() -> bool {
     unit_path().is_file()
 }
 
-pub fn is_active() -> bool {
+pub(super) fn is_active() -> bool {
     systemctl(&["is-active", "--quiet", UNIT_NAME]).is_ok_and(|o| o.status.success())
 }
 
-pub fn is_enabled() -> bool {
+pub(super) fn is_enabled() -> bool {
     systemctl(&["is-enabled", "--quiet", UNIT_NAME]).is_ok_and(|o| o.status.success())
 }
 
-pub fn install() -> io::Result<()> {
+pub(super) fn install() -> io::Result<()> {
     let path = unit_path();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -99,7 +99,11 @@ pub fn install() -> io::Result<()> {
     check(&systemctl(&["daemon-reload"])?, "daemon-reload")
 }
 
-pub fn uninstall() -> io::Result<()> {
+pub(super) fn uninstall() -> io::Result<()> {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best effort: an uninstall must still remove the unit when it was never enabled"
+    )]
     let _ = systemctl(&["disable", "--now", UNIT_NAME]);
     let path = unit_path();
     if path.exists() {
@@ -108,19 +112,19 @@ pub fn uninstall() -> io::Result<()> {
     check(&systemctl(&["daemon-reload"])?, "daemon-reload")
 }
 
-pub fn start() -> io::Result<()> {
+pub(super) fn start() -> io::Result<()> {
     check(&systemctl(&["start", UNIT_NAME])?, "start")
 }
 
-pub fn stop() -> io::Result<()> {
+pub(super) fn stop() -> io::Result<()> {
     check(&systemctl(&["stop", UNIT_NAME])?, "stop")
 }
 
-pub fn restart() -> io::Result<()> {
+pub(super) fn restart() -> io::Result<()> {
     check(&systemctl(&["restart", UNIT_NAME])?, "restart")
 }
 
-pub fn enable() -> io::Result<()> {
+pub(super) fn enable() -> io::Result<()> {
     // `systemctl enable` needs the unit file present; ensure it ourselves so
     // the facade doesn't have to pre-install.
     if !is_installed() {
@@ -129,6 +133,6 @@ pub fn enable() -> io::Result<()> {
     check(&systemctl(&["enable", "--now", UNIT_NAME])?, "enable")
 }
 
-pub fn disable() -> io::Result<()> {
+pub(super) fn disable() -> io::Result<()> {
     check(&systemctl(&["disable", "--now", UNIT_NAME])?, "disable")
 }

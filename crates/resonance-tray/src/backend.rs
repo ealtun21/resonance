@@ -15,7 +15,7 @@ mod linux;
 /// # Errors
 /// Returns an error if the tray backend cannot be created, or on an
 /// unsupported platform.
-pub fn run(
+pub(crate) fn run(
     init: MenuModel,
     updates: Receiver<MenuModel>,
     actions: Sender<MenuAction>,

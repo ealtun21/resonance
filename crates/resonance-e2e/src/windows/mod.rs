@@ -19,7 +19,7 @@ pub enum Endpoint {
 
 /// The endpoint that offers this format, if any.
 #[must_use]
-pub fn endpoint_for(channels: usize, rate: u32) -> Option<Endpoint> {
+pub const fn endpoint_for(channels: usize, rate: u32) -> Option<Endpoint> {
     match (channels, rate) {
         (2, 48_000) => Some(Endpoint::Hda),
         // Scream's rate table lacks 176.4 kHz; an unsupported DeviceFormat makes Windows

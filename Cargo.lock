@@ -808,15 +808,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "biquad"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8dee8f423f64504139bdc53d7fbe6a1cd8eff4f354be3652e7cf26385c9f1cb4"
-dependencies = [
- "num-traits",
-]
-
-[[package]]
 name = "bit-set"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6590,6 +6581,7 @@ dependencies = [
  "clap 4.6.1",
  "clap_complete",
  "cpal",
+ "embed-resource",
  "hound",
  "libc",
  "resonance-dsp",
@@ -6607,6 +6599,7 @@ version = "0.11.2"
 dependencies = [
  "anyhow",
  "cpal",
+ "embed-resource",
  "hound",
  "libc",
  "libspa",
@@ -6633,6 +6626,7 @@ dependencies = [
  "tracing-subscriber",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-registry",
  "windows-sys 0.59.0",
 ]
 
@@ -6641,7 +6635,6 @@ name = "resonance-dsp"
 version = "0.11.2"
 dependencies = [
  "approx",
- "biquad",
  "criterion 0.7.0",
  "rubato",
  "rustfft",
@@ -6672,6 +6665,7 @@ version = "0.11.2"
 dependencies = [
  "anyhow",
  "async-channel",
+ "embed-resource",
  "gpui",
  "gpui_platform",
  "hound",
@@ -6691,6 +6685,7 @@ dependencies = [
  "toml 1.1.2+spec-1.1.0",
  "unicode-segmentation",
  "ureq",
+ "windows-registry",
 ]
 
 [[package]]
@@ -6703,6 +6698,7 @@ dependencies = [
  "serde",
  "thiserror 2.0.18",
  "toml 1.1.2+spec-1.1.0",
+ "windows-registry",
  "windows-sys 0.59.0",
 ]
 
@@ -6731,6 +6727,7 @@ name = "resonance-tray"
 version = "0.11.2"
 dependencies = [
  "anyhow",
+ "embed-resource",
  "image",
  "ksni",
  "resonance-ipc",
@@ -6744,6 +6741,7 @@ version = "0.11.2"
 dependencies = [
  "anyhow",
  "crossterm",
+ "embed-resource",
  "hound",
  "ratatui",
  "resonance-autoeq",
@@ -6754,7 +6752,6 @@ dependencies = [
  "serde",
  "serde_json",
  "toml 1.1.2+spec-1.1.0",
- "tracing-subscriber",
 ]
 
 [[package]]

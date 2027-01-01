@@ -215,42 +215,39 @@ impl ProcessorChain {
             if fir_active && crate::linphase::is_linearizable(filter) {
                 continue;
             }
-            let frames = buf.len() / channels;
             match filter.scope {
                 BandScope::Stereo if filter.dynamics_active() => {
                     // Dynamic band: frame-major so the linked detector (mean of
                     // the masked channels) morphs the gain before the frame's
                     // channels are filtered.
-                    for frame in 0..frames {
-                        let base = frame * channels;
+                    for frame in buf.chunks_exact_mut(channels) {
                         let (mut sum, mut n) = (0.0, 0u32);
-                        for ch in 0..channels {
+                        for (ch, sample) in frame.iter().enumerate() {
                             if filter.mask.contains(ch) {
-                                sum += buf[base + ch];
+                                sum += sample;
                                 n += 1;
                             }
                         }
                         if n > 0 {
                             filter.dyn_detect(sum / f64::from(n));
                         }
-                        for ch in 0..channels {
+                        for (ch, sample) in frame.iter_mut().enumerate() {
                             if filter.mask.contains(ch) {
-                                buf[base + ch] = filter.process_channel(buf[base + ch], ch);
+                                *sample = filter.process_channel(*sample, ch);
                             }
                         }
                     }
                 }
                 BandScope::Stereo => {
-                    for frame in 0..frames {
-                        for ch in 0..channels {
+                    for frame in buf.chunks_exact_mut(channels) {
+                        for (ch, sample) in frame.iter_mut().enumerate() {
                             // Per-channel EQ: a band only touches the channels its
                             // mask selects; excluded channels pass through and
                             // their biquad state stays at rest. `ChannelMask::ALL`
                             // (the default) makes this a no-op branch — the global
                             // case.
                             if filter.mask.contains(ch) {
-                                let idx = frame * channels + ch;
-                                buf[idx] = filter.process_channel(buf[idx], ch);
+                                *sample = filter.process_channel(*sample, ch);
                             }
                         }
                     }
@@ -263,17 +260,17 @@ impl ProcessorChain {
                         // Mono has no side information: Mid processes the single
                         // channel; Side is a no-op.
                         if filter.scope == BandScope::Mid {
-                            for frame in 0..frames {
-                                let idx = frame * channels;
-                                buf[idx] = filter.dyn_process(buf[idx], 0);
+                            for sample in buf.iter_mut() {
+                                *sample = filter.dyn_process(*sample, 0);
                             }
                         }
                         continue;
                     }
-                    for frame in 0..frames {
-                        let il = frame * channels;
-                        let ir = il + 1;
-                        let (l, r) = (buf[il], buf[ir]);
+                    for frame in buf.chunks_exact_mut(channels) {
+                        let [left, right, ..] = frame else {
+                            continue;
+                        };
+                        let (l, r) = (*left, *right);
                         let m = f64::midpoint(l, r);
                         let s = (l - r) * 0.5;
                         // Mid uses biquad state slot 0, Side slot 1, so the two
@@ -285,8 +282,8 @@ impl ProcessorChain {
                         } else {
                             (m, filter.dyn_process(s, 1))
                         };
-                        buf[il] = m2 + s2;
-                        buf[ir] = m2 - s2;
+                        *left = m2 + s2;
+                        *right = m2 - s2;
                     }
                 }
             }
@@ -302,11 +299,9 @@ impl ProcessorChain {
             })
         ) {
             if let Some(f) = self.audition_filter.as_mut() {
-                let frames = buf.len() / channels;
-                for frame in 0..frames {
-                    for ch in 0..channels {
-                        let i = frame * channels + ch;
-                        buf[i] = f.process_channel(buf[i], ch);
+                for frame in buf.chunks_exact_mut(channels) {
+                    for (ch, sample) in frame.iter_mut().enumerate() {
+                        *sample = f.process_channel(*sample, ch);
                     }
                 }
             }
@@ -315,10 +310,9 @@ impl ProcessorChain {
         if fir_active {
             if self.fir_in_gain < 1.0 {
                 let step = 1.0 / (self.sample_rate * 0.008).max(1.0);
-                let frames = buf.len() / channels;
-                for frame in 0..frames {
+                for frame in buf.chunks_exact_mut(channels) {
                     self.fir_in_gain = (self.fir_in_gain + step).min(1.0);
-                    for s in &mut buf[frame * channels..(frame + 1) * channels] {
+                    for s in frame {
                         *s *= self.fir_in_gain;
                     }
                 }
@@ -329,8 +323,7 @@ impl ProcessorChain {
         // keeping the steady path bit-exact.
         if self.fir_fade != FirFade::Stable {
             let step = 1.0 / (self.sample_rate * 0.008).max(1.0);
-            let frames = buf.len() / channels;
-            for frame in 0..frames {
+            for frame in buf.chunks_exact_mut(channels) {
                 match self.fir_fade {
                     FirFade::Out => self.fir_gain = (self.fir_gain - step).max(0.0),
                     FirFade::In => {
@@ -341,7 +334,7 @@ impl ProcessorChain {
                     }
                     FirFade::Stable => {}
                 }
-                for s in &mut buf[frame * channels..(frame + 1) * channels] {
+                for s in frame {
                     *s *= self.fir_gain;
                 }
             }
@@ -360,7 +353,7 @@ impl ProcessorChain {
     }
 
     /// Set (or clear) the output dither target bit depth. `None` = off.
-    pub fn set_dither(&mut self, bits: Option<u32>) {
+    pub const fn set_dither(&mut self, bits: Option<u32>) {
         self.dither.set_bits(bits);
     }
 
@@ -387,7 +380,7 @@ impl ProcessorChain {
     /// inside [`ProcessorChain::process`]; leaving `Linear` drops the FIR
     /// kernel once it has faded out (re-entering requires a fresh render —
     /// the daemon/APO owns that).
-    pub fn set_phase_mode(&mut self, mode: PhaseMode) {
+    pub const fn set_phase_mode(&mut self, mode: PhaseMode) {
         self.phase_mode = mode;
     }
 
@@ -478,8 +471,10 @@ impl ProcessorChain {
     /// in place; effects are rebuilt at the new rate, carrying over intensity +
     /// enabled (their sample history resets, which is unavoidable on a rate
     /// change). No-op when the rate is unchanged.
-    // float_cmp: exact compare of stored rate vs incoming is the no-op guard.
-    #[allow(clippy::float_cmp)]
+    #[expect(
+        clippy::float_cmp,
+        reason = "an exact compare of the stored rate is the no-op guard"
+    )]
     pub fn rebind_sample_rate(&mut self, sample_rate: f64) {
         if self.sample_rate == sample_rate {
             return;
@@ -522,7 +517,7 @@ impl ProcessorChain {
             return;
         }
         self.channels = channels;
-        for f in &mut self.filters {
+        for f in self.filters.iter_mut().chain(&mut self.audition_filter) {
             f.set_channels(channels);
         }
         self.convolution.set_channels(channels);
@@ -555,7 +550,9 @@ impl ProcessorChain {
             Some(m) if !m.is_identity() => m.apply(processed, out),
             _ => {
                 let n = processed.len().min(out.len());
-                out[..n].copy_from_slice(&processed[..n]);
+                if let (Some(out), Some(processed)) = (out.get_mut(..n), processed.get(..n)) {
+                    out.copy_from_slice(processed);
+                }
             }
         }
     }
@@ -624,19 +621,19 @@ impl Default for ProcessorChainBuilder {
 
 impl ProcessorChainBuilder {
     #[must_use]
-    pub fn channels(mut self, n: usize) -> Self {
+    pub const fn channels(mut self, n: usize) -> Self {
         self.channels = n;
         self
     }
 
     #[must_use]
-    pub fn sample_rate(mut self, sr: f64) -> Self {
+    pub const fn sample_rate(mut self, sr: f64) -> Self {
         self.sample_rate = sr;
         self
     }
 
     #[must_use]
-    pub fn preamp_db(mut self, db: f64) -> Self {
+    pub const fn preamp_db(mut self, db: f64) -> Self {
         self.preamp_db = db;
         self
     }
@@ -703,8 +700,6 @@ mod tests {
     }
 
     #[test]
-    // float_cmp: asserts the stored rate equals the exact rate just set.
-    #[allow(clippy::float_cmp)]
     fn rebind_sample_rate_updates_rate_and_preserves_effect_settings() {
         use crate::filter::{ApoFilter, FilterType};
         let mut chain = ProcessorChain::builder()
@@ -758,7 +753,6 @@ mod tests {
         let gain_at = |chain: &mut ProcessorChain, hz: f64| -> f64 {
             let n = 8_192usize;
             let w = 2.0 * std::f64::consts::PI * hz / 48_000.0;
-            #[allow(clippy::cast_precision_loss)]
             let mut buf: Vec<f64> = (0..n).map(|i| (w * i as f64).sin() * 0.5).collect();
             let input = buf.clone();
             chain.process(&mut buf);
@@ -826,7 +820,6 @@ mod tests {
         let gain_at = |chain: &mut ProcessorChain, hz: f64| -> f64 {
             let n = 8_192usize;
             let w = 2.0 * std::f64::consts::PI * hz / 48_000.0;
-            #[allow(clippy::cast_precision_loss)]
             let mut buf: Vec<f64> = (0..n).map(|i| (w * i as f64).sin() * 0.5).collect();
             let input = buf.clone();
             chain.process(&mut buf);
@@ -864,7 +857,6 @@ mod tests {
         let gain_at = |chain: &mut ProcessorChain, hz: f64| -> f64 {
             let n = 8_192usize;
             let w = 2.0 * std::f64::consts::PI * hz / 48_000.0;
-            #[allow(clippy::cast_precision_loss)]
             let mut buf: Vec<f64> = (0..n).map(|i| (w * i as f64).sin() * 0.5).collect();
             let input = buf.clone();
             chain.process(&mut buf);

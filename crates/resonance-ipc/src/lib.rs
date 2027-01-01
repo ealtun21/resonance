@@ -59,7 +59,7 @@ impl ChannelMask {
     pub const NONE: ChannelMask = ChannelMask(0);
 
     #[must_use]
-    pub fn single(ch: usize) -> Self {
+    pub const fn single(ch: usize) -> Self {
         Self::from_dsp(DspMask::single(ch))
     }
 
@@ -68,33 +68,33 @@ impl ChannelMask {
     }
 
     #[must_use]
-    pub fn contains(self, ch: usize) -> bool {
+    pub const fn contains(self, ch: usize) -> bool {
         self.to_dsp().contains(ch)
     }
 
     #[must_use]
-    pub fn with(self, ch: usize) -> Self {
+    pub const fn with(self, ch: usize) -> Self {
         Self::from_dsp(self.to_dsp().with(ch))
     }
 
     #[must_use]
-    pub fn without(self, ch: usize) -> Self {
+    pub const fn without(self, ch: usize) -> Self {
         Self::from_dsp(self.to_dsp().without(ch))
     }
 
     /// True when every channel in `0..channels` is selected (a global band).
     #[must_use]
-    pub fn is_global(self, channels: usize) -> bool {
+    pub const fn is_global(self, channels: usize) -> bool {
         self.to_dsp().is_global(channels)
     }
 
     #[must_use]
-    pub fn to_dsp(self) -> DspMask {
+    pub const fn to_dsp(self) -> DspMask {
         DspMask::from_bits(self.0)
     }
 
     #[must_use]
-    pub fn from_dsp(m: DspMask) -> Self {
+    pub const fn from_dsp(m: DspMask) -> Self {
         ChannelMask(m.bits())
     }
 }
@@ -383,7 +383,7 @@ impl FxEffectId {
     /// Full display name. (The TUI keeps its own narrower labels for the effects
     /// column; everything else should use this.)
     #[must_use]
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             FxEffectId::Fidelity => "Fidelity",
             FxEffectId::Ambience => "Ambience",
@@ -398,13 +398,13 @@ impl FxEffectId {
     /// down to −1; the rest are 0..1. This was duplicated — and had drifted —
     /// across the TUI (index `2|4`) and GUI (`matches!`) before.
     #[must_use]
-    pub fn is_bipolar(self) -> bool {
+    pub const fn is_bipolar(self) -> bool {
         matches!(self, FxEffectId::Surround | FxEffectId::Bass)
     }
 
     /// Minimum intensity: −1 for bipolar effects, 0 otherwise.
     #[must_use]
-    pub fn min(self) -> f64 {
+    pub const fn min(self) -> f64 {
         if self.is_bipolar() { -1.0 } else { 0.0 }
     }
 }
@@ -439,7 +439,7 @@ pub enum BandType {
 impl BandType {
     /// Full human-readable name (used when the table is wide enough).
     #[must_use]
-    pub fn full(self) -> &'static str {
+    pub const fn full(self) -> &'static str {
         match self {
             BandType::Peaking => "Peaking",
             BandType::LowShelf => "Low Shelf",
@@ -454,7 +454,7 @@ impl BandType {
 
     /// Short label for table columns.
     #[must_use]
-    pub fn abbrev(self) -> &'static str {
+    pub const fn abbrev(self) -> &'static str {
         match self {
             BandType::Peaking => "PK",
             BandType::LowShelf => "LS",
@@ -469,7 +469,7 @@ impl BandType {
 
     /// Cycle order used by the TUI `t` key.
     #[must_use]
-    pub fn next(self) -> Self {
+    pub const fn next(self) -> Self {
         match self {
             BandType::Peaking => BandType::LowShelf,
             BandType::LowShelf => BandType::HighShelf,
@@ -488,7 +488,7 @@ impl BandType {
     /// notch, band-pass, all-pass) ignore the slope. Front-ends gate their slope
     /// control on this.
     #[must_use]
-    pub fn uses_slope(self) -> bool {
+    pub const fn uses_slope(self) -> bool {
         matches!(
             self,
             BandType::LowShelf | BandType::HighShelf | BandType::LowPass | BandType::HighPass
@@ -500,7 +500,7 @@ impl BandType {
     /// covers the real use cases (de-essing, resonance taming). Front-ends
     /// gate their dynamics control on this.
     #[must_use]
-    pub fn uses_dynamics(self) -> bool {
+    pub const fn uses_dynamics(self) -> bool {
         matches!(self, BandType::Peaking)
     }
 }
@@ -509,7 +509,7 @@ impl BandType {
 /// Any unexpected value snaps back to 12. Shared by the front-ends' slope
 /// controls.
 #[must_use]
-pub fn next_slope_db_oct(slope_db_oct: u8) -> u8 {
+pub const fn next_slope_db_oct(slope_db_oct: u8) -> u8 {
     match slope_db_oct {
         12 => 24,
         24 => 48,
@@ -565,7 +565,7 @@ pub enum BandScope {
 impl BandScope {
     /// Short label for table columns.
     #[must_use]
-    pub fn abbrev(self) -> &'static str {
+    pub const fn abbrev(self) -> &'static str {
         match self {
             BandScope::Stereo => "St",
             BandScope::Mid => "M",
@@ -575,7 +575,7 @@ impl BandScope {
 
     /// Full human-readable name.
     #[must_use]
-    pub fn full(self) -> &'static str {
+    pub const fn full(self) -> &'static str {
         match self {
             BandScope::Stereo => "Stereo",
             BandScope::Mid => "Mid",
@@ -585,7 +585,7 @@ impl BandScope {
 
     /// Cycle order for a UI toggle: Stereo → Mid → Side → Stereo.
     #[must_use]
-    pub fn next(self) -> Self {
+    pub const fn next(self) -> Self {
         match self {
             BandScope::Stereo => BandScope::Mid,
             BandScope::Mid => BandScope::Side,
@@ -614,10 +614,10 @@ impl From<DspScope> for BandScope {
     }
 }
 
-// `State(DaemonState)` is large and the by-far most common reply; boxing it
-// would add an allocation to the hot path for no real memory win (a Response is
-// short-lived and never held in bulk).
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "State is the most common reply; boxing it adds an allocation, and a Response is never held in bulk"
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Response {
     Ok,
@@ -854,7 +854,7 @@ impl From<DynParams> for BandDynamics {
 /// Serde default for [`BandState::slope_db_oct`] — 12 dB/oct (single biquad),
 /// the pre-slope behaviour.
 #[must_use]
-pub fn default_slope_db_oct() -> u8 {
+pub const fn default_slope_db_oct() -> u8 {
     12
 }
 
@@ -909,7 +909,7 @@ impl EffectsState {
     /// `(intensity, enabled)` for one effect — the single place the flat fields
     /// map to the effect enum, so iterating `FxEffectId::ALL` needs no unroll.
     #[must_use]
-    pub fn get(&self, id: FxEffectId) -> (f64, bool) {
+    pub const fn get(&self, id: FxEffectId) -> (f64, bool) {
         match id {
             FxEffectId::Fidelity => (self.fidelity_intensity, self.fidelity_enabled),
             FxEffectId::Ambience => (self.ambience_intensity, self.ambience_enabled),
@@ -920,7 +920,7 @@ impl EffectsState {
         }
     }
 
-    pub fn set(&mut self, id: FxEffectId, intensity: f64, enabled: bool) {
+    pub const fn set(&mut self, id: FxEffectId, intensity: f64, enabled: bool) {
         match id {
             FxEffectId::Fidelity => {
                 self.fidelity_intensity = intensity;

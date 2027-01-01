@@ -30,7 +30,7 @@ impl ChannelMask {
     /// Mask with a single channel index set. Indices ≥ [`MAX_CHANNELS`] yield an
     /// empty mask rather than wrapping the shift.
     #[must_use]
-    pub fn single(ch: usize) -> Self {
+    pub const fn single(ch: usize) -> Self {
         if ch >= MAX_CHANNELS {
             ChannelMask(0)
         } else {
@@ -52,45 +52,45 @@ impl ChannelMask {
 
     /// Raw bitset — for serialization at the IPC boundary.
     #[must_use]
-    pub fn bits(self) -> u64 {
+    pub const fn bits(self) -> u64 {
         self.0
     }
 
     /// Reconstruct from a raw bitset.
     #[must_use]
-    pub fn from_bits(bits: u64) -> Self {
+    pub const fn from_bits(bits: u64) -> Self {
         ChannelMask(bits)
     }
 
     /// Does this mask include channel `ch`?
     #[inline]
     #[must_use]
-    pub fn contains(self, ch: usize) -> bool {
+    pub const fn contains(self, ch: usize) -> bool {
         ch < MAX_CHANNELS && (self.0 & (1u64 << ch)) != 0
     }
 
     /// Copy with channel `ch` added.
     #[must_use]
-    pub fn with(self, ch: usize) -> Self {
+    pub const fn with(self, ch: usize) -> Self {
         ChannelMask(self.0 | ChannelMask::single(ch).0)
     }
 
     /// Copy with channel `ch` removed.
     #[must_use]
-    pub fn without(self, ch: usize) -> Self {
+    pub const fn without(self, ch: usize) -> Self {
         ChannelMask(self.0 & !ChannelMask::single(ch).0)
     }
 
     /// True when no channel is selected.
     #[must_use]
-    pub fn is_empty(self) -> bool {
+    pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
 
     /// True when every channel in `0..channels` is selected (the band is global
     /// for the current layout). `ALL` is always global.
     #[must_use]
-    pub fn is_global(self, channels: usize) -> bool {
+    pub const fn is_global(self, channels: usize) -> bool {
         if channels == 0 || channels > MAX_CHANNELS {
             return self.0 == u64::MAX;
         }
@@ -141,8 +141,8 @@ impl ChannelMatrix {
     #[must_use]
     pub fn identity(channels: usize) -> Self {
         let mut gains = vec![0.0; channels * channels];
-        for c in 0..channels {
-            gains[c * channels + c] = 1.0;
+        for diagonal in gains.iter_mut().step_by(channels + 1) {
+            *diagonal = 1.0;
         }
         Self {
             in_ch: channels,
@@ -157,21 +157,19 @@ impl ChannelMatrix {
     pub fn swap(channels: usize, a: usize, b: usize) -> Self {
         let mut m = Self::identity(channels);
         if a < channels && b < channels && a != b {
-            m.gains[a * channels + a] = 0.0;
-            m.gains[b * channels + b] = 0.0;
-            m.gains[a * channels + b] = 1.0;
-            m.gains[b * channels + a] = 1.0;
+            m.gains.swap(a * channels + a, a * channels + b);
+            m.gains.swap(b * channels + b, b * channels + a);
         }
         m
     }
 
     #[must_use]
-    pub fn in_ch(&self) -> usize {
+    pub const fn in_ch(&self) -> usize {
         self.in_ch
     }
 
     #[must_use]
-    pub fn out_ch(&self) -> usize {
+    pub const fn out_ch(&self) -> usize {
         self.out_ch
     }
 
@@ -182,8 +180,10 @@ impl ChannelMatrix {
 
     /// True when this is the square identity — the chain can then skip routing
     /// entirely and process in place (the zero-cost common path).
-    // float_cmp: identity test compares each gain against exact 1.0 / 0.0.
-    #[allow(clippy::float_cmp)]
+    #[expect(
+        clippy::float_cmp,
+        reason = "the identity test compares each gain against exact 1.0 / 0.0"
+    )]
     #[must_use]
     pub fn is_identity(&self) -> bool {
         if self.in_ch != self.out_ch {
@@ -202,18 +202,17 @@ impl ChannelMatrix {
         if self.in_ch == 0 || self.out_ch == 0 {
             return;
         }
-        // Clamp the frame count to BOTH buffers' capacities. The matrix may be
+        // Zipping stops at the shorter of BOTH buffers. The matrix may be
         // mismatched against the live buffers (e.g. an in_ch that doesn't equal
-        // the stream's channel count); deriving frames from `src` alone could
-        // then overrun `dst`. Bounding to the min makes `apply` panic-free for
-        // any matrix/buffer pair — defense in depth behind the install-time
+        // the stream's channel count); deriving the frame count from `src` alone
+        // could then overrun `dst`. This keeps `apply` panic-free for any
+        // matrix/buffer pair — defense in depth behind the install-time
         // validation in the daemon.
-        let frames = (src.len() / self.in_ch).min(dst.len() / self.out_ch);
-        for frame in 0..frames {
-            let s = &src[frame * self.in_ch..frame * self.in_ch + self.in_ch];
-            let d = &mut dst[frame * self.out_ch..frame * self.out_ch + self.out_ch];
-            for (o, d_o) in d.iter_mut().enumerate() {
-                let row = &self.gains[o * self.in_ch..o * self.in_ch + self.in_ch];
+        let frames = src
+            .chunks_exact(self.in_ch)
+            .zip(dst.chunks_exact_mut(self.out_ch));
+        for (s, d) in frames {
+            for (d_o, row) in d.iter_mut().zip(self.gains.chunks_exact(self.in_ch)) {
                 *d_o = row.iter().zip(s).map(|(g, x)| g * x).sum();
             }
         }

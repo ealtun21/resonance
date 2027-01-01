@@ -1,7 +1,7 @@
 mod autoeq;
 mod verify;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::{Shell, generate};
 use resonance_ipc::{
@@ -359,6 +359,10 @@ fn main() -> Result<()> {
     // reader closes early, not panic on EPIPE — restore the default SIGPIPE
     // disposition that the Rust runtime masks.
     #[cfg(unix)]
+    #[expect(
+        unsafe_code,
+        reason = "std has no safe way to restore a signal's default action"
+    )]
     // SAFETY: installing SIG_DFL for SIGPIPE before any other thread exists.
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
@@ -490,7 +494,8 @@ fn main() -> Result<()> {
             .map(|s| {
                 s.trim()
                     .parse::<f64>()
-                    .map_err(|_| anyhow::anyhow!("bad frequency '{s}'"))
+                    .ok()
+                    .with_context(|| format!("bad frequency '{s}'"))
             })
             .collect::<Result<Vec<f64>>>()?;
         return verify::run(&verify::Options {
@@ -521,7 +526,6 @@ fn to_ipc_command(sub: Sub) -> Result<Command> {
         Sub::Load { path } => Ok(Command::LoadPreset {
             path: absolutize(path),
         }),
-        Sub::Autoeq { .. } => unreachable!(),
         Sub::Power { state } => Ok(Command::SetPower {
             enabled: parse_bool(&state)?,
         }),
@@ -620,7 +624,8 @@ fn to_ipc_command(sub: Sub) -> Result<Command> {
             }
             let threshold_db: f64 = threshold
                 .parse()
-                .map_err(|_| anyhow::anyhow!("threshold must be a dBFS value or `off`"))?;
+                .ok()
+                .context("threshold must be a dBFS value or `off`")?;
             let Some(range_db) = range else {
                 bail!("usage: band-dyn <index> <threshold_db> <range_db> [attack_ms] [release_ms]");
             };
@@ -663,7 +668,8 @@ fn to_ipc_command(sub: Sub) -> Result<Command> {
             }
             let index: usize = target
                 .parse()
-                .map_err(|_| anyhow::anyhow!("band index must be a 1-based number or `off`"))?;
+                .ok()
+                .context("band index must be a 1-based number or `off`")?;
             if index == 0 {
                 bail!("band index is 1-based (see `status`)");
             }
@@ -711,9 +717,8 @@ fn to_ipc_command(sub: Sub) -> Result<Command> {
         | Sub::Completions { .. }
         | Sub::List { .. }
         | Sub::Meta { .. }
-        | Sub::Verify { .. } => {
-            unreachable!()
-        }
+        | Sub::Autoeq { .. }
+        | Sub::Verify { .. } => bail!("this command does not map to a single daemon request"),
     }
 }
 
@@ -1006,7 +1011,8 @@ fn run_tray_config(key: Option<&str>, value: Option<&str>) -> Result<()> {
         "poll" => {
             let secs: u64 = value
                 .parse()
-                .map_err(|_| anyhow::anyhow!("poll must be an integer (seconds)"))?;
+                .ok()
+                .context("poll must be an integer (seconds)")?;
             cfg.poll_secs = secs.clamp(1, 60);
         }
         "quit-stops-daemon" => cfg.quit_stops_daemon = parse_bool(value)?,
@@ -1017,7 +1023,8 @@ fn run_tray_config(key: Option<&str>, value: Option<&str>) -> Result<()> {
             } else {
                 let n: usize = value
                     .parse()
-                    .map_err(|_| anyhow::anyhow!("recent must be an integer or 'all'"))?;
+                    .ok()
+                    .context("recent must be an integer or 'all'")?;
                 if n >= RECENT_MAX { RECENT_ALL } else { n }
             };
         }
@@ -1180,8 +1187,10 @@ fn print_response(resp: Response) {
     }
 }
 
-// `slope_tail` and `scope_tail` are deliberately parallel band-attribute tails.
-#[allow(clippy::similar_names)]
+#[expect(
+    clippy::similar_names,
+    reason = "`slope_tail` and `scope_tail` are deliberately parallel band-attribute tails"
+)]
 fn print_state(p: &Paint, s: &resonance_ipc::DaemonState) {
     // Header
     let power = if s.enabled {
@@ -1602,7 +1611,7 @@ fn mask_label(m: ChannelMask, layout: &[String], channels: usize) -> String {
 
 /// Lowercase name the CLI prints and accepts for an effect (matches
 /// `parse_effect`'s keys, so `status` output round-trips back into `set`).
-fn effect_cli_name(id: FxEffectId) -> &'static str {
+const fn effect_cli_name(id: FxEffectId) -> &'static str {
     match id {
         FxEffectId::Fidelity => "fidelity",
         FxEffectId::Ambience => "ambience",
@@ -1655,6 +1664,10 @@ mod tests {
     /// Fresh scratch dir per test so parallel tests never share sidecars.
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("resonance-cli-meta-test-{name}"));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "on a first run there is nothing to remove"
+        )]
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

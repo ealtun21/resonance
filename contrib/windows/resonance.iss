@@ -7,8 +7,9 @@
 ; no kernel driver, no reboot, no manual default-device change.
 
 #define AppName "Resonance"
+; CI passes the workspace version with /DAppVersion; 0.0.0 marks a local build.
 #ifndef AppVersion
-  #define AppVersion "0.5.5"
+  #define AppVersion "0.0.0"
 #endif
 #define AppPublisher "Resonance"
 #define AppExe "resonance-gui.exe"
@@ -18,6 +19,14 @@ AppId={{E3B7C2A1-9F4D-4C6E-8B2A-1D5F7A9C0E11}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
+VersionInfoVersion={#AppVersion}
+VersionInfoTextVersion={#AppVersion}
+VersionInfoProductName={#AppName}
+VersionInfoProductVersion={#AppVersion}
+VersionInfoCompany={#AppPublisher}
+VersionInfoDescription={#AppName} audio equalizer setup
+VersionInfoCopyright=Copyright Resonance contributors, licensed under GPL-3.0-or-later
+VersionInfoOriginalFileName=resonance-setup.exe
 DefaultDirName={autopf}\Resonance
 DefaultGroupName=Resonance
 UninstallDisplayIcon={app}\resonance.ico
@@ -54,6 +63,8 @@ Source: "resonance.ico";                           DestDir: "{app}"; Flags: igno
 Source: "..\..\crates\resonance-gui\assets\*LICENSE*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs
 Source: "install-apo.ps1";                         DestDir: "{app}"; Flags: ignoreversion
 Source: "uninstall-apo.ps1";                       DestDir: "{app}"; Flags: ignoreversion
+; Run by the daemon for a playback device that does not carry the APO yet.
+Source: "attach-endpoint.ps1";                     DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Resonance";        Filename: "{app}\{#AppExe}"; IconFilename: "{app}\resonance.ico"

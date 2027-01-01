@@ -15,7 +15,7 @@ const RESULTS_BASE: &str = "https://raw.githubusercontent.com/jaakkopasanen/Auto
 /// One parsed INDEX.md entry. Paths stay URL-encoded for building download URLs;
 /// `display`/`source` are decoded for matching and naming.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Entry {
+pub(crate) struct Entry {
     pub display: String,
     pub source: String,
     /// Result dir relative to `results/`, URL-encoded (e.g. `oratory1990/over-ear/Sennheiser%20HD%20600`).
@@ -25,15 +25,14 @@ pub struct Entry {
 }
 
 /// Download + import: returns the local file path written into the preset library.
-pub fn run(query: &str) -> Result<PathBuf> {
+pub(crate) fn run(query: &str) -> Result<PathBuf> {
     let index = http_get(&format!("{RESULTS_BASE}/INDEX.md"))?;
     let entries = parse_index(&index);
     let mut matches = find_matches(&entries, query);
-    if matches.is_empty() {
-        bail!("no AutoEq result matches '{query}'");
-    }
     rank(&mut matches);
-    let best = matches[0].clone();
+    let Some(best) = matches.first() else {
+        bail!("no AutoEq result matches '{query}'");
+    };
     eprintln!(
         "AutoEq: {} by {} ({} match{})",
         best.display,
@@ -74,15 +73,14 @@ fn parse_index(index: &str) -> Vec<Entry> {
 fn parse_line(line: &str) -> Option<Entry> {
     let line = line.trim().strip_prefix("- ")?;
     let line = line.strip_prefix('[')?;
-    let close = line.find("](")?;
-    let display = decode(&line[..close]);
-    let rest = &line[close + 2..];
-    let end = rest.find(')')?;
-    let path_enc = rest[..end].trim_start_matches("./").to_string();
+    let (display, rest) = line.split_once("](")?;
+    let display = decode(display);
+    let (path, tail) = rest.split_once(')')?;
+    let path_enc = path.trim_start_matches("./").to_string();
     if path_enc.is_empty() {
         return None;
     }
-    let source = rest[end + 1..]
+    let source = tail
         .trim()
         .strip_prefix("by ")
         .unwrap_or("")
@@ -137,24 +135,21 @@ fn rank(matches: &mut [Entry]) {
 
 /// Minimal percent-decoding (UTF-8 aware) for INDEX paths/names.
 fn decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
-                out.push((h << 4) | l);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
+    let mut out = Vec::with_capacity(s.len());
+    let mut rest = s.as_bytes();
+    while let Some((&first, tail)) = rest.split_first() {
+        let escaped = match (first, tail) {
+            (b'%', [h, l, after @ ..]) => hex(*h).zip(hex(*l)).map(|(h, l)| ((h << 4) | l, after)),
+            _ => None,
+        };
+        let (byte, after) = escaped.unwrap_or((first, tail));
+        out.push(byte);
+        rest = after;
     }
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn hex(b: u8) -> Option<u8> {
+const fn hex(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
         b'a'..=b'f' => Some(b - b'a' + 10),
@@ -226,5 +221,9 @@ not an entry line
         assert_eq!(decode("Sennheiser%20HD%20600"), "Sennheiser HD 600");
         assert_eq!(decode("GRAS%2043AG-7"), "GRAS 43AG-7");
         assert_eq!(decode("plain"), "plain");
+        // Escapes that are cut off or not hex stay as they are.
+        assert_eq!(decode("100%"), "100%");
+        assert_eq!(decode("a%2"), "a%2");
+        assert_eq!(decode("a%zz%41"), "a%zzA");
     }
 }

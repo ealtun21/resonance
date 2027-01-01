@@ -93,29 +93,13 @@ mod kde {
     }
 }
 
-/// A `HKCU` value through `reg query` (no console window), as its last whitespace field.
-#[cfg(target_os = "windows")]
-fn reg_query(path: &str, value: &str) -> Option<u32> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let out = std::process::Command::new("reg")
-        .args(["query", path, "/v", value])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let field = text
-        .lines()
-        .find(|line| line.contains(value))?
-        .split_whitespace()
-        .last()?;
-    u32::from_str_radix(field.trim_start_matches("0x"), 16).ok()
-}
-
 #[cfg(target_os = "windows")]
 fn system_accent() -> Option<Srgb> {
-    // DWM AccentColor is 0xAABBGGRR.
-    let abgr = reg_query(r"HKCU\Software\Microsoft\Windows\DWM", "AccentColor")?;
+    // DWM AccentColor is a DWORD, 0xAABBGGRR. A missing or unreadable key or value is "no accent".
+    let abgr = windows_registry::CURRENT_USER
+        .open(r"Software\Microsoft\Windows\DWM")
+        .and_then(|dwm| dwm.get_u32("AccentColor"))
+        .ok()?;
     let [r, g, b, _] = abgr.to_le_bytes();
     Some(Srgb::new(r, g, b))
 }

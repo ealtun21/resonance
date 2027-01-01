@@ -32,7 +32,7 @@ use super::system_tap::{
 };
 use super::{CHANNELS, apply_command};
 use crate::meters::{AtomicMeters, Sample, peak_rms, peak_rms_f32};
-use crate::state::{AppControl, AudioCommand};
+use crate::state::{AppControl, AudioCommand, lock};
 use anyhow::{Context, Result, anyhow};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, Host, StreamConfig};
@@ -69,7 +69,7 @@ fn spawn_app_enumeration(
         .spawn(move || {
             loop {
                 let mut apps = super::mac_apps::enumerate();
-                super::app_streams::overlay_control_state(&mut apps, &gains.lock().unwrap());
+                super::app_streams::overlay_control_state(&mut apps, &lock(&gains));
                 if apps_tx.send(apps).is_err() {
                     break;
                 }
@@ -90,7 +90,7 @@ fn spawn_app_control(
         .name("resonance-mac-appctl".into())
         .spawn(move || {
             while let Ok(ctl) = app_ctl_rx.recv() {
-                let mut map = gains.lock().unwrap();
+                let mut map = lock(&gains);
                 match ctl {
                     AppControl::SetVolume { key, volume } => {
                         map.entry(key).or_insert((1.0, false)).0 = volume.clamp(0.0, 4.0);
@@ -104,7 +104,7 @@ fn spawn_app_control(
         .ok();
 }
 
-pub fn spawn(ctx: super::BackendCtx) -> Result<JoinHandle<()>> {
+pub(super) fn spawn(ctx: super::BackendCtx) -> Result<JoinHandle<()>> {
     let super::BackendCtx {
         cmd_rx,
         spectrum_tx,
@@ -266,6 +266,10 @@ pub fn spawn(ctx: super::BackendCtx) -> Result<JoinHandle<()>> {
                     }
                 }
 
+                // Always present here: the block above either set it or retried.
+                let Some(bound_tap) = tap.as_ref() else {
+                    continue;
+                };
                 let started = Instant::now();
                 let pref_snapshot = preferred_output.clone();
                 match run_streams(
@@ -275,7 +279,7 @@ pub fn spawn(ctx: super::BackendCtx) -> Result<JoinHandle<()>> {
                     &sinks_tx,
                     &mut last_active_output,
                     &route_rx,
-                    tap.as_ref().unwrap(),
+                    bound_tap,
                     None,
                 ) {
                     Ok(StreamExit::RouteChanged(new_pref)) => {
@@ -344,7 +348,10 @@ struct MixerSpec {
 /// folded into a [`MixerSpec`]. `None` selects the system-wide single-tap mode.
 type MixerChannels = (Vec<String>, Arc<Mutex<HashMap<String, (f64, bool)>>>);
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the supervisor owns each of these separately and both of its modes pass them all"
+)]
 fn run_streams(
     shared: &Arc<Mutex<SharedRt>>,
     preferred: Option<&str>,
@@ -389,6 +396,10 @@ fn run_streams(
     // device → profile). Dedup so we don't spam the channel.
     if last_active_output.as_deref() != Some(output_name.as_str()) {
         *last_active_output = Some(output_name.clone());
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the receiver only goes away when the daemon exits"
+        )]
         let _ = output_tx.send(output_name.clone());
     }
     publish_sinks(&host, sinks_tx);
@@ -414,7 +425,7 @@ fn run_streams(
     let capture_channels = hal_input.capture_channels;
 
     {
-        let mut guard = shared.lock().unwrap();
+        let mut guard = lock(shared);
         // Re-bind the DSP chain to the output device's sample rate (filter +
         // effect coefficients) and set its width to the tap's channel count: the
         // device-bound tap delivers the device's full channel layout, so the
@@ -544,7 +555,10 @@ fn run_streams(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is moved into the audio callback this builds"
+)]
 fn build_output_stream(
     device: &Device,
     cfg: &StreamConfig,
@@ -577,6 +591,10 @@ fn build_output_stream(
         if work.len() < needed {
             work.resize(needed, 0.0);
         }
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "the resize above leaves work at least needed long"
+        )]
         let buf = &mut work[..needed];
 
         // Pull `frames` ring-channel-wide frames from the input ring; zero-pad if
@@ -587,6 +605,10 @@ fn build_output_stream(
         let backlog_frames = avail_frames.saturating_sub(frames);
         let drop_frames = backlog_frames.saturating_sub(DRAIN_SLACK_FRAMES);
         for _ in 0..drop_frames * rc {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "slots() counted these samples, and dropping them is the point"
+            )]
             let _ = ring_rx.pop();
         }
         for s in buf.iter_mut().take(copy_frames * rc) {
@@ -604,14 +626,17 @@ fn build_output_stream(
         // reproduces the system mix, preserving system-wide EQ.
         let (chain_buf, cc): (&mut [f32], usize) = match &mixer {
             Some(m) => {
-                let pairs = (rc / 2).min(m.keys.len());
                 let cn = frames * 2;
                 if mix.len() < cn {
                     mix.resize(cn, 0.0);
                 }
+                #[expect(
+                    clippy::indexing_slicing,
+                    reason = "the resize above leaves mix at least cn long"
+                )]
                 let mixb = &mut mix[..cn];
                 let gains: Vec<f32> = {
-                    let gmap = m.gains.lock().unwrap();
+                    let gmap = lock(&m.gains);
                     m.keys
                         .iter()
                         .map(|k| match gmap.get(k).copied() {
@@ -621,16 +646,19 @@ fn build_output_stream(
                         })
                         .collect()
                 };
-                for f in 0..frames {
-                    let base = f * rc;
+                for (frame, out) in buf.chunks_exact(rc).zip(mixb.chunks_exact_mut(2)) {
                     let mut l = 0.0f32;
                     let mut r = 0.0f32;
-                    for (i, &g) in gains.iter().enumerate().take(pairs) {
-                        l += buf[base + 2 * i] * g;
-                        r += buf[base + 2 * i + 1] * g;
+                    for (pair, &g) in frame.chunks_exact(2).zip(&gains) {
+                        if let [pl, pr] = pair {
+                            l += pl * g;
+                            r += pr * g;
+                        }
                     }
-                    mixb[f * 2] = l;
-                    mixb[f * 2 + 1] = r;
+                    if let [ol, or] = out {
+                        *ol = l;
+                        *or = r;
+                    }
                 }
                 (mixb, 2)
             }
@@ -639,7 +667,7 @@ fn build_output_stream(
         let cneeded = frames * cc;
 
         // ── DSP ───────────────────────────────────────────────────────────
-        let mut s = shared.lock().unwrap();
+        let mut s = lock(&shared);
 
         // Apply pending IPC commands first so latency is one block at most.
         while let Ok(cmd) = s.cmd_rx.pop() {
@@ -660,7 +688,7 @@ fn build_output_stream(
                 s.routed.resize(need_f64, 0.0);
             }
             // Promote to f64, process, demote.
-            for (dst, src) in s.scratch[..need_f64].iter_mut().zip(chain_buf.iter()) {
+            for (dst, src) in s.scratch.iter_mut().zip(chain_buf.iter()) {
                 *dst = f64::from(*src);
             }
             let t0 = Instant::now();
@@ -674,15 +702,20 @@ fn build_output_stream(
                     routed,
                     ..
                 } = &mut *s;
-                chain.process(&mut scratch[..need_f64]);
+                #[expect(
+                    clippy::indexing_slicing,
+                    reason = "both were resized above to at least need_f64"
+                )]
+                let (scratch, routed) = (&mut scratch[..need_f64], &mut routed[..need_f64]);
+                chain.process(scratch);
                 // Square output routing (per-channel gain / channel swap) — parity
                 // with the PipeWire/APO backends. `route` copies for the identity
                 // / no-matrix case.
                 let out: &[f64] = if chain.routing.is_some() {
-                    chain.route(&scratch[..need_f64], &mut routed[..need_f64]);
-                    &routed[..need_f64]
+                    chain.route(scratch, routed);
+                    routed
                 } else {
-                    &scratch[..need_f64]
+                    scratch
                 };
                 let pr = peak_rms(out);
                 for (dst, src) in chain_buf.iter_mut().zip(out.iter()) {
@@ -726,9 +759,12 @@ fn build_output_stream(
         // analyzer keeps tracking live audio when power is off.
         let cap = s.spectrum_tx.slots();
         let push_n = frames.min(cap);
-        for i in 0..push_n {
-            let base = i * cc;
-            let sum: f32 = chain_buf[base..base + cc].iter().sum();
+        for frame in chain_buf.chunks_exact(cc).take(push_n) {
+            let sum: f32 = frame.iter().sum();
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "slots() bounded this loop, so the ring has room"
+            )]
             let _ = s.spectrum_tx.push(sum / cc as f32);
         }
         drop(s);
@@ -815,6 +851,10 @@ fn publish_sinks(
         .collect();
     out.sort();
     out.dedup_by(|a, b| a.0 == b.0);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the receiver only goes away when the daemon exits"
+    )]
     let _ = sinks_tx.send(out);
 }
 
@@ -867,8 +907,6 @@ mod tests {
     }
 
     #[test]
-    // Equal-width render is an exact copy; the float equality is intentional.
-    #[allow(clippy::float_cmp)]
     fn render_equal_width_is_passthrough() {
         let processed = [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0]; // 2 frames * 3ch
         let mut data = [0.0f32; 6];
@@ -877,7 +915,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::float_cmp)]
     fn render_narrow_src_zero_pads_extra_device_channels() {
         let processed = [1.0f32, 2.0, 3.0, 4.0]; // 2 frames * 2ch
         let mut data = [9.0f32; 2 * 4]; // dst 4ch, pre-filled to catch non-writes
@@ -887,7 +924,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::float_cmp)]
     fn render_wide_src_drops_extra_channels() {
         let processed = [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0]; // 2 frames * 3ch
         let mut data = [0.0f32; 2 * 2]; // dst 2ch

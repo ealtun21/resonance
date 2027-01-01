@@ -6,27 +6,27 @@ use std::path::PathBuf;
 /// Unix socket path. Re-exported from `resonance_ipc::paths` so daemon and
 /// every client agree on the location.
 #[cfg(unix)]
-pub fn socket_path() -> PathBuf {
+pub(crate) fn socket_path() -> PathBuf {
     resonance_ipc::paths::default_socket_path()
 }
 
 /// `<runtime_dir>/resonanced.pid` — records the live daemon's PID (for humans
 /// and `ps`). The authoritative single-instance guard is the lock file below;
 /// this is informational only.
-pub fn pidfile_path() -> PathBuf {
+pub(crate) fn pidfile_path() -> PathBuf {
     resonance_ipc::paths::runtime_dir().join("resonanced.pid")
 }
 
 /// `<runtime_dir>/resonanced.lock` — the single-instance lock. Held for the
 /// whole process lifetime via an exclusive advisory lock (`flock`) so the
 /// kernel releases it automatically on exit/crash — no stale-PID reclaim race.
-pub fn lockfile_path() -> PathBuf {
+pub(crate) fn lockfile_path() -> PathBuf {
     resonance_ipc::paths::runtime_dir().join("resonanced.lock")
 }
 
 /// Outcome of trying to become the single live daemon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Singleton {
+pub(crate) enum Singleton {
     /// We hold the lock — proceed to bind the socket and run.
     Acquired,
     /// Another live daemon already holds it — the caller should exit cleanly.
@@ -41,7 +41,11 @@ static LOCK_FILE: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new(
 
 /// Remove the IPC endpoint (Unix socket / Windows port file) and the pidfile.
 /// Idempotent; missing files are ignored.
-pub fn cleanup() {
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "missing files are fine, and a leftover one does not block the next start"
+)]
+pub(crate) fn cleanup() {
     crate::session::flush();
     #[cfg(unix)]
     let _ = std::fs::remove_file(socket_path());
@@ -63,7 +67,11 @@ pub fn cleanup() {
 /// Windows has no `flock`; fall back to the PID-file liveness check there (the
 /// Windows daemon is the APO control plane, not a racy audio path).
 #[cfg(unix)]
-pub fn acquire_singleton() -> std::io::Result<Singleton> {
+#[expect(
+    unsafe_code,
+    reason = "std has no flock before Rust 1.89 (File::try_lock)"
+)]
+pub(crate) fn acquire_singleton() -> std::io::Result<Singleton> {
     use std::os::unix::io::AsRawFd;
     let path = lockfile_path();
     let file = std::fs::OpenOptions::new()
@@ -72,7 +80,7 @@ pub fn acquire_singleton() -> std::io::Result<Singleton> {
         .write(true)
         .truncate(false)
         .open(&path)?;
-    // SAFETY: `flock` takes a valid open fd; `LOCK_NB` makes it fail fast with
+    // SAFETY: `file` owns the open fd and outlives the call; `LOCK_NB` makes it fail fast with
     // `EWOULDBLOCK` instead of blocking when another daemon holds the lock.
     let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     if rc != 0 {
@@ -84,13 +92,21 @@ pub fn acquire_singleton() -> std::io::Result<Singleton> {
     }
     // We own it. Record our PID (best-effort, informational) and keep the locked
     // fd alive for the whole process lifetime.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the lock file is the guard; the pidfile is informational"
+    )]
     let _ = std::fs::write(pidfile_path(), std::process::id().to_string());
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "only the process that wins the lock gets here, and it does so once"
+    )]
     let _ = LOCK_FILE.set(file);
     Ok(Singleton::Acquired)
 }
 
 #[cfg(windows)]
-pub fn acquire_singleton() -> std::io::Result<Singleton> {
+pub(crate) fn acquire_singleton() -> std::io::Result<Singleton> {
     let path = pidfile_path();
     if let Ok(contents) = std::fs::read_to_string(&path) {
         if let Ok(pid) = contents.trim().parse::<u32>() {
@@ -112,6 +128,7 @@ pub fn acquire_singleton() -> std::io::Result<Singleton> {
 /// Unix no longer uses this at runtime (the lock file is the single-instance
 /// guard); it is retained for the cross-platform liveness tests.
 #[cfg(all(unix, test))]
+#[expect(unsafe_code, reason = "libc::kill with signal 0 is the liveness probe")]
 fn process_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -130,6 +147,7 @@ fn process_alive(pid: u32) -> bool {
 /// the PID is live; closing it immediately is required to avoid a handle leak.
 /// A reaped/never-existed PID yields a null handle.
 #[cfg(windows)]
+#[expect(unsafe_code, reason = "the process liveness query is Win32 FFI")]
 fn process_alive(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
@@ -141,7 +159,8 @@ fn process_alive(pid: u32) -> bool {
         return false;
     }
     // SAFETY: OpenProcess returns null on failure (no such process / access
-    // denied). On success we own the handle and must close it.
+    // denied). On success we own the handle and close it exactly once, and
+    // `code` outlives the call that writes to it.
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if handle.is_null() {
@@ -163,7 +182,7 @@ fn process_alive(pid: u32) -> bool {
 /// exit. Unix listens for SIGINT/SIGTERM; Windows for Ctrl-C / Ctrl-Break.
 /// Either path publishes an APO bypass first: a signalled daemon must not
 /// leave the in-graph APO applying a chain whose control plane is gone.
-pub fn install_signal_handlers(shared: &crate::state::SharedState) {
+pub(crate) fn install_signal_handlers(shared: &crate::state::SharedState) {
     #[cfg(unix)]
     {
         let shared = shared.clone();

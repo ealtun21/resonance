@@ -6,17 +6,19 @@ use resonance_ipc::BandType;
 use resonance_preset::{apo::parse_apo, fac::parse_fac};
 use std::path::{Path, PathBuf};
 
-pub struct Item {
+pub(crate) struct Item {
     pub name: String,
     pub path: PathBuf,
     pub is_dir: bool,
 }
 
 /// Why the picker is open — decides what happens when a file is chosen.
-// The `Load` prefix is the point: each variant names what gets loaded.
-#[allow(clippy::enum_variant_names)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "the `Load` prefix is the point: each variant names what gets loaded"
+)]
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum BrowsePurpose {
+pub(crate) enum BrowsePurpose {
     /// Import + load a preset/profile (`.fac` / APO `.txt` / `.toml`).
     LoadPreset,
     /// Load a measurement curve into the reference overlay (`.txt` / `.csv`).
@@ -25,7 +27,7 @@ pub enum BrowsePurpose {
     LoadIr,
 }
 
-pub struct Browser {
+pub(crate) struct Browser {
     pub cwd: PathBuf,
     pub entries: Vec<Item>,
     pub cursor: usize,
@@ -35,17 +37,17 @@ pub struct Browser {
 }
 
 impl Browser {
-    pub fn new(start: PathBuf) -> Self {
+    pub(crate) fn new(start: PathBuf) -> Self {
         Self::with_purpose(start, BrowsePurpose::LoadPreset)
     }
 
     /// A picker for loading a measurement curve into the reference overlay.
-    pub fn new_measurement(start: PathBuf) -> Self {
+    pub(crate) fn new_measurement(start: PathBuf) -> Self {
         Self::with_purpose(start, BrowsePurpose::LoadMeasurement)
     }
 
     /// A picker for loading a `.wav` impulse response (convolution stage).
-    pub fn new_ir(start: PathBuf) -> Self {
+    pub(crate) fn new_ir(start: PathBuf) -> Self {
         Self::with_purpose(start, BrowsePurpose::LoadIr)
     }
 
@@ -72,7 +74,7 @@ impl Browser {
         self.update_preview();
     }
 
-    pub fn move_cursor(&mut self, delta: i32) {
+    pub(crate) fn move_cursor(&mut self, delta: i32) {
         if self.entries.is_empty() {
             return;
         }
@@ -83,7 +85,7 @@ impl Browser {
     }
 
     /// Go to the parent directory.
-    pub fn parent(&mut self) {
+    pub(crate) fn parent(&mut self) {
         if let Some(p) = self.cwd.parent() {
             self.cwd = p.to_path_buf();
             self.reload();
@@ -92,7 +94,7 @@ impl Browser {
 
     /// Activate the selected entry. Returns `Some(path)` if it is a preset file
     /// to load, or `None` if it was a directory (now navigated into).
-    pub fn enter(&mut self) -> Option<String> {
+    pub(crate) fn enter(&mut self) -> Option<String> {
         let item = self.entries.get(self.cursor)?;
         if item.is_dir {
             self.cwd = item.path.clone();
@@ -381,6 +383,10 @@ mod tests {
     /// Fresh scratch dir per test so parallel tests never share sidecars.
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("resonance-browser-test-{name}"));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "on a first run there is nothing to remove"
+        )]
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

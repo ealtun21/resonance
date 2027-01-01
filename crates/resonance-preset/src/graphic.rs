@@ -98,8 +98,8 @@ pub fn graphic_eq_summary(content: &str) -> Option<GraphicEqSummary> {
         let Some(first) = it.next() else { continue };
         let (fs, gs) = match it.next() {
             Some(g) => (first, g),
-            None => match first.find('-') {
-                Some(i) => (&first[..i], &first[i..]),
+            None => match first.find('-').and_then(|i| first.split_at_checked(i)) {
+                Some(split) => split,
                 None => continue,
             },
         };
@@ -215,21 +215,14 @@ fn seed(freqs: &[f64], target: &[f64], n_peaks: usize) -> (f64, Vec<Filt>) {
     // Linear pre-fit of [preamp, ls_gain, hs_gain] against the target.
     let ls_shape: Vec<f64> = freqs.iter().map(|&f| unit_db(&ls, f)).collect();
     let hs_shape: Vec<f64> = freqs.iter().map(|&f| unit_db(&hs, f)).collect();
-    let cols: [&[f64]; 2] = [&ls_shape, &hs_shape];
     let n = freqs.len();
-    let ncol = 3; // const + 2 shelves
-    let at = |c: usize, r: usize| if c == 0 { 1.0 } else { cols[c - 1][r] };
-    let mut m = vec![vec![0.0; ncol]; ncol];
-    let mut b = vec![0.0; ncol];
-    for (i, (mrow, brow)) in m.iter_mut().zip(b.iter_mut()).enumerate() {
-        for (j, cell) in mrow.iter_mut().enumerate() {
-            *cell = (0..n).map(|r| at(i, r) * at(j, r)).sum();
-        }
-        *brow = (0..n).map(|r| at(i, r) * target[r]).sum();
-    }
-    let (mut preamp, ls_gain, hs_gain) = match solve(m, b) {
-        Some(g) => (g[0], g[1], g[2]),
-        None => (target.iter().sum::<f64>() / n as f64, 0.0, 0.0),
+    let constant = vec![1.0; n];
+    let cols: [&[f64]; 3] = [&constant, &ls_shape, &hs_shape];
+    let m = normal_matrix(&cols);
+    let b = cols.iter().map(|col| dot(col, target)).collect();
+    let (mut preamp, ls_gain, hs_gain) = match solve(m, b).as_deref() {
+        Some(&[preamp, ls_gain, hs_gain]) => (preamp, ls_gain, hs_gain),
+        _ => (target.iter().sum::<f64>() / n as f64, 0.0, 0.0),
     };
 
     let mut filts = vec![
@@ -244,26 +237,30 @@ fn seed(freqs: &[f64], target: &[f64], n_peaks: usize) -> (f64, Vec<Filt>) {
     ];
 
     // Greedy residual peak placement.
-    let mut resid: Vec<f64> = (0..n)
-        .map(|r| target[r] - preamp - ls_gain * ls_shape[r] - hs_gain * hs_shape[r])
+    let mut resid: Vec<f64> = target
+        .iter()
+        .zip(ls_shape.iter().zip(&hs_shape))
+        .map(|(t, (ls, hs))| t - preamp - ls_gain * ls - hs_gain * hs)
         .collect();
     for _ in 0..n_peaks {
-        let (idx, &peak) = resid
+        let largest = resid
             .iter()
-            .enumerate()
-            .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
-            .unwrap();
+            .zip(freqs)
+            .max_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
+        let Some((&peak, &peak_freq)) = largest else {
+            break;
+        };
         if peak.abs() < 0.05 {
             break;
         }
         let f = Filt {
             kind: Kind::Peaking,
-            fc: freqs[idx].clamp(FC_MIN, FC_MAX),
+            fc: peak_freq.clamp(FC_MIN, FC_MAX),
             gain: peak.clamp(-GAIN_MAX, GAIN_MAX),
             q: 3.0,
         };
-        for (r, res) in resid.iter_mut().enumerate() {
-            *res -= unit_db(&f, freqs[r]) * f.gain;
+        for (res, &freq) in resid.iter_mut().zip(freqs) {
+            *res -= unit_db(&f, freq) * f.gain;
         }
         filts.push(f);
     }
@@ -289,6 +286,10 @@ fn pack(preamp: f64, filts: &[Filt]) -> Vec<f64> {
 }
 
 /// Inverse of [`pack`], using `template` for filter kinds/order; clamps to bounds.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "p always has the layout `pack` built from the same template"
+)]
 fn unpack(p: &[f64], template: &[Filt]) -> (f64, Vec<Filt>) {
     let preamp = p[0];
     let mut i = 1;
@@ -339,7 +340,6 @@ fn lm_optimize(
     let template = filts.to_vec();
     let mut p = pack(preamp, filts);
     let n_pts = freqs.len();
-    let n_par = p.len();
 
     // Parameter indices that hold a band gain (for the ridge penalty). Layout
     // matches `pack`: [preamp, (log fc, gain[, log q])…].
@@ -361,30 +361,32 @@ fn lm_optimize(
     let mut lambda = 1e-2;
 
     for _ in 0..MAX_ITERS {
-        // Forward-difference Jacobian: J[k][j] = ∂r_k/∂p_j.
-        let mut jac = vec![vec![0.0f64; n_par]; n_pts];
-        for j in 0..n_par {
-            let h = (p[j].abs() * 1e-5).max(1e-6);
+        // Forward-difference Jacobian, one column per parameter:
+        // J[j][k] = ∂r_k/∂p_j.
+        let mut jac: Vec<Vec<f64>> = Vec::with_capacity(p.len());
+        for (j, p_j) in p.iter().enumerate() {
+            let h = (p_j.abs() * 1e-5).max(1e-6);
             let mut pp = p.clone();
-            pp[j] += h;
-            let rp = residuals(&pp, &template, freqs, target);
-            for k in 0..n_pts {
-                jac[k][j] = (rp[k] - r[k]) / h;
+            if let Some(nudged) = pp.get_mut(j) {
+                *nudged += h;
             }
+            let rp = residuals(&pp, &template, freqs, target);
+            jac.push(
+                rp.iter()
+                    .zip(&r)
+                    .map(|(rp_k, r_k)| (rp_k - r_k) / h)
+                    .collect(),
+            );
         }
         // Normal equations JᵀJ and Jᵀr.
-        let mut jtj = vec![vec![0.0f64; n_par]; n_par];
-        let mut jtr = vec![0.0f64; n_par];
-        for a in 0..n_par {
-            for b in a..n_par {
-                let s: f64 = (0..n_pts).map(|k| jac[k][a] * jac[k][b]).sum();
-                jtj[a][b] = s;
-                jtj[b][a] = s;
-            }
-            jtr[a] = (0..n_pts).map(|k| jac[k][a] * r[k]).sum();
-        }
+        let mut jtj = normal_matrix(&jac);
+        let mut jtr: Vec<f64> = jac.iter().map(|col| dot(col, &r)).collect();
         // Gain ridge: minimise ‖r‖² + GAIN_RIDGE·Σ gainᵢ². Adds to the gain
         // diagonal and pulls each gain toward zero in the gradient.
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "gain_idx follows the layout of `pack`, so every index is a parameter of p"
+        )]
         for &gi in &gain_idx {
             jtj[gi][gi] += GAIN_RIDGE;
             jtr[gi] += GAIN_RIDGE * p[gi];
@@ -394,8 +396,10 @@ fn lm_optimize(
         let mut stepped = false;
         for _ in 0..12 {
             let mut aug = jtj.clone();
-            for a in 0..n_par {
-                aug[a][a] += lambda * jtj[a][a].max(1e-9);
+            for (a, row) in aug.iter_mut().enumerate() {
+                if let Some(diagonal) = row.get_mut(a) {
+                    *diagonal += lambda * diagonal.max(1e-9);
+                }
             }
             let rhs: Vec<f64> = jtr.iter().map(|x| -x).collect();
             let Some(delta) = solve(aug, rhs) else {
@@ -473,9 +477,27 @@ fn biquad_db(c: &BiquadCoeffs, f: f64) -> f64 {
     20.0 * (num / den).log10()
 }
 
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// `AᵀA` for a matrix given as its columns.
+fn normal_matrix<C: AsRef<[f64]>>(cols: &[C]) -> Vec<Vec<f64>> {
+    cols.iter()
+        .map(|a| cols.iter().map(|b| dot(a.as_ref(), b.as_ref())).collect())
+        .collect()
+}
+
 /// Solve `m x = b` by Gaussian elimination with partial pivoting. `None` if
 /// singular.
-#[allow(clippy::needless_range_loop)] // index-based elimination reads clearest here
+#[expect(
+    clippy::needless_range_loop,
+    reason = "index-based elimination reads clearest here"
+)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "callers pass an n*n matrix with an n-long b, and every index runs over 0..n"
+)]
 fn solve(mut m: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
     let n = b.len();
     for col in 0..n {
@@ -643,7 +665,7 @@ mod tests {
             (0..1000).map(|i| (20.0 + f64::from(i), 0.0)).collect(), // over MAX_FIT_POINTS
         ];
         for pts in point_sets {
-            let _ = fit_graphic_eq(pts);
+            drop(fit_graphic_eq(pts));
         }
 
         let lines: &[&str] = &[

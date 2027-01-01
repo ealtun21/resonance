@@ -23,7 +23,7 @@ use ratatui::{
 
 const DB_RANGE: f64 = 18.0;
 
-pub fn render(app: &App, frame: &mut Frame) {
+pub(crate) fn render(app: &App, frame: &mut Frame) {
     let p = crate::layout::panes(
         frame.area(),
         app.prefs.show_spectrum,
@@ -674,9 +674,9 @@ fn render_eq_curve(app: &App, frame: &mut Frame, area: Rect) {
     let curve_data = curve::curve_points(&bands, sr, n_points);
 
     let ticks = curve::x_axis_ticks();
-    // x_axis_ticks() is a non-empty constant list, so first/last always exist.
-    let log_min = ticks[0].0;
-    let log_max = ticks[ticks.len() - 1].0;
+    let (Some(&(log_min, _)), Some(&(log_max, _))) = (ticks.first(), ticks.last()) else {
+        return;
+    };
 
     // Band markers: a dot at (log10(freq), gain) for each enabled band, with the
     // selected one split out so it draws last in its highlight colour.
@@ -786,7 +786,7 @@ fn curve_runs(points: &[(f64, f64)]) -> Vec<(Color, Vec<(f64, f64)>)> {
     fn bucket(g: f64) -> u8 {
         if g >= 1.0 { 2 } else { u8::from(g > -1.0) }
     }
-    fn colour(bk: u8) -> Color {
+    const fn colour(bk: u8) -> Color {
         match bk {
             2 => Color::Green,
             0 => Color::LightRed,
@@ -797,18 +797,16 @@ fn curve_runs(points: &[(f64, f64)]) -> Vec<(Color, Vec<(f64, f64)>)> {
     let mut cur: Option<u8> = None;
     for &p in points {
         let bk = bucket(p.1);
-        if cur == Some(bk) {
-            runs.last_mut().unwrap().1.push(p);
-        } else {
-            // Bridge to the previous run's endpoint so the line stays continuous
-            // across the colour change.
-            let mut seg = Vec::new();
-            if let Some(prev) = runs.last().and_then(|r| r.1.last().copied()) {
-                seg.push(prev);
+        match runs.last_mut() {
+            Some((_, seg)) if cur == Some(bk) => seg.push(p),
+            last => {
+                // Bridge to the previous run's endpoint so the line stays
+                // continuous across the colour change.
+                let bridge = last.and_then(|(_, seg)| seg.last().copied());
+                let seg = bridge.into_iter().chain([p]).collect();
+                runs.push((colour(bk), seg));
+                cur = Some(bk);
             }
-            seg.push(p);
-            runs.push((colour(bk), seg));
-            cur = Some(bk);
         }
     }
     runs
@@ -864,15 +862,15 @@ fn render_spectrum(app: &App, frame: &mut Frame, area: Rect) {
     // where every column gets its own height (no flat, blocky plateaus).
     let w = inner.width;
     let sample = |data: &[f32], cx: u16| -> f64 {
+        let level = |i: usize| data.get(i).map_or(0.0, |v| f64::from(v.clamp(0.0, 1.0)));
         if w <= 1 {
-            return f64::from(data[0].clamp(0.0, 1.0));
+            return level(0);
         }
         let pos = f64::from(cx) / f64::from(w - 1) * (n - 1) as f64;
         let i0 = pos.floor() as usize;
         let i1 = (i0 + 1).min(n - 1);
         let frac = pos - i0 as f64;
-        let a = f64::from(data[i0].clamp(0.0, 1.0));
-        let b = f64::from(data[i1].clamp(0.0, 1.0));
+        let (a, b) = (level(i0), level(i1));
         a + (b - a) * frac
     };
 
@@ -905,7 +903,8 @@ fn render_spectrum(app: &App, frame: &mut Frame, area: Rect) {
             };
             // Up tip: lower block fills from the cell bottom (continuous upward).
             let yu = center_up - 1 - full;
-            buf[(x, yu)].set_char(LOWER[rem]).set_fg(color);
+            let tip = LOWER.get(rem).copied().unwrap_or(' ');
+            buf[(x, yu)].set_char(tip).set_fg(color);
             // Down tip: approximate an "upper" partial so the fill stays continuous.
             let yd = center_up + full;
             if yd < bottom {
@@ -947,7 +946,9 @@ fn render_effects(app: &App, frame: &mut Frame, area: Rect) {
 
 fn render_effect_row(app: &App, frame: &mut Frame, idx: usize, area: Rect, panel_focused: bool) {
     let selected = panel_focused && app.effect_cursor == idx;
-    let name = EFFECT_NAMES[idx];
+    let Some(&name) = EFFECT_NAMES.get(idx) else {
+        return;
+    };
 
     let (intensity, enabled) = app
         .state
@@ -979,16 +980,16 @@ fn render_effect_row(app: &App, frame: &mut Frame, idx: usize, area: Rect, panel
     let ratio = intensity.abs().clamp(0.0, 1.0);
 
     // Layout: name (10) + gauge (remaining) + " NNNN% " (6) + gap (1) + enable (1)
-    let row = Layout::horizontal([
+    let [name_area, gauge_area, pct_area, _gap, enable_area] = Layout::horizontal([
         Constraint::Length(10),
         Constraint::Min(6),
         Constraint::Length(6),
         Constraint::Length(1),
         Constraint::Length(1),
     ])
-    .split(area);
+    .areas(area);
 
-    frame.render_widget(Paragraph::new(Span::styled(name, name_style)), row[0]);
+    frame.render_widget(Paragraph::new(Span::styled(name, name_style)), name_area);
 
     let gauge_color = if !enabled {
         Color::DarkGray
@@ -1004,15 +1005,14 @@ fn render_effect_row(app: &App, frame: &mut Frame, idx: usize, area: Rect, panel
         .gauge_style(Style::default().fg(gauge_color).bg(Color::Black))
         .ratio(ratio)
         .label("");
-    frame.render_widget(gauge, row[1]);
+    frame.render_widget(gauge, gauge_area);
 
     frame.render_widget(
         Paragraph::new(format!(" {label}")).style(Style::default().fg(Color::Gray)),
-        row[2],
+        pct_area,
     );
 
-    // row[3] is an intentional gap between the % and the enable indicator.
-    frame.render_widget(Paragraph::new(Line::from(vec![enable_sym])), row[4]);
+    frame.render_widget(Paragraph::new(Line::from(vec![enable_sym])), enable_area);
 }
 
 // ── Applications panel ──────────────────────────────────────────────────────
@@ -1051,8 +1051,8 @@ fn render_apps(app: &App, frame: &mut Frame, area: Rect) {
         return;
     }
     let rows = Layout::vertical(vec![Constraint::Length(1); shown]).split(inner);
-    for (idx, line) in rows.iter().enumerate() {
-        render_app_row(app, frame, &state.apps[idx], idx, *line, focused);
+    for (idx, (line, stream)) in rows.iter().zip(&state.apps).enumerate() {
+        render_app_row(app, frame, stream, idx, *line, focused);
     }
 }
 
@@ -1088,8 +1088,8 @@ fn render_sinks(app: &App, frame: &mut Frame, area: Rect) {
         return;
     }
     let rows = Layout::vertical(vec![Constraint::Length(1); shown]).split(inner);
-    for (idx, line) in rows.iter().enumerate() {
-        render_sink_row(app, frame, &state.sinks[idx], idx, *line, focused);
+    for (idx, (line, sink)) in rows.iter().zip(&state.sinks).enumerate() {
+        render_sink_row(app, frame, sink, idx, *line, focused);
     }
 }
 
@@ -1123,19 +1123,19 @@ fn render_sink_row(
     let ratio = sink.volume.clamp(0.0, 1.0);
 
     // Layout mirrors the app row: mute(1) · gap(1) · name(18) · gauge · " NNNN%"
-    let row = Layout::horizontal([
+    let [mute_area, _gap, name_area, gauge_area, pct_area] = Layout::horizontal([
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(18),
         Constraint::Min(6),
         Constraint::Length(6),
     ])
-    .split(area);
+    .areas(area);
 
-    frame.render_widget(Paragraph::new(Line::from(vec![mute_sym])), row[0]);
+    frame.render_widget(Paragraph::new(Line::from(vec![mute_sym])), mute_area);
     frame.render_widget(
         Paragraph::new(Span::styled(fit_name(label, 18), name_style)),
-        row[2],
+        name_area,
     );
     let gauge_color = if sink.muted {
         Color::DarkGray
@@ -1148,10 +1148,10 @@ fn render_sink_row(
         .gauge_style(Style::default().fg(gauge_color).bg(Color::Black))
         .ratio(ratio)
         .label("");
-    frame.render_widget(gauge, row[3]);
+    frame.render_widget(gauge, gauge_area);
     frame.render_widget(
         Paragraph::new(format!(" {pct:4}%")).style(Style::default().fg(Color::Gray)),
-        row[4],
+        pct_area,
     );
 }
 
@@ -1191,19 +1191,19 @@ fn render_app_row(
     let ratio = stream.volume.clamp(0.0, 1.0);
 
     // Layout: mute(1) · gap(1) · name(18) · gauge(min) · " NNNN%"(6)
-    let row = Layout::horizontal([
+    let [mute_area, _gap, name_area, gauge_area, pct_area] = Layout::horizontal([
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(18),
         Constraint::Min(6),
         Constraint::Length(6),
     ])
-    .split(area);
+    .areas(area);
 
-    frame.render_widget(Paragraph::new(Line::from(vec![mute_sym])), row[0]);
+    frame.render_widget(Paragraph::new(Line::from(vec![mute_sym])), mute_area);
     frame.render_widget(
         Paragraph::new(Span::styled(fit_name(&stream.display_name, 18), name_style)),
-        row[2],
+        name_area,
     );
     let gauge_color = if stream.muted {
         Color::DarkGray
@@ -1216,19 +1216,21 @@ fn render_app_row(
         .gauge_style(Style::default().fg(gauge_color).bg(Color::Black))
         .ratio(ratio)
         .label("");
-    frame.render_widget(gauge, row[3]);
+    frame.render_widget(gauge, gauge_area);
     frame.render_widget(
         Paragraph::new(format!(" {pct:4}%")).style(Style::default().fg(Color::Gray)),
-        row[4],
+        pct_area,
     );
 }
 
 // ── EQ bands panel ────────────────────────────────────────────────────────
 
-/// Render a single text cell into `rect`. Shared by the band header and data
+/// Render a single text cell into `rect` (nothing without one). Shared by the band header and data
 /// rows so every cell aligns and styles identically.
-fn put_cell(frame: &mut Frame, rect: Rect, text: &str, style: Style, align: Alignment) {
-    frame.render_widget(Paragraph::new(text).style(style).alignment(align), rect);
+fn put_cell(frame: &mut Frame, rect: Option<&Rect>, text: &str, style: Style, align: Alignment) {
+    if let Some(&rect) = rect {
+        frame.render_widget(Paragraph::new(text).style(style).alignment(align), rect);
+    }
 }
 
 /// Header-row column labels, chosen by available width: long words when the
@@ -1243,7 +1245,7 @@ struct BandHeaderLabels {
 
 impl BandHeaderLabels {
     /// Pick labels for the wide (`full_names`) or narrow layout.
-    fn for_width(full_names: bool) -> Self {
+    const fn for_width(full_names: bool) -> Self {
         if full_names {
             Self {
                 freq: "Freq",
@@ -1299,7 +1301,7 @@ fn band_panel_title(focused: bool, field: BandField) -> String {
 
 /// On/off glyph for a band's enabled state — wordy when the table is wide,
 /// a bare bullet when narrow.
-fn band_enable_label(enabled: bool, full_names: bool) -> &'static str {
+const fn band_enable_label(enabled: bool, full_names: bool) -> &'static str {
     match (enabled, full_names) {
         (true, true) => "● On",
         (false, true) => "○ Off",
@@ -1359,12 +1361,18 @@ fn render_bands(app: &App, frame: &mut Frame, area: Rect) {
     let visible = (inner.height - 1) as usize;
     let offset = crate::layout::band_scroll_offset(app.band_cursor, bands.len(), visible);
 
-    for (vis, i) in (offset..bands.len()).take(visible).enumerate() {
+    for (vis, (i, band)) in bands
+        .iter()
+        .enumerate()
+        .skip(offset)
+        .take(visible)
+        .enumerate()
+    {
         let y = inner.y + 1 + vis as u16;
         let row_rect = Rect::new(inner.x, y, inner.width, 1);
         let selected = focused && app.band_cursor == i;
         render_band_row(
-            app, frame, row_rect, i, &bands[i], selected, show_ch, full_names, &layout, channels,
+            app, frame, row_rect, i, band, selected, show_ch, full_names, &layout, channels,
         );
     }
 }
@@ -1394,41 +1402,50 @@ fn render_band_header(
     };
 
     let labels = BandHeaderLabels::for_width(full_names);
-    put_cell(frame, hcols[0], "#", hdr, Alignment::Right);
-    put_cell(frame, hcols[1], "Type", hdr, Alignment::Left);
+    put_cell(frame, hcols.first(), "#", hdr, Alignment::Right);
+    put_cell(frame, hcols.get(1), "Type", hdr, Alignment::Left);
     put_cell(
         frame,
-        hcols[2],
+        hcols.get(2),
         labels.freq,
         field_hdr(BandField::Freq),
         Alignment::Right,
     );
     put_cell(
         frame,
-        hcols[3],
+        hcols.get(3),
         labels.gain,
         field_hdr(BandField::Gain),
         Alignment::Right,
     );
     put_cell(
         frame,
-        hcols[4],
+        hcols.get(4),
         "Q",
         field_hdr(BandField::Q),
         Alignment::Center,
     );
-    put_cell(frame, hcols[6], labels.enabled, hdr, Alignment::Center);
+    put_cell(frame, hcols.get(6), labels.enabled, hdr, Alignment::Center);
     if let Some(ci) = idx.ch {
-        put_cell(frame, hcols[ci], "Ch", hdr, Alignment::Left);
+        put_cell(frame, hcols.get(ci), "Ch", hdr, Alignment::Left);
     }
-    put_cell(frame, hcols[idx.bar], labels.bar, hdr, Alignment::Center);
+    put_cell(
+        frame,
+        hcols.get(idx.bar),
+        labels.bar,
+        hdr,
+        Alignment::Center,
+    );
 }
 
 /// Render one band's data row: index, type, freq, gain, Q, enable, optional
 /// channel tag, and the gain bar. The active edit field is drawn inverse, a
 /// disabled band greys out, and the selected row gets a subtle background
 /// stripe + bold cells.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the per-table facts are worked out once by the caller, not once per row"
+)]
 fn render_band_row(
     app: &App,
     frame: &mut Frame,
@@ -1443,7 +1460,7 @@ fn render_band_row(
 ) {
     let cols = crate::layout::band_columns(row_rect, show_ch);
     let idx = BandColumnIndices::resolve(cols.len(), show_ch);
-    let bar_rect = cols[idx.bar];
+    let bar_rect = cols.get(idx.bar);
 
     let audition = app
         .state
@@ -1520,42 +1537,42 @@ fn render_band_row(
 
     put_cell(
         frame,
-        cols[0],
+        cols.first(),
         &format!("{}", i + 1),
         cell(Color::Gray),
         Alignment::Right,
     );
     put_cell(
         frame,
-        cols[1],
+        cols.get(1),
         &type_name,
         cell(Color::Cyan),
         Alignment::Left,
     );
     put_cell(
         frame,
-        cols[2],
+        cols.get(2),
         &fmt_freq(b.freq),
         field_or(BandField::Freq, freq_color(b.freq)),
         Alignment::Right,
     );
     put_cell(
         frame,
-        cols[3],
+        cols.get(3),
         &format!("{:+.1}", b.gain_db),
         field_or(BandField::Gain, gain_color(b.gain_db)),
         Alignment::Right,
     );
     put_cell(
         frame,
-        cols[4],
+        cols.get(4),
         &format!("{:.2}", b.q),
         field_or(BandField::Q, Color::Gray),
         Alignment::Right,
     );
     put_cell(
         frame,
-        cols[6],
+        cols.get(6),
         band_enable_label(b.enabled, full_names),
         cell(Color::Green),
         Alignment::Center,
@@ -1569,9 +1586,9 @@ fn render_band_row(
         } else {
             Color::Cyan
         };
-        put_cell(frame, cols[ci], &tag, cell(col), Alignment::Left);
+        put_cell(frame, cols.get(ci), &tag, cell(col), Alignment::Left);
     }
-    let bar = gain_bar(b.gain_db, bar_rect.width as usize);
+    let bar = gain_bar(b.gain_db, bar_rect.map_or(0, |r| r.width as usize));
     put_cell(
         frame,
         bar_rect,
@@ -1591,10 +1608,10 @@ fn channel_tag(mask: ChannelMask, layout: &[String], channels: usize) -> String 
         .filter(|&c| mask.contains(c))
         .map(|c| layout.get(c).map_or("?", String::as_str))
         .collect();
-    match names.len() {
-        0 => "none".to_string(),
-        1 | 2 => names.join(" "),
-        _ => format!("{} +{}", names[0], names.len() - 1),
+    match names.as_slice() {
+        [] => "none".to_string(),
+        [_] | [_, _] => names.join(" "),
+        [first, rest @ ..] => format!("{first} +{}", rest.len()),
     }
 }
 
@@ -1608,18 +1625,19 @@ fn gain_bar(db: f64, width: usize) -> String {
     let half = centre.min(width - centre - 1);
     let t = (db / DB_RANGE).clamp(-1.0, 1.0);
     let n = (t.abs() * half as f64).round() as usize;
-    let mut cells = vec![' '; width];
-    cells[centre] = if n == 0 { '┊' } else { '│' };
-    if db >= 0.0 {
-        for k in 1..=n {
-            cells[centre + k] = '█';
-        }
+    let filled = if db >= 0.0 {
+        centre + 1..centre + n + 1
     } else {
-        for k in 1..=n {
-            cells[centre - k] = '█';
-        }
-    }
-    cells.into_iter().collect()
+        centre - n..centre
+    };
+    let tick = if n == 0 { '┊' } else { '│' };
+    (0..width)
+        .map(|i| match i {
+            i if i == centre => tick,
+            i if filled.contains(&i) => '█',
+            _ => ' ',
+        })
+        .collect()
 }
 
 // ── Band cell colour mapping ───────────────────────────────────────────────
@@ -1703,8 +1721,8 @@ fn render_browser(b: &Browser, frame: &mut Frame, area: Rect) {
     let inner = block.inner(dialog);
     frame.render_widget(block, dialog);
 
-    let cols =
-        Layout::horizontal([Constraint::Percentage(42), Constraint::Percentage(58)]).split(inner);
+    let [list_area, preview_area] =
+        Layout::horizontal([Constraint::Percentage(42), Constraint::Percentage(58)]).areas(inner);
 
     // ── File list ──
     let items: Vec<ListItem> = b
@@ -1731,15 +1749,15 @@ fn render_browser(b: &Browser, frame: &mut Frame, area: Rect) {
     let list = List::new(items)
         .highlight_symbol("▶ ")
         .highlight_style(Style::default().fg(Color::Yellow).bold());
-    frame.render_stateful_widget(list, cols[0], &mut list_state);
+    frame.render_stateful_widget(list, list_area, &mut list_state);
 
     // ── Preview pane ──
     let preview_block = Block::default()
         .borders(Borders::LEFT)
         .border_style(Style::default().fg(Color::DarkGray))
         .title(Line::from(" Preview ").fg(Color::Magenta));
-    let preview_inner = preview_block.inner(cols[1]);
-    frame.render_widget(preview_block, cols[1]);
+    let preview_inner = preview_block.inner(preview_area);
+    frame.render_widget(preview_block, preview_area);
 
     let lines: Vec<Line> = b
         .preview
@@ -1969,12 +1987,12 @@ fn render_squig_browse(
     let inner = block.inner(dialog);
     frame.render_widget(block, dialog);
 
-    let rows = Layout::vertical([
+    let [search_area, status_area, list_area] = Layout::vertical([
         Constraint::Length(1), // search
         Constraint::Length(1), // status
         Constraint::Min(1),    // list
     ])
-    .split(inner);
+    .areas(inner);
 
     // Search line (with a fake caret) + a busy spinner.
     let busy = if app.dl_busy { "  ⟳ loading…" } else { "" };
@@ -1984,7 +2002,7 @@ fn render_squig_browse(
             Span::styled(format!("{query}█"), Style::default().fg(Color::White)),
             Span::styled(busy, Style::default().fg(Color::Cyan)),
         ])),
-        rows[0],
+        search_area,
     );
 
     // Status line (worker messages, or a warming hint before the catalog lands).
@@ -1997,14 +2015,14 @@ fn render_squig_browse(
     };
     frame.render_widget(
         Paragraph::new(format!(" {status}")).style(Style::default().fg(Color::DarkGray)),
-        rows[1],
+        status_area,
     );
 
     let Some(cat) = &app.catalog else {
         frame.render_widget(
             Paragraph::new(" (loading squig.link catalog…)")
                 .style(Style::default().fg(Color::DarkGray)),
-            rows[2],
+            list_area,
         );
         return;
     };
@@ -2044,7 +2062,7 @@ fn render_squig_browse(
         };
         frame.render_widget(
             Paragraph::new(msg).style(Style::default().fg(Color::DarkGray)),
-            rows[2],
+            list_area,
         );
         return;
     }
@@ -2054,7 +2072,7 @@ fn render_squig_browse(
     let list = List::new(items)
         .highlight_symbol("▶ ")
         .highlight_style(Style::default().fg(Color::Yellow).bold());
-    frame.render_stateful_widget(list, rows[2], &mut st);
+    frame.render_stateful_widget(list, list_area, &mut st);
 }
 
 // ── Settings popup ─────────────────────────────────────────────────────────
@@ -2074,10 +2092,8 @@ fn render_settings(s: &SettingsState, app: &App, frame: &mut Frame, area: Rect) 
     let inner = block.inner(dialog);
     frame.render_widget(block, dialog);
 
-    let cols = Layout::horizontal([Constraint::Length(16), Constraint::Min(1)]).split(inner);
-
-    let tab_col = cols[0];
-    let content_col = cols[1];
+    let [tab_col, content_col] =
+        Layout::horizontal([Constraint::Length(16), Constraint::Min(1)]).areas(inner);
 
     // Right-border divider on the tab column.
     let tab_border = Block::default()
@@ -2279,9 +2295,8 @@ fn render_tab_reference(s: &SettingsState, app: &App, frame: &mut Frame, area: R
 }
 
 fn render_tab_profiles(s: &SettingsState, app: &App, frame: &mut Frame, area: Rect) {
-    let rows = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(area);
-    let content = rows[0];
-    let hints = rows[1];
+    let [content, hints] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
 
     // "(active)" = the profile currently loaded onto the chain. LoadProfile sets
     // current_preset to the profile name, so match on that (mapped_profile only
@@ -2300,8 +2315,8 @@ fn render_tab_profiles(s: &SettingsState, app: &App, frame: &mut Frame, area: Re
     } else {
         let visible = content.height as usize;
         let offset = crate::layout::band_scroll_offset(s.cursor, s.profiles.len(), visible);
-        for (vis, i) in (offset..s.profiles.len()).take(visible).enumerate() {
-            let name = &s.profiles[i];
+        let shown = s.profiles.iter().enumerate().skip(offset).take(visible);
+        for (vis, (i, name)) in shown.enumerate() {
             let y = content.y + vis as u16;
             let row = Rect::new(content.x, y, content.width, 1);
             let is_active = active_profile == Some(name.as_str());
@@ -2335,17 +2350,13 @@ fn render_tab_profiles(s: &SettingsState, app: &App, frame: &mut Frame, area: Re
 }
 
 fn render_tab_mappings(s: &SettingsState, app: &App, frame: &mut Frame, area: Rect) {
-    let rows = Layout::vertical([
+    let [status_row, header_row, list_area, hints] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Min(1),
         Constraint::Length(1),
     ])
-    .split(area);
-    let status_row = rows[0];
-    let header_row = rows[1];
-    let list_area = rows[2];
-    let hints = rows[3];
+    .areas(area);
 
     let active_output = app
         .state
@@ -2389,8 +2400,8 @@ fn render_tab_mappings(s: &SettingsState, app: &App, frame: &mut Frame, area: Re
     } else {
         let visible = list_area.height as usize;
         let offset = crate::layout::band_scroll_offset(s.cursor, s.mappings.len(), visible);
-        for (vis, i) in (offset..s.mappings.len()).take(visible).enumerate() {
-            let (out, profile) = &s.mappings[i];
+        let shown = s.mappings.iter().enumerate().skip(offset).take(visible);
+        for (vis, (i, (out, profile))) in shown.enumerate() {
             let y = list_area.y + vis as u16;
             let row = Rect::new(list_area.x, y, list_area.width, 1);
             let is_active = active_output == Some(out.as_str());
@@ -2422,9 +2433,8 @@ fn render_tab_mappings(s: &SettingsState, app: &App, frame: &mut Frame, area: Re
 }
 
 fn render_tab_devices(s: &SettingsState, app: &App, frame: &mut Frame, area: Rect) {
-    let rows = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(area);
-    let content = rows[0];
-    let hints = rows[1];
+    let [content, hints] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
 
     let active_output = app
         .state
@@ -2439,8 +2449,8 @@ fn render_tab_devices(s: &SettingsState, app: &App, frame: &mut Frame, area: Rec
     } else {
         let visible = content.height as usize;
         let offset = crate::layout::band_scroll_offset(s.cursor, s.sinks.len(), visible);
-        for (vis, i) in (offset..s.sinks.len()).take(visible).enumerate() {
-            let sink = &s.sinks[i];
+        let shown = s.sinks.iter().enumerate().skip(offset).take(visible);
+        for (vis, (i, sink)) in shown.enumerate() {
             let y = content.y + vis as u16;
             let row = Rect::new(content.x, y, content.width, 1);
             let is_active = active_output == Some(sink.as_str());
@@ -3291,8 +3301,6 @@ mod tests {
         }
     }
 
-    // float_cmp: asserts adj_tilt is unchanged vs a stored snapshot (exact, no math).
-    #[allow(clippy::float_cmp)]
     #[test]
     fn reference_customizer_adjust_is_reference_tab_only() {
         let mut app = App::new();
@@ -3392,8 +3400,6 @@ mod tests {
         assert_eq!(off.spectrum.height, 0, "hidden spectrum takes no rows");
     }
 
-    // float_cmp: asserts the JSON round-trip preserves the exact 3.0 literal.
-    #[allow(clippy::float_cmp)]
     #[test]
     fn reference_persists_as_json_round_trip() {
         use resonance_reference::reference::{PersistedReference, ReferenceState};
@@ -3588,8 +3594,6 @@ mod tests {
         assert_eq!(no_ch.bar, 7);
     }
 
-    // float_cmp: marker mapping is a copy/clamp, not arithmetic — exact equality.
-    #[allow(clippy::float_cmp)]
     #[test]
     fn band_marker_point_clamps_gain_to_range() {
         let mut b = band(1000.0, ChannelMask::ALL);

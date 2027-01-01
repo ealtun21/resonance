@@ -23,7 +23,11 @@ fn log_path() -> std::path::PathBuf {
 
 /// Append a line to the APO log. Never panics, never blocks the RT path beyond a
 /// short mutex; intended for lifecycle events, not per-frame logging.
-pub fn line(msg: &str) {
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "a log line that cannot be written is dropped: logging must never affect the audio path"
+)]
+pub(crate) fn line(msg: &str) {
     let _g = LOCK.lock();
     let path = log_path();
     if let Ok(mut f) = std::fs::OpenOptions::new()

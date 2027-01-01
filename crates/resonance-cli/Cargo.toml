@@ -18,13 +18,15 @@ clap = { workspace = true }
 clap_complete = { workspace = true }
 anyhow = { workspace = true }
 ureq = { workspace = true }
-# `verify` harness: tone generation (hound), FFT analysis (rustfft), baseline
-# JSON (serde/serde_json). All pure Rust — keeps the musl static build working.
-hound = { workspace = true }
+# `verify` harness: FFT analysis (rustfft), baseline JSON (serde/serde_json).
+# All pure Rust — keeps the musl static build working.
 rustfft = { workspace = true }
 resonance-dsp = { path = "../resonance-dsp" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[build-dependencies]
+embed-resource = { workspace = true }
 
 [lints]
 workspace = true
@@ -33,6 +35,10 @@ workspace = true
 # (`status | head`) exits quietly instead of panicking.
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+
+# `verify` tone generation where the daemon plays it back (Windows plays over WASAPI).
+[target.'cfg(not(windows))'.dependencies]
+hound = { workspace = true }
 
 # `verify` on Windows: the daemon owns no audio path there (the APO does), so
 # the harness plays its tone and captures the post-APO result itself via

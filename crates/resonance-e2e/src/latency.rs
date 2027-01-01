@@ -8,16 +8,14 @@ use std::path::Path;
 
 #[must_use]
 pub fn median(mut v: Vec<f64>) -> Option<f64> {
-    if v.is_empty() {
-        return None;
-    }
     v.sort_by(f64::total_cmp);
     let m = v.len() / 2;
-    Some(if v.len() % 2 == 1 {
-        v[m]
-    } else {
-        f64::midpoint(v[m - 1], v[m])
-    })
+    let upper = *v.get(m)?;
+    if v.len() % 2 == 1 {
+        return Some(upper);
+    }
+    let lower = *v.get(m.checked_sub(1)?)?;
+    Some(f64::midpoint(lower, upper))
 }
 
 /// Arrival lag in frames of each chirp: `template` (the raw chirp) against
@@ -162,7 +160,7 @@ mod tests {
     #[test]
     fn baselines_round_trip_and_missing_file_is_empty() {
         let p = std::env::temp_dir().join(format!("resonance-e2e-bl-{}.toml", std::process::id()));
-        let _ = std::fs::remove_file(&p);
+        std::fs::remove_file(&p).ok();
         assert!(load_baselines(&p).unwrap().is_empty());
         let m = BTreeMap::from([("flat@48000x2".to_string(), 1.25)]);
         save_baselines(&p, &m).unwrap();

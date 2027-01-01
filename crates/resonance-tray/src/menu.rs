@@ -7,7 +7,7 @@ use resonance_ipc::{Command, DaemonState};
 /// (see [`plan_command`]) — the rest are side-effecting (service lifecycle, UI
 /// process launch, local config) and handled directly by `daemon.rs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MenuAction {
+pub(crate) enum MenuAction {
     TogglePower,
     LoadProfile(String),
     DaemonStart,
@@ -24,7 +24,7 @@ pub enum MenuAction {
 /// Everything the tray menu needs to render itself, derived from the latest
 /// daemon snapshot (or its absence) plus local config/discovery state.
 #[derive(Debug, Clone, PartialEq)]
-pub struct MenuModel {
+pub(crate) struct MenuModel {
     pub daemon_up: bool,
     pub power: bool,
     pub status: String,
@@ -47,7 +47,7 @@ pub struct MenuModel {
 /// Build the display model from the latest daemon snapshot (or `None` when the
 /// daemon is unreachable) plus local config/discovery.
 #[must_use]
-pub fn build_model(
+pub(crate) fn build_model(
     state: Option<&DaemonState>,
     cfg: &TrayConfig,
     uis: &[Ui],
@@ -105,7 +105,7 @@ pub fn build_model(
 /// "Quit Resonance" when it also tears down the daemon (everything), else the
 /// tray-only "Quit tray".
 #[must_use]
-pub fn quit_label(quit_stops_daemon: bool) -> &'static str {
+pub(crate) const fn quit_label(quit_stops_daemon: bool) -> &'static str {
     if quit_stops_daemon {
         "Quit Resonance"
     } else {
@@ -116,7 +116,7 @@ pub fn quit_label(quit_stops_daemon: bool) -> &'static str {
 /// Map an action to a daemon `Command`, or `None` if it is handled by
 /// side-effecting code (service lifecycle, UI launch, autostart, quit).
 #[must_use]
-pub fn plan_command(action: &MenuAction, state: Option<&DaemonState>) -> Option<Command> {
+pub(crate) fn plan_command(action: &MenuAction, state: Option<&DaemonState>) -> Option<Command> {
     match action {
         MenuAction::TogglePower => {
             let enabled = state.is_none_or(|s| s.enabled);

@@ -190,17 +190,31 @@ struct Source {
 
 /// Spawn the download worker. Returns the command sender + event receiver.
 ///
-/// # Panics
-///
-/// Panics if the OS refuses to spawn the background worker thread.
+/// If the OS refuses the worker thread, the receiver yields that as one
+/// [`DlEvent::Status`] and the channel is closed.
 pub fn spawn(ctx: Wake) -> (Sender<DlCmd>, Receiver<DlEvent>) {
     let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<DlCmd>();
     let (ev_tx, ev_rx) = std::sync::mpsc::channel::<DlEvent>();
-    std::thread::Builder::new()
+    let failure_tx = ev_tx.clone();
+    if let Err(e) = std::thread::Builder::new()
         .name("resonance-curves".into())
         .spawn(move || worker(cmd_rx, ev_tx, &ctx))
-        .expect("spawn curve downloader");
+    {
+        emit(
+            &failure_tx,
+            DlEvent::Status(format!("curve downloader: {e}")),
+        );
+    }
     (cmd_tx, ev_rx)
+}
+
+/// Hand an event to the UI.
+fn emit(tx: &Sender<DlEvent>, event: DlEvent) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a closed receiver means the client is gone; the worker then ends at its next recv"
+    )]
+    let _ = tx.send(event);
 }
 
 /// How long a cached catalog index (`squigsites.json`, each db's
@@ -210,13 +224,14 @@ pub fn spawn(ctx: Wake) -> (Sender<DlCmd>, Receiver<DlEvent>) {
 /// every dialog-open. Manual "Refresh" ignores this and re-fetches everything.
 const CATALOG_TTL: std::time::Duration = std::time::Duration::from_secs(60 * 60 * 24 * 7);
 
-// rx/tx are moved into and owned for the lifetime of the spawned worker thread,
-// so they must be owned, not borrowed.
-#[allow(clippy::needless_pass_by_value)]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the worker thread owns both channel ends for its whole life"
+)]
 fn worker(rx: Receiver<DlCmd>, tx: Sender<DlEvent>, ctx: &Wake) {
     let mut sites: Vec<Source> = Vec::new();
     while let Ok(cmd) = rx.recv() {
-        let _ = tx.send(DlEvent::Busy(true));
+        emit(&tx, DlEvent::Busy(true));
         ctx();
         match cmd {
             DlCmd::Init => {
@@ -231,22 +246,27 @@ fn worker(rx: Receiver<DlCmd>, tx: Sender<DlEvent>, ctx: &Wake) {
                     match fetch_sites(Freshness::CacheFirst) {
                         Ok(s) => sites = s,
                         Err(e) => {
-                            let _ = tx.send(DlEvent::Status(format!("site list: {e}")));
+                            emit(&tx, DlEvent::Status(format!("site list: {e}")));
                         }
                     }
-                    let idx: Vec<usize> = (0..sites.len()).filter(|&i| sites[i].enabled).collect();
                     // Phase 1 — instant snapshot from cache.
-                    load_sources_parallel(&mut sites, &idx, Freshness::CacheFirst, &tx, ctx);
+                    load_sources_parallel(
+                        &mut sites,
+                        |s| s.enabled,
+                        Freshness::CacheFirst,
+                        &tx,
+                        ctx,
+                    );
                     // Phase 2 — freshen stale indexes in the background, republish.
                     load_sources_parallel(
                         &mut sites,
-                        &idx,
+                        |s| s.enabled,
                         Freshness::IfStale(CATALOG_TTL),
                         &tx,
                         ctx,
                     );
                 } else {
-                    let _ = tx.send(DlEvent::Catalog(snapshot(&sites)));
+                    emit(&tx, DlEvent::Catalog(snapshot(&sites)));
                 }
             }
             DlCmd::Refresh => {
@@ -254,11 +274,10 @@ fn worker(rx: Receiver<DlCmd>, tx: Sender<DlEvent>, ctx: &Wake) {
                 match fetch_sites(Freshness::Refresh) {
                     Ok(s) => sites = s,
                     Err(e) => {
-                        let _ = tx.send(DlEvent::Status(format!("site list: {e}")));
+                        emit(&tx, DlEvent::Status(format!("site list: {e}")));
                     }
                 }
-                let idx: Vec<usize> = (0..sites.len()).filter(|&i| sites[i].enabled).collect();
-                load_sources_parallel(&mut sites, &idx, Freshness::Refresh, &tx, ctx);
+                load_sources_parallel(&mut sites, |s| s.enabled, Freshness::Refresh, &tx, ctx);
             }
             DlCmd::SetEnabled(id, on) => {
                 if let Some(src) = sites.iter_mut().find(|s| s.id == id) {
@@ -270,7 +289,7 @@ fn worker(rx: Receiver<DlCmd>, tx: Sender<DlEvent>, ctx: &Wake) {
                     }
                 }
                 save_enabled(&sites);
-                let _ = tx.send(DlEvent::Catalog(snapshot(&sites)));
+                emit(&tx, DlEvent::Catalog(snapshot(&sites)));
             }
             DlCmd::SetAll(on) => {
                 // Flip every flag and report it IMMEDIATELY so the toggles react
@@ -279,11 +298,16 @@ fn worker(rx: Receiver<DlCmd>, tx: Sender<DlEvent>, ctx: &Wake) {
                     src.enabled = on;
                 }
                 save_enabled(&sites);
-                let _ = tx.send(DlEvent::Catalog(snapshot(&sites)));
+                emit(&tx, DlEvent::Catalog(snapshot(&sites)));
                 ctx();
                 if on {
-                    let idx: Vec<usize> = (0..sites.len()).filter(|&i| !sites[i].loaded).collect();
-                    load_sources_parallel(&mut sites, &idx, Freshness::CacheFirst, &tx, ctx);
+                    load_sources_parallel(
+                        &mut sites,
+                        |s| !s.loaded,
+                        Freshness::CacheFirst,
+                        &tx,
+                        ctx,
+                    );
                 }
             }
             DlCmd::SetDefault => {
@@ -291,42 +315,45 @@ fn worker(rx: Receiver<DlCmd>, tx: Sender<DlEvent>, ctx: &Wake) {
                     src.enabled = DEFAULT_ENABLED.contains(&src.id.as_str());
                 }
                 save_enabled(&sites);
-                let _ = tx.send(DlEvent::Catalog(snapshot(&sites)));
+                emit(&tx, DlEvent::Catalog(snapshot(&sites)));
                 ctx();
-                let idx: Vec<usize> = (0..sites.len())
-                    .filter(|&i| sites[i].enabled && !sites[i].loaded)
-                    .collect();
-                load_sources_parallel(&mut sites, &idx, Freshness::CacheFirst, &tx, ctx);
+                load_sources_parallel(
+                    &mut sites,
+                    |s| s.enabled && !s.loaded,
+                    Freshness::CacheFirst,
+                    &tx,
+                    ctx,
+                );
             }
             DlCmd::Fetch(m) => match fetch_model(&m) {
                 Ok(f) => {
-                    let _ = tx.send(DlEvent::Status(format!("loaded {}", f.name)));
-                    let _ = tx.send(DlEvent::Fetched(f));
+                    emit(&tx, DlEvent::Status(format!("loaded {}", f.name)));
+                    emit(&tx, DlEvent::Fetched(f));
                 }
                 Err(e) => {
-                    let _ = tx.send(DlEvent::Status(format!("fetch failed: {e}")));
+                    emit(&tx, DlEvent::Status(format!("fetch failed: {e}")));
                 }
             },
             DlCmd::FetchTarget(t) => match fetch_target(&t) {
                 Ok((name, curve)) => {
-                    let _ = tx.send(DlEvent::Status(format!("added target: {name}")));
-                    let _ = tx.send(DlEvent::FetchedTarget { name, curve });
+                    emit(&tx, DlEvent::Status(format!("added target: {name}")));
+                    emit(&tx, DlEvent::FetchedTarget { name, curve });
                 }
                 Err(e) => {
-                    let _ = tx.send(DlEvent::Status(format!("target fetch failed: {e}")));
+                    emit(&tx, DlEvent::Status(format!("target fetch failed: {e}")));
                 }
             },
             DlCmd::AddMeasurementTarget(m) => match fetch_measurement_target(&m) {
                 Ok((name, curve)) => {
-                    let _ = tx.send(DlEvent::Status(format!("added target: {name}")));
-                    let _ = tx.send(DlEvent::FetchedTarget { name, curve });
+                    emit(&tx, DlEvent::Status(format!("added target: {name}")));
+                    emit(&tx, DlEvent::FetchedTarget { name, curve });
                 }
                 Err(e) => {
-                    let _ = tx.send(DlEvent::Status(format!("target fetch failed: {e}")));
+                    emit(&tx, DlEvent::Status(format!("target fetch failed: {e}")));
                 }
             },
         }
-        let _ = tx.send(DlEvent::Busy(false));
+        emit(&tx, DlEvent::Busy(false));
         ctx();
     }
 }
@@ -416,14 +443,20 @@ fn load_enabled() -> Option<HashSet<String>> {
 
 fn save_enabled(sites: &[Source]) {
     let dir = resonance_ipc::paths::config_dir();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a missing directory makes the write below fail, which is ignored for its own reason"
+    )]
     let _ = std::fs::create_dir_all(&dir);
-    let body = sites
+    let body: String = sites
         .iter()
         .filter(|s| s.enabled)
-        .fold(String::new(), |mut acc, s| {
-            let _ = writeln!(acc, "{}", s.id);
-            acc
-        });
+        .flat_map(|s| [s.id.as_str(), "\n"])
+        .collect();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the selection still holds for this session; only remembering it is lost"
+    )]
     let _ = std::fs::write(enabled_file(), body);
 }
 
@@ -531,8 +564,8 @@ fn config_targets(src_name: &str, base_url: &str, fresh: Freshness) -> Vec<Targe
 /// Fetch many `(url, cache_key)` bodies concurrently (8-way) — squig indexes are
 /// network-bound, so parallel GETs are far faster than one-at-a-time.
 fn parallel_bodies(tasks: &[(String, String)], fresh: Freshness) -> Vec<Option<String>> {
-    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, PoisonError};
     let next = AtomicUsize::new(0);
     let results: Vec<Mutex<Option<String>>> = (0..tasks.len()).map(|_| Mutex::new(None)).collect();
     let n_threads = tasks.len().clamp(1, 8);
@@ -541,115 +574,82 @@ fn parallel_bodies(tasks: &[(String, String)], fresh: Freshness) -> Vec<Option<S
             s.spawn(|| {
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
-                    if i >= tasks.len() {
+                    let (Some((url, key)), Some(slot)) = (tasks.get(i), results.get(i)) else {
                         break;
-                    }
-                    let (url, key) = &tasks[i];
+                    };
                     let body = cached_get(url, key, fresh).ok();
-                    *results[i].lock().unwrap() = body;
+                    // Each slot is written once, so a poisoned one still holds a whole value.
+                    *slot.lock().unwrap_or_else(PoisonError::into_inner) = body;
                 }
             });
         }
     });
     results
         .into_iter()
-        .map(|m| m.into_inner().unwrap())
+        .map(|m| m.into_inner().unwrap_or_else(PoisonError::into_inner))
         .collect()
 }
 
-/// Load several sources' indexes in parallel, then emit one snapshot. Each db
-/// contributes two parallel GETs: `phone_book.json` (measurements) and
-/// `config.js` (targets). Sources whose `config.js` yields no targets fall back
-/// to the fork `assets/js/config.js` path sequentially (rare; small set).
+/// Load the indexes of every source `pick` accepts in parallel, then emit one
+/// snapshot. Each db contributes two parallel GETs: `phone_book.json`
+/// (measurements) and `config.js` (targets). Sources whose `config.js` yields no
+/// targets fall back to the fork `assets/js/config.js` path sequentially (rare;
+/// small set).
 fn load_sources_parallel(
     sites: &mut [Source],
-    indices: &[usize],
+    pick: impl Fn(&Source) -> bool,
     fresh: Freshness,
     tx: &Sender<DlEvent>,
     ctx: &Wake,
 ) {
-    #[derive(Clone, Copy)]
-    enum What {
-        PhoneBook,
-        Config,
-    }
-    struct Task {
-        si: usize,
-        base_url: String,
-        kind: String,
-        what: What,
-    }
-    let mut tasks = Vec::new();
+    let mut picked: Vec<&mut Source> = sites.iter_mut().filter(|s| pick(s)).collect();
     let mut urls = Vec::new();
-    for &si in indices {
-        sites[si].models.clear();
-        sites[si].targets.clear();
-        for db in &sites[si].dbs {
-            let base_url = db_base_url(&sites[si], db);
-            let folder_key = sanitize(&db.folder);
+    for src in &picked {
+        for db in &src.dbs {
+            let base_url = db_base_url(src, db);
             urls.push((
                 format!("{base_url}data/phone_book.json"),
-                format!("pb_{}_{}.json", sites[si].id, folder_key),
+                format!("pb_{}_{}.json", src.id, sanitize(&db.folder)),
             ));
-            tasks.push(Task {
-                si,
-                base_url: base_url.clone(),
-                kind: db.db_type.clone(),
-                what: What::PhoneBook,
-            });
             let cfg_url = format!("{base_url}config.js");
             let cfg_key = cache_key(&cfg_url);
             urls.push((cfg_url, cfg_key));
-            tasks.push(Task {
-                si,
-                base_url,
-                kind: String::new(),
-                what: What::Config,
-            });
         }
     }
-    let bodies = parallel_bodies(&urls, fresh);
-    for (t, body) in tasks.iter().zip(bodies) {
-        let Some(body) = body else { continue };
-        match t.what {
-            What::PhoneBook => {
-                let name = sites[t.si].name.clone();
-                parse_phone_book(&body, &t.base_url, &t.kind, &name, &mut sites[t.si].models);
+    // Two bodies per db, in the order the URLs were pushed.
+    let mut bodies = parallel_bodies(&urls, fresh).into_iter();
+    for src in &mut picked {
+        let src: &mut Source = src;
+        src.models.clear();
+        src.targets.clear();
+        for db in &src.dbs {
+            let base_url = db_base_url(src, db);
+            let phone_book = bodies.next().flatten();
+            let config = bodies.next().flatten();
+            if let Some(body) = phone_book {
+                parse_phone_book(&body, &base_url, &db.db_type, &src.name, &mut src.models);
             }
-            What::Config => {
-                let name = sites[t.si].name.clone();
-                for n in parse_target_names(&body) {
-                    sites[t.si].targets.push(TargetEntry {
-                        source: name.clone(),
-                        name: n,
-                        base_url: t.base_url.clone(),
-                    });
-                }
+            let names = config.map(|body| parse_target_names(&body));
+            for name in names.into_iter().flatten() {
+                src.targets.push(TargetEntry {
+                    source: src.name.clone(),
+                    name,
+                    base_url: base_url.clone(),
+                });
             }
         }
-    }
-    // Fork fallback for sources whose primary config.js yielded nothing. The
-    // root config.js was already fetched above and is cached under the same key
-    // (config_targets keys off the URL), so this only adds the assets/js probe.
-    for &si in indices {
-        if !sites[si].targets.is_empty() {
-            continue;
+        // Fork fallback when the primary config.js yielded nothing. The root
+        // config.js was already fetched above and is cached under the same key
+        // (config_targets keys off the URL), so this only adds the assets/js probe.
+        if src.targets.is_empty() {
+            for db in &src.dbs {
+                let found = config_targets(&src.name, &db_base_url(src, db), fresh);
+                src.targets.extend(found);
+            }
         }
-        let name = sites[si].name.clone();
-        let bases: Vec<String> = sites[si]
-            .dbs
-            .iter()
-            .map(|db| db_base_url(&sites[si], db))
-            .collect();
-        for base_url in bases {
-            let t = config_targets(&name, &base_url, fresh);
-            sites[si].targets.extend(t);
-        }
+        src.loaded = true;
     }
-    for &si in indices {
-        sites[si].loaded = true;
-    }
-    let _ = tx.send(DlEvent::Catalog(snapshot(sites)));
+    emit(tx, DlEvent::Catalog(snapshot(sites)));
     ctx();
 }
 
@@ -824,169 +824,113 @@ fn parse_target_names(js: &str) -> Vec<String> {
     };
     let mut names = Vec::new();
     let mut seen = HashSet::new();
-    let mut i = start;
-    let mut in_str = false;
-    let mut q = b'"';
-    let mut esc = false;
-    while i < end {
-        let ch = b[i];
-        if in_str {
-            if esc {
-                esc = false;
-            } else if ch == b'\\' {
-                esc = true;
-            } else if ch == q {
-                in_str = false;
-            }
-            i += 1;
-            continue;
-        }
-        if ch == b'"' || ch == b'\'' || ch == b'`' {
-            in_str = true;
-            q = ch;
-            i += 1;
-            continue;
-        }
+    let mut from = start;
+    while let Some((i, _)) = code_bytes(b, from).next().filter(|&(i, _)| i < end) {
         // A `files:` key (not a "files" substring inside a value): harvest its
         // array's quoted basenames using quote-aware bracket matching.
-        if is_files_key(b, i) {
-            let mut j = i + 5;
-            while j < end && b[j] != b'[' && b[j] != b'}' && b[j] != b',' {
-                j += 1;
-            }
-            if j < end && b[j] == b'[' {
-                if let Some(close) = matching_bracket(b, j) {
-                    for s in quoted_strings(&clean[j + 1..close]) {
-                        let name = s.trim().to_string();
-                        if !name.is_empty() && seen.insert(name.clone()) {
-                            names.push(name);
-                        }
-                    }
-                    i = close + 1;
-                    continue;
-                }
-            }
-            i = j.max(i + 1);
-        } else {
-            i += 1;
+        if !is_files_key(b, i) {
+            from = i + 1;
+            continue;
         }
+        let value = i + FILES.len();
+        let stop = b
+            .get(value..end)
+            .and_then(|v| v.iter().position(|c| matches!(c, b'[' | b'}' | b',')))
+            .map_or(end, |k| value + k);
+        let close = (b.get(stop) == Some(&b'['))
+            .then(|| matching_bracket(b, stop))
+            .flatten();
+        let Some(close) = close else {
+            from = stop;
+            continue;
+        };
+        for s in quoted_strings(clean.get(stop + 1..close).unwrap_or_default()) {
+            let name = s.trim().to_string();
+            if !name.is_empty() && seen.insert(name.clone()) {
+                names.push(name);
+            }
+        }
+        from = close + 1;
     }
     names
+}
+
+/// The object key that holds a target's file basenames.
+const FILES: &[u8] = b"files";
+
+/// The bytes of `b` from index `from` on that lie outside string literals, with
+/// their indices. `from` itself must be outside a literal.
+fn code_bytes(b: &[u8], from: usize) -> impl Iterator<Item = (usize, u8)> + '_ {
+    let mut quote = None;
+    let mut esc = false;
+    b.iter()
+        .copied()
+        .enumerate()
+        .skip(from)
+        .filter(move |&(_, c)| {
+            if let Some(q) = quote {
+                if esc {
+                    esc = false;
+                } else if c == b'\\' {
+                    esc = true;
+                } else if c == q {
+                    quote = None;
+                }
+                false
+            } else if matches!(c, b'"' | b'\'' | b'`') {
+                quote = Some(c);
+                false
+            } else {
+                true
+            }
+        })
+}
+
+/// If `word` starts at byte `i` (word-bounded on the left), the first byte after
+/// it that isn't whitespace, with its index.
+fn after_word(b: &[u8], i: usize, word: &[u8]) -> Option<(usize, u8)> {
+    let (before, rest) = b.split_at_checked(i)?;
+    if before
+        .last()
+        .is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_')
+    {
+        return None;
+    }
+    let tail = i + word.len();
+    rest.strip_prefix(word)?
+        .iter()
+        .position(|c| !c.is_ascii_whitespace())
+        .and_then(|k| Some((tail + k, *b.get(tail + k)?)))
 }
 
 /// Byte range `(inner_start, close_index)` of the first `targets = [ … ]` /
 /// `targets: [ … ]` array, located string-aware (a literal "targets" inside a
 /// quoted value is skipped) with word boundaries (not "myTargets").
 fn targets_array_bounds(b: &[u8]) -> Option<(usize, usize)> {
-    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-    let mut i = 0;
-    let mut in_str = false;
-    let mut q = b'"';
-    let mut esc = false;
-    while i < b.len() {
-        let ch = b[i];
-        if in_str {
-            if esc {
-                esc = false;
-            } else if ch == b'\\' {
-                esc = true;
-            } else if ch == q {
-                in_str = false;
-            }
-            i += 1;
-            continue;
-        }
-        if ch == b'"' || ch == b'\'' || ch == b'`' {
-            in_str = true;
-            q = ch;
-            i += 1;
-            continue;
-        }
-        if b[i..].starts_with(b"targets")
-            && (i == 0 || !ident(b[i - 1]))
-            && b.get(i + 7).is_none_or(|&c| !ident(c))
-        {
-            // Next non-space must be `=` (assignment) or `:` (object key), then
-            // the array `[`. Skip strings while seeking the `[`.
-            let mut k = i + 7;
-            while k < b.len() && b[k].is_ascii_whitespace() {
-                k += 1;
-            }
-            if k < b.len() && (b[k] == b'=' || b[k] == b':') {
-                if let Some(open) = next_bracket(b, k + 1) {
-                    if let Some(close) = matching_bracket(b, open) {
-                        return Some((open + 1, close));
-                    }
-                }
-            }
-        }
-        i += 1;
-    }
-    None
-}
-
-/// Index of the next `[` at/after `from`, skipping string literals.
-fn next_bracket(b: &[u8], from: usize) -> Option<usize> {
-    let mut i = from;
-    let mut in_str = false;
-    let mut q = b'"';
-    let mut esc = false;
-    while i < b.len() {
-        let ch = b[i];
-        if in_str {
-            if esc {
-                esc = false;
-            } else if ch == b'\\' {
-                esc = true;
-            } else if ch == q {
-                in_str = false;
-            }
-        } else if ch == b'"' || ch == b'\'' || ch == b'`' {
-            in_str = true;
-            q = ch;
-        } else if ch == b'[' {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
+    code_bytes(b, 0).find_map(|(i, _)| {
+        // Next non-space must be `=` (assignment) or `:` (object key), then
+        // the array `[`. Skip strings while seeking the `[`.
+        let (k, _) = after_word(b, i, b"targets").filter(|(_, c)| matches!(c, b'=' | b':'))?;
+        let (open, _) = code_bytes(b, k + 1).find(|&(_, c)| c == b'[')?;
+        Some((open + 1, matching_bracket(b, open)?))
+    })
 }
 
 /// Index of the `]` matching the `[` at `open`, scanning string-aware so
 /// brackets inside quoted names don't unbalance the count.
 fn matching_bracket(b: &[u8], open: usize) -> Option<usize> {
     let mut depth = 0i32;
-    let mut in_str = false;
-    let mut q = b'"';
-    let mut esc = false;
-    let mut k = open;
-    while k < b.len() {
-        let ch = b[k];
-        if in_str {
-            if esc {
-                esc = false;
-            } else if ch == b'\\' {
-                esc = true;
-            } else if ch == q {
-                in_str = false;
-            }
-        } else {
-            match ch {
-                b'"' | b'\'' | b'`' => {
-                    in_str = true;
-                    q = ch;
+    for (k, c) in code_bytes(b, open) {
+        match c {
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(k);
                 }
-                b'[' => depth += 1,
-                b']' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(k);
-                    }
-                }
-                _ => {}
             }
+            _ => {}
         }
-        k += 1;
     }
     None
 }
@@ -995,61 +939,47 @@ fn matching_bracket(b: &[u8], open: usize) -> Option<usize> {
 /// (word-bounded on the left) followed by optional whitespace then `:`. Rejects
 /// "profiles", "filesFoo", and a "files" substring inside a value.
 fn is_files_key(b: &[u8], i: usize) -> bool {
-    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-    if !b[i..].starts_with(b"files") {
-        return false;
-    }
-    if i > 0 && ident(b[i - 1]) {
-        return false;
-    }
-    let mut k = i + 5;
-    while k < b.len() && b[k].is_ascii_whitespace() {
-        k += 1;
-    }
-    b.get(k) == Some(&b':')
+    after_word(b, i, FILES).is_some_and(|(_, c)| c == b':')
 }
 
 /// Strip `//` line and `/* */` block comments, leaving string literals intact
 /// (so `//` inside a URL string isn't treated as a comment). UTF-8 safe (target
 /// names carry Δ/∆, parens, accents).
 fn strip_comments(s: &str) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    let n = chars.len();
     let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    let mut in_str = false;
-    let mut q = '"';
+    let mut chars = s.chars().peekable();
+    let mut quote = None;
     let mut esc = false;
-    while i < n {
-        let c = chars[i];
-        if in_str {
+    while let Some(c) = chars.next() {
+        if let Some(q) = quote {
             out.push(c);
             if esc {
                 esc = false;
             } else if c == '\\' {
                 esc = true;
             } else if c == q {
-                in_str = false;
+                quote = None;
             }
-            i += 1;
-        } else if c == '"' || c == '\'' || c == '`' {
-            in_str = true;
-            q = c;
-            out.push(c);
-            i += 1;
-        } else if c == '/' && i + 1 < n && chars[i + 1] == '/' {
-            while i < n && chars[i] != '\n' {
-                i += 1;
+            continue;
+        }
+        match (c, chars.peek()) {
+            ('/', Some('/')) => while chars.next_if(|&c| c != '\n').is_some() {},
+            ('/', Some('*')) => {
+                chars.next();
+                let mut prev = None;
+                for c in chars.by_ref() {
+                    if prev == Some('*') && c == '/' {
+                        break;
+                    }
+                    prev = Some(c);
+                }
             }
-        } else if c == '/' && i + 1 < n && chars[i + 1] == '*' {
-            i += 2;
-            while i + 1 < n && !(chars[i] == '*' && chars[i + 1] == '/') {
-                i += 1;
+            _ => {
+                if matches!(c, '"' | '\'' | '`') {
+                    quote = Some(c);
+                }
+                out.push(c);
             }
-            i = (i + 2).min(n);
-        } else {
-            out.push(c);
-            i += 1;
         }
     }
     out
@@ -1137,6 +1067,10 @@ fn cache_age(path: &std::path::Path) -> Option<std::time::Duration> {
 /// offline.
 fn cached_get(url: &str, key: &str, fresh: Freshness) -> Result<String, Miss> {
     let dir = resonance_ipc::paths::curve_cache_dir();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "without a cache directory every read misses and the network answers"
+    )]
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join(key);
     // Whether the cached copy (if any) is good enough to return without a fetch.
@@ -1152,10 +1086,14 @@ fn cached_get(url: &str, key: &str, fresh: Freshness) -> Result<String, Miss> {
     }
     match http_get(url) {
         Ok(body) => {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the body is in hand; an unwritten cache only costs a later fetch"
+            )]
             let _ = std::fs::write(&path, &body);
             Ok(body)
         }
-        Err(e) => std::fs::read_to_string(&path).map_err(|_| e),
+        Err(e) => std::fs::read_to_string(&path).ok().ok_or(e),
     }
 }
 
@@ -1172,7 +1110,13 @@ fn pct(s: &str) -> String {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
                 out.push(b as char);
             }
-            _ => write!(out, "%{b:02X}").unwrap(),
+            _ => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "writing to a String never fails"
+                )]
+                let _ = write!(out, "%{b:02X}");
+            }
         }
     }
     out
@@ -1268,6 +1212,29 @@ mod tests {
         // scan would latch onto the in-string array and return nothing).
         let js = r#"var help = "set targets = [bad] here"; const targets = [ {files:["Real"]} ];"#;
         assert_eq!(parse_target_names(js), vec!["Real"]);
+    }
+
+    #[test]
+    fn broken_scripts_are_scanned_to_the_end() {
+        // Cut off or unbalanced downloads: no panic, and whatever is whole is kept.
+        for js in [
+            "targets",
+            "targets =",
+            "targets = [",
+            "targets = [ {files:[\"A\"",
+            "targets = [ {files:[\"A",
+            "targets = [ {files:",
+            "/*",
+            "/*/",
+            "targets = [] //",
+            "\"\\",
+        ] {
+            assert!(parse_target_names(js).is_empty(), "{js}");
+        }
+        assert_eq!(
+            parse_target_names("targets = [ {files:}, {files:[\"Δ\"]}, files ]"),
+            vec!["Δ"]
+        );
     }
 
     #[test]

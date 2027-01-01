@@ -1,7 +1,7 @@
 //! macOS backend of the e2e agent. The scenario's audio is played into a
-//! BlackHole device that is the system default output, which the daemon's
+//! `BlackHole` device that is the system default output, which the daemon's
 //! device-bound Process Tap captures at that device's channel count and rate;
-//! the daemon renders its result into a *second* BlackHole device (a preferred
+//! the daemon renders its result into a *second* `BlackHole` device (a preferred
 //! output), whose input the agent records. A different device for the result
 //! keeps the unprocessed audio out of the recording.
 
@@ -14,7 +14,7 @@ pub mod runner;
 /// The device the daemon renders into (and the agent records): one step wider than the
 /// tapped device, so the unprocessed audio never shares a device with the result.
 #[must_use]
-pub fn out_device(channels: usize) -> Option<&'static str> {
+pub const fn out_device(channels: usize) -> Option<&'static str> {
     match channels {
         2 => Some("BlackHole 16ch"),
         16 => Some("BlackHole 64ch"),
@@ -26,7 +26,7 @@ pub fn out_device(channels: usize) -> Option<&'static str> {
 /// takes the device's whole channel layout, so the scenario's channel count
 /// must equal the device's.
 #[must_use]
-pub fn in_device(channels: usize) -> Option<&'static str> {
+pub const fn in_device(channels: usize) -> Option<&'static str> {
     match channels {
         2 => Some("BlackHole 2ch"),
         16 => Some("BlackHole 16ch"),

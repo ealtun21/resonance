@@ -8,6 +8,7 @@
 //! compared objectively against a reference.
 
 use super::win_devices;
+use crate::state::lock;
 use anyhow::{Context, Result, anyhow};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, Host, SampleFormat, StreamConfig};
@@ -33,13 +34,15 @@ fn enumerate_outputs(host: &Host) -> (Vec<Device>, Vec<String>) {
         .map(|it| it.collect())
         .unwrap_or_default();
     let friendly = win_devices::render_friendly_names();
-    let names = (0..outputs.len())
-        .map(|i| {
+    let names = outputs
+        .iter()
+        .enumerate()
+        .map(|(i, dev)| {
             friendly
                 .get(i)
                 .filter(|s| !s.is_empty())
                 .cloned()
-                .unwrap_or_else(|| device_name(&outputs[i]))
+                .unwrap_or_else(|| device_name(dev))
         })
         .collect();
     (outputs, names)
@@ -50,23 +53,22 @@ fn enumerate_outputs(host: &Host) -> (Vec<Device>, Vec<String>) {
 /// Used by `resonanced --measure-loopback` to capture the true end-of-chain
 /// signal (what actually reaches the speakers) for objective spectral
 /// comparison. Prints the captured rate/channels.
-pub fn measure_loopback(dev_substr: &str, out_path: &str, secs: u64) -> Result<()> {
+pub(crate) fn measure_loopback(dev_substr: &str, out_path: &str, secs: u64) -> Result<()> {
     let host = cpal::default_host();
     let (outs, names) = enumerate_outputs(&host);
     let want = dev_substr.to_lowercase();
-    let idx = names
+    let (dev, name) = outs
         .iter()
-        .position(|n| n.to_lowercase().contains(&want))
+        .zip(&names)
+        .find(|(_, n)| n.to_lowercase().contains(&want))
         .ok_or_else(|| anyhow!("no output endpoint matching '{dev_substr}'"))?;
-    let dev = &outs[idx];
     let cfg = dev
         .default_output_config()
         .with_context(|| "default_output_config")?;
     let rate = cfg.sample_rate();
     let ch = cfg.channels() as usize;
     eprintln!(
-        "measure: device='{}' rate={rate} ch={ch} fmt={:?}",
-        names[idx],
+        "measure: device='{name}' rate={rate} ch={ch} fmt={:?}",
         cfg.sample_format()
     );
     let stream_cfg = StreamConfig {
@@ -84,8 +86,12 @@ pub fn measure_loopback(dev_substr: &str, out_path: &str, secs: u64) -> Result<(
             dev.build_input_stream(
                 &stream_cfg,
                 move |data: &[f32], _: &cpal::InputCallbackInfo| {
-                    let mut w = f.lock().unwrap();
+                    let mut w = lock(&f);
                     for s in data {
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "diagnostic capture: a failed write only shortens the file, and the callback cannot report it"
+                        )]
                         let _ = w.write_all(&s.to_le_bytes());
                     }
                 },
@@ -98,8 +104,12 @@ pub fn measure_loopback(dev_substr: &str, out_path: &str, secs: u64) -> Result<(
             dev.build_input_stream(
                 &stream_cfg,
                 move |data: &[i16], _: &cpal::InputCallbackInfo| {
-                    let mut w = f.lock().unwrap();
+                    let mut w = lock(&f);
                     for s in data {
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "diagnostic capture: a failed write only shortens the file, and the callback cannot report it"
+                        )]
                         let _ = w.write_all(&(f32::from(*s) / 32768.0).to_le_bytes());
                     }
                 },
@@ -113,7 +123,7 @@ pub fn measure_loopback(dev_substr: &str, out_path: &str, secs: u64) -> Result<(
     stream.play().with_context(|| "play loopback input")?;
     std::thread::sleep(Duration::from_secs(secs));
     drop(stream);
-    file.lock().unwrap().flush().ok();
+    lock(&file).flush().ok();
     eprintln!("measure: wrote {out_path} (f32le, {ch} ch, {rate} Hz)");
     Ok(())
 }

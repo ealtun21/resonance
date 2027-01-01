@@ -3,7 +3,7 @@
 use crate::scenario::AllowedHop;
 use serde::Serialize;
 
-/// Linux steps where Resonance itself (not PipeWire) would resample.
+/// Linux steps where Resonance itself (not `PipeWire`) would resample.
 pub const LINUX_RESONANCE_STEPS: &[&str] = &["capture->dsp"];
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -41,13 +41,14 @@ impl RateChain {
     #[must_use]
     pub fn resamplings(&self, allowed: &[AllowedHop], resonance_steps: &[&str]) -> Vec<Resampling> {
         self.hops
-            .windows(2)
-            .filter(|w| w[0].rate != w[1].rate)
-            .map(|w| {
-                let step = format!("{}->{}", w[0].name, w[1].name);
+            .iter()
+            .zip(self.hops.iter().skip(1))
+            .filter(|(from, to)| from.rate != to.rate)
+            .map(|(from, to)| {
+                let step = format!("{}->{}", from.name, to.name);
                 Resampling {
-                    from_rate: w[0].rate,
-                    to_rate: w[1].rate,
+                    from_rate: from.rate,
+                    to_rate: to.rate,
                     by: if resonance_steps.contains(&step.as_str()) {
                         By::Resonance
                     } else {

@@ -41,6 +41,10 @@ enum UserEvent {
 /// other platforms use wouldn't be visible here. Power state stays visible
 /// through the checkable "Power" menu item and the tooltip text.
 #[cfg(target_os = "macos")]
+#[expect(
+    clippy::expect_used,
+    reason = "from_rgba only rejects a buffer that is not width * height * 4 bytes, and the decoder returns exactly that"
+)]
 fn to_icon(_model: &MenuModel) -> Icon {
     let i = icons::template();
     Icon::from_rgba(i.rgba, i.width, i.height).expect("tray icon rgba is valid")
@@ -48,6 +52,10 @@ fn to_icon(_model: &MenuModel) -> Icon {
 
 /// Build the platform icon for the current power state.
 #[cfg(target_os = "windows")]
+#[expect(
+    clippy::expect_used,
+    reason = "from_rgba only rejects a buffer that is not width * height * 4 bytes, and the decoder returns exactly that"
+)]
 fn to_icon(model: &MenuModel) -> Icon {
     let i = if model.power {
         icons::active()
@@ -61,7 +69,7 @@ fn to_icon(model: &MenuModel) -> Icon {
 /// configured [`LeftClick`] mode. `Menu` → yes; `ToggleUi` → no, leaving our
 /// own `MenuAction::LeftClick` → open-UI dispatch as the single action (tray-
 /// icon's own default is `true`, which would otherwise double up with it).
-fn menu_on_left_click(model: &MenuModel) -> bool {
+const fn menu_on_left_click(model: &MenuModel) -> bool {
     matches!(model.left_click, LeftClick::Menu)
 }
 
@@ -73,8 +81,20 @@ struct App {
 }
 
 impl App {
+    fn emit(&self, action: MenuAction) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the action thread only ends with the process"
+        )]
+        let _ = self.actions.send(action);
+    }
+
     /// Rebuild the whole menu from the current model, repopulating the
     /// `menu id → action` map. Mirrors the Linux backend's structure.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "an item that cannot be appended is left out; the rest of the menu still works"
+    )]
     fn rebuild_menu(&mut self) -> Menu {
         self.menu_ids.clear();
         let m = &self.model;
@@ -154,6 +174,10 @@ impl App {
     /// Push the current model into the live tray (menu, icon, tooltip, and
     /// the left-click-opens-menu setting, so a config reload takes effect
     /// without restarting the tray).
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the icon and tooltip are cosmetic; the next model change sets them again"
+    )]
     fn refresh_tray(&mut self) {
         let menu = self.rebuild_menu();
         let icon = to_icon(&self.model);
@@ -181,7 +205,7 @@ impl App {
     /// also exit here (that would race the daemon teardown to termination).
     fn on_menu(&mut self, id: &MenuId) {
         if let Some(action) = self.menu_ids.get(id).cloned() {
-            let _ = self.actions.send(action);
+            self.emit(action);
         }
     }
 }
@@ -228,7 +252,7 @@ impl ApplicationHandler<UserEvent> for App {
                 button_state: MouseButtonState::Up,
                 ..
             }) => {
-                let _ = self.actions.send(MenuAction::LeftClick);
+                self.emit(MenuAction::LeftClick);
             }
             UserEvent::Tray(_) => {}
         }
@@ -240,7 +264,7 @@ impl ApplicationHandler<UserEvent> for App {
 /// # Errors
 /// Returns an error if the winit event loop cannot be built or if it exits
 /// abnormally.
-pub fn run(
+pub(super) fn run(
     init: MenuModel,
     updates: Receiver<MenuModel>,
     actions: Sender<MenuAction>,

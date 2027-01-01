@@ -11,8 +11,11 @@ use std::collections::HashMap;
 /// freshly-enumerated app list. Used where the OS has no per-app volume to read
 /// back (macOS): enumeration reports defaults, and the values the user has set
 /// are layered on so the published list reflects them.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn overlay_control_state(apps: &mut [AppStream], state: &HashMap<String, (f64, bool)>) {
+#[cfg_attr(
+    all(not(target_os = "macos"), not(test)),
+    expect(dead_code, reason = "only the macOS backend calls it")
+)]
+pub(super) fn overlay_control_state(apps: &mut [AppStream], state: &HashMap<String, (f64, bool)>) {
     for app in apps.iter_mut() {
         if let Some(&(volume, muted)) = state.get(&app.key) {
             app.volume = volume;
@@ -30,9 +33,12 @@ pub fn overlay_control_state(apps: &mut [AppStream], state: &HashMap<String, (f6
 ///
 /// Used by the Linux (`PipeWire`) and Windows (`WASAPI`) backends; macOS keys
 /// off the stable bundle id directly, so it's unused there.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(
+    all(target_os = "macos", not(test)),
+    expect(dead_code, reason = "macOS keys off the bundle id")
+)]
 #[must_use]
-pub fn app_key(binary: Option<&str>, fallback_name: &str, serial: u32) -> String {
+pub(super) fn app_key(binary: Option<&str>, fallback_name: &str, serial: u32) -> String {
     let base = binary
         .map(basename)
         .filter(|s| !s.is_empty())
@@ -41,7 +47,6 @@ pub fn app_key(binary: Option<&str>, fallback_name: &str, serial: u32) -> String
 }
 
 /// Last path segment of `path`, handling both `/` and `\` separators.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn basename(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
@@ -53,9 +58,12 @@ fn basename(path: &str) -> &str {
 ///
 /// Used on Windows to label sessions; kept here (pure, no Win32 types) so it is
 /// unit-tested in `make check` on every platform.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(
+    all(not(target_os = "windows"), not(test)),
+    expect(dead_code, reason = "only the Windows backend calls it")
+)]
 #[must_use]
-pub fn exe_basename_from_session_id(instance_id: &str) -> Option<String> {
+pub(super) fn exe_basename_from_session_id(instance_id: &str) -> Option<String> {
     // The device path follows the '|' separator; without one there is no path
     // section (e.g. a bare session guid), so there's no exe to extract. The
     // trailing "%b{guid}" after the path is metadata.
@@ -73,9 +81,12 @@ pub fn exe_basename_from_session_id(instance_id: &str) -> Option<String> {
 /// `com.spotify.client` → `Spotify`, `com.apple.Music` → `Music`. Drops common
 /// reverse-DNS prefixes/suffixes and capitalises the most distinctive segment;
 /// falls back to the raw bundle id. Pure, so it's unit-tested on every platform.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(
+    all(not(target_os = "macos"), not(test)),
+    expect(dead_code, reason = "only the macOS backend calls it")
+)]
 #[must_use]
-pub fn friendly_name_from_bundle(bundle: &str) -> String {
+pub(super) fn friendly_name_from_bundle(bundle: &str) -> String {
     const STOP: [&str; 8] = ["com", "org", "io", "net", "app", "client", "desktop", "inc"];
     let pick = bundle
         .split('.')

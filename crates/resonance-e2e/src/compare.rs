@@ -1,5 +1,6 @@
 //! Align a recording to its expected render, then compare every sample.
 
+use crate::checks::frame;
 use resonance_dsp::analysis::best_integer_lag;
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
@@ -119,7 +120,10 @@ fn channel(x: &[f32], channels: usize, c: usize) -> Vec<f64> {
 /// Find the recording's lag against `expected` on every channel (all must
 /// agree), then compare `expected[window]` with the recording shifted by it.
 #[must_use]
-#[allow(clippy::float_cmp)] // bit-exactness is the point of this function
+#[expect(
+    clippy::float_cmp,
+    reason = "bit-exactness is the point of this function"
+)]
 pub fn compare(
     expected: &[f32],
     recorded: &[f32],
@@ -140,16 +144,17 @@ pub fn compare(
         );
         (l != lag).then_some((c, l))
     });
-    let rec_frames = recorded.len() / channels;
     let window_end = window.end;
     let (mut max_abs_err, mut first_diff, mut truncated, mut silent) = (0.0f32, None, false, true);
     for f in window {
-        let Some(rf) = f.checked_add_signed(lag).filter(|&rf| rf < rec_frames) else {
+        let got = f
+            .checked_add_signed(lag)
+            .and_then(|rf| frame(recorded, channels, rf));
+        let (Some(want), Some(got)) = (frame(expected, channels, f), got) else {
             truncated = true;
             break;
         };
-        for c in 0..channels {
-            let (e, r) = (expected[f * channels + c], recorded[rf * channels + c]);
+        for (c, (&e, &r)) in want.iter().zip(got).enumerate() {
             silent &= r == 0.0;
             if e != r {
                 max_abs_err = max_abs_err.max((e - r).abs());

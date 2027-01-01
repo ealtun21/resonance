@@ -35,6 +35,10 @@ pub struct InstanceGuard {
 
 impl Drop for InstanceGuard {
     fn drop(&mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "drop cannot report; a leftover pidfile is ignored once its pid is dead"
+        )]
         let _ = std::fs::remove_file(&self.pid_path);
         #[cfg(windows)]
         {
@@ -66,6 +70,10 @@ fn held_set() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
 /// # Errors
 /// Returns an error if the lock/pid file cannot be created or written.
 #[cfg(unix)]
+#[expect(
+    unsafe_code,
+    reason = "std has no flock before Rust 1.89 (File::try_lock)"
+)]
 pub fn acquire(name: &str) -> std::io::Result<Option<InstanceGuard>> {
     use std::os::unix::io::AsRawFd;
     let file = std::fs::OpenOptions::new()
@@ -74,7 +82,7 @@ pub fn acquire(name: &str) -> std::io::Result<Option<InstanceGuard>> {
         .write(true)
         .truncate(false)
         .open(lock_path(name))?;
-    // SAFETY: valid open fd; LOCK_NB fails fast with EWOULDBLOCK instead of blocking.
+    // SAFETY: `file` owns the fd and outlives the call; LOCK_NB fails fast with EWOULDBLOCK instead of blocking.
     let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     if rc != 0 {
         let err = std::io::Error::last_os_error();
@@ -84,6 +92,10 @@ pub fn acquire(name: &str) -> std::io::Result<Option<InstanceGuard>> {
         };
     }
     let pid_path = pid_path(name);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the flock is the guard; the pidfile only lets others find this process"
+    )]
     let _ = std::fs::write(&pid_path, std::process::id().to_string());
     Ok(Some(InstanceGuard {
         _file: file,
@@ -139,13 +151,17 @@ pub fn running_pid(name: &str) -> Option<u32> {
 /// # Errors
 /// Returns an error if signalling the process fails for a reason other than it
 /// already being gone.
+#[cfg_attr(
+    unix,
+    expect(unsafe_code, reason = "libc::kill is the only way to signal a pid")
+)]
 pub fn stop(name: &str) -> std::io::Result<bool> {
     let Some(pid) = running_pid(name) else {
         return Ok(false);
     };
     #[cfg(unix)]
     {
-        // SAFETY: kill(pid, SIGTERM) only delivers a signal.
+        // SAFETY: kill(pid, SIGTERM) only delivers a signal; it touches no memory here.
         let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
         if rc != 0 {
             return Err(std::io::Error::last_os_error());
@@ -175,6 +191,7 @@ pub fn take_raise(name: &str) -> bool {
 }
 
 #[cfg(unix)]
+#[expect(unsafe_code, reason = "libc::kill with signal 0 is the liveness probe")]
 fn process_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -188,6 +205,7 @@ fn process_alive(pid: u32) -> bool {
 }
 
 #[cfg(windows)]
+#[expect(unsafe_code, reason = "the process liveness query is Win32 FFI")]
 fn process_alive(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
@@ -197,7 +215,8 @@ fn process_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
-    // SAFETY: OpenProcess returns null on failure; on success we own + close the handle.
+    // SAFETY: OpenProcess returns null on failure; on success we own the handle and
+    // close it exactly once, and `code` outlives the call that writes to it.
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if handle.is_null() {

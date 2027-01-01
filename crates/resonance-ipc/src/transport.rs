@@ -182,9 +182,10 @@ impl SyncClient {
     /// # Errors
     /// Returns an error if writing the command, flushing, or reading the
     /// response fails.
-    // consume-style send API — the command is handed off to be sent; by-ref would
-    // force &Command at all call sites for no gain.
-    #[allow(clippy::needless_pass_by_value)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "consume-style send API: by-ref would force &Command at every call site for no gain"
+    )]
     pub fn send_recv(&mut self, cmd: Command) -> Result<Response, TransportError> {
         write_command(&mut self.writer, &cmd)?;
         self.writer.flush()?;

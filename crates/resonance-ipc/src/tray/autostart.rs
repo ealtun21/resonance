@@ -19,13 +19,13 @@ mod imp {
         PathBuf::from(home).join(".config")
     }
 
-    pub fn unit_path() -> PathBuf {
+    pub(super) fn unit_path() -> PathBuf {
         config_home()
             .join("autostart")
             .join("resonance-tray.desktop")
     }
 
-    pub fn is_enabled() -> bool {
+    pub(super) fn is_enabled() -> bool {
         match std::fs::read_to_string(unit_path()) {
             Ok(text) => !text
                 .lines()
@@ -34,7 +34,7 @@ mod imp {
         }
     }
 
-    pub fn enable() -> io::Result<()> {
+    pub(super) fn enable() -> io::Result<()> {
         let exec = crate::tray::tray_bin();
         let text = format!(
             "[Desktop Entry]\n\
@@ -54,7 +54,7 @@ mod imp {
         std::fs::write(path, text)
     }
 
-    pub fn disable() -> io::Result<()> {
+    pub(super) fn disable() -> io::Result<()> {
         let path = unit_path();
         if path.exists() {
             std::fs::remove_file(path)?;
@@ -67,16 +67,16 @@ mod imp {
 mod imp {
     use super::{PathBuf, io};
 
-    pub fn unit_path() -> PathBuf {
+    pub(super) fn unit_path() -> PathBuf {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
         PathBuf::from(home).join("Library/LaunchAgents/com.ealtun21.resonance-tray.plist")
     }
 
-    pub fn is_enabled() -> bool {
+    pub(super) fn is_enabled() -> bool {
         unit_path().is_file()
     }
 
-    pub fn enable() -> io::Result<()> {
+    pub(super) fn enable() -> io::Result<()> {
         let exec = crate::tray::tray_bin();
         let plist = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -93,6 +93,10 @@ mod imp {
             std::fs::create_dir_all(dir)?;
         }
         std::fs::write(&path, plist)?;
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best effort: the agent written above still loads at the next login"
+        )]
         let _ = std::process::Command::new("launchctl")
             .arg("load")
             .arg(&path)
@@ -100,8 +104,12 @@ mod imp {
         Ok(())
     }
 
-    pub fn disable() -> io::Result<()> {
+    pub(super) fn disable() -> io::Result<()> {
         let path = unit_path();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best effort: removing the agent below is what disables it"
+        )]
         let _ = std::process::Command::new("launchctl")
             .arg("unload")
             .arg(&path)
@@ -116,53 +124,38 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::{PathBuf, io};
-    // The tray is `#![windows_subsystem = "windows"]` too, so plain
-    // `Command::new("reg")` would flash an empty console window on every call
-    // (same issue `service/windows.rs`'s `hidden()` was written to fix — reuse
-    // it here rather than duplicating the `CREATE_NO_WINDOW` flag).
-    use crate::service::windows::hidden;
+    use crate::service::windows::{RUN_KEY, UserValue, run_command};
 
-    const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-    const VALUE: &str = "ResonanceTray";
+    /// The tray's own Run value, next to the daemon's (`service/windows.rs`).
+    const AUTOSTART: UserValue = UserValue {
+        key: RUN_KEY,
+        name: "ResonanceTray",
+    };
 
-    pub fn unit_path() -> PathBuf {
-        PathBuf::from(format!(r"HKCU\{RUN_KEY}\{VALUE}"))
+    pub(super) fn unit_path() -> PathBuf {
+        AUTOSTART.display_path()
     }
 
-    pub fn is_enabled() -> bool {
-        hidden("reg")
-            .args(["query", &format!(r"HKCU\{RUN_KEY}"), "/v", VALUE])
-            .output()
-            .is_ok_and(|o| o.status.success())
+    pub(super) fn is_enabled() -> bool {
+        AUTOSTART.exists()
     }
 
-    pub fn enable() -> io::Result<()> {
-        let exec = crate::tray::tray_bin();
-        let status = hidden("reg")
-            .args([
-                "add",
-                &format!(r"HKCU\{RUN_KEY}"),
-                "/v",
-                VALUE,
-                "/t",
-                "REG_SZ",
-                "/d",
-                &exec.display().to_string(),
-                "/f",
-            ])
-            .status()?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(io::Error::other("reg add failed"))
-        }
+    pub(super) fn enable() -> io::Result<()> {
+        // Quoted like the daemon's value. `is_enabled` only asks whether the
+        // value exists, so an unquoted one written by an older version still counts.
+        AUTOSTART.set(&run_command(&crate::tray::tray_bin()))
     }
 
-    pub fn disable() -> io::Result<()> {
-        // Deleting a missing value returns nonzero; treat that as already-disabled.
-        let _ = hidden("reg")
-            .args(["delete", &format!(r"HKCU\{RUN_KEY}"), "/v", VALUE, "/f"])
-            .output()?;
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "Result for parity with the Linux/macOS backends, where disable can fail"
+    )]
+    pub(super) fn disable() -> io::Result<()> {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best effort: deleting a missing Run value fails, and it is then already disabled"
+        )]
+        let _ = AUTOSTART.remove();
         Ok(())
     }
 }
@@ -223,6 +216,10 @@ pub fn disable() -> io::Result<()> {
 }
 
 #[cfg(all(test, target_os = "linux"))]
+#[expect(
+    unsafe_code,
+    reason = "std::env::set_var/remove_var are unsafe in edition 2024"
+)]
 mod tests {
     use super::*;
 
@@ -238,8 +235,9 @@ mod tests {
         // Isolate XDG_CONFIG_HOME so we don't touch the real autostart dir.
         let tmp = std::env::temp_dir().join(format!("res-tray-autostart-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
-        // SAFETY: single-threaded test; restore below.
         let saved = std::env::var_os("XDG_CONFIG_HOME");
+        // SAFETY: the crate-wide env lock is held for the whole test body, so no
+        // other test in this process reads or writes the environment meanwhile.
         unsafe {
             std::env::set_var("XDG_CONFIG_HOME", &tmp);
         }
@@ -254,6 +252,8 @@ mod tests {
         disable().unwrap();
         assert!(!is_enabled(), "disable removes/hides the entry");
 
+        // SAFETY: the crate-wide env lock is held for the whole test body, so no
+        // other test in this process reads or writes the environment meanwhile.
         unsafe {
             match saved {
                 Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),

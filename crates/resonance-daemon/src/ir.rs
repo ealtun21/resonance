@@ -10,7 +10,7 @@ use resonance_dsp::convolution::IrData;
 
 /// Read + decode a WAV impulse response. Returns the de-interleaved samples at
 /// the file's native rate; the display name is the file stem.
-pub fn load_wav_ir(path: &str) -> Result<IrData, String> {
+pub(crate) fn load_wav_ir(path: &str) -> Result<IrData, String> {
     let reader = hound::WavReader::open(path).map_err(|e| format!("open '{path}': {e}"))?;
     let spec = reader.spec();
     let channels = usize::from(spec.channels);
@@ -101,7 +101,7 @@ mod tests {
         assert_eq!(ir.name, "ir");
         assert!((ir.channels[0][0] - 1.0).abs() < 1e-6);
         assert!((ir.channels[1][1] + 0.5).abs() < 1e-6);
-        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -121,7 +121,7 @@ mod tests {
         assert!((ir.channels[0][0] - 0.5).abs() < 1e-3);
         assert!((ir.channels[1][0] + 0.5).abs() < 1e-3);
         assert!((ir.channels[0][1] - 0.25).abs() < 1e-3);
-        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

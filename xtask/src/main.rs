@@ -1,15 +1,6 @@
 //! Developer tasks for this host. `cargo xtask e2e` runs the live-audio suite
 //! (spec: docs/superpowers/specs/2026-10-06-e2e-audio-test-infra-design.md).
 
-// Developer tooling, never shipped: error/panic docs and similar lints are noise here.
-#![allow(
-    clippy::missing_errors_doc,
-    clippy::missing_panics_doc,
-    clippy::doc_markdown,
-    clippy::must_use_candidate,
-    clippy::format_push_string
-)]
-
 use anyhow::{Context, Result, bail};
 use clap::{Parser, ValueEnum};
 use std::path::{Path, PathBuf};
@@ -58,26 +49,42 @@ enum Os {
     Macos,
 }
 
-pub fn repo_root() -> PathBuf {
+fn repo_root() -> Result<PathBuf> {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .expect("xtask lives in the repo root")
-        .to_path_buf()
+        .map(Path::to_path_buf)
+        .context("xtask does not live in a repo")
 }
 
-pub fn status(cmd: &mut Command) -> Result<bool> {
+fn status(cmd: &mut Command) -> Result<bool> {
     Ok(cmd
         .status()
         .with_context(|| format!("spawn {cmd:?}"))?
         .success())
 }
 
+/// Report a failed clean-up step on stderr and carry on: the run's own result matters more.
+fn warn_if_failed<T>(result: Result<T>) {
+    if let Err(e) = result {
+        eprintln!("xtask: {e:#}");
+    }
+}
+
+/// Delete a run's scratch directory, if it is there.
+fn remove_dir(dir: &Path) {
+    if dir.exists() {
+        warn_if_failed(
+            std::fs::remove_dir_all(dir).with_context(|| format!("remove {}", dir.display())),
+        );
+    }
+}
+
 /// The options every OS leg shares.
-pub struct Opts {
-    pub tier: String,
-    pub scenario: Option<String>,
-    pub keep: bool,
-    pub update_baseline: bool,
+struct Opts {
+    tier: String,
+    scenario: Option<String>,
+    keep: bool,
+    update_baseline: bool,
 }
 
 fn main() -> Result<ExitCode> {
