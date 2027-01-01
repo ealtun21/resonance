@@ -355,7 +355,12 @@ impl Presets {
                 div()
                     .flex_none()
                     .mt(t.space.s8)
-                    .children((!all.is_empty()).then(|| self.render_unsaved(cx))),
+                    // With no profile yet there is nothing to be unsaved against; what
+                    // becomes of a typed name is still said.
+                    .children(
+                        (!all.is_empty() || self.save_field != SaveField::Closed)
+                            .then(|| self.render_unsaved(cx)),
+                    ),
             )
             .child(list)
     }
@@ -454,14 +459,14 @@ impl Presets {
         };
         line.when(dirty, |line| {
             line.debug_selector(|| "unsaved".into())
-                .bg(Tint::Hover.of(t.warn))
+                .bg(Tint::Hover.of(t.highlight))
         })
         .child(
             div()
                 .flex_none()
                 .size(t.size.dot)
                 .rounded_full()
-                .bg(if dirty { t.warn } else { t.neutral.s700 }),
+                .bg(if dirty { t.highlight } else { t.neutral.s700 }),
         )
         .child(
             div()
@@ -1745,6 +1750,19 @@ mod tests {
             ..Default::default()
         });
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_first_profile_name_is_checked_too(cx: &mut TestAppContext) {
+        let (_app, page, cx) = testing::open(cx, Session::offline(), Presets::new);
+        testing::click(cx, "save-current");
+        let field = page.read_with(cx, |page, _| page.save_name.clone());
+        cx.update(|_, cx| {
+            field.update(cx, |field, cx| field.set_text("a".repeat(251), cx));
+            page.update(cx, |_, cx| cx.notify());
+        });
+        cx.run_until_parked();
+        assert!(testing::shown(cx, "name-problem"));
     }
 
     #[gpui::test]
