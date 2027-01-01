@@ -11,7 +11,7 @@ use resonance_ipc::{ConvolutionState, DaemonState, EffectsState, FxEffectId};
 
 use self::measure::{Picture, Plot, Width};
 use super::card_columns;
-use super::presets::slot_controls;
+use super::levels::slot_controls;
 use crate::app::AppHandle;
 use crate::dialogs;
 use crate::icons::{Icon, icon};

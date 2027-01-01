@@ -6,16 +6,15 @@ use gpui::{
     IntoElement, KeyDownEvent, KeyUpEvent, Pixels, Render, Role, SharedString, Stateful, Styled,
     Window, div, prelude::*,
 };
-use resonance_ipc::AbSlot;
 
+use super::levels::slot_controls;
 use crate::app::AppHandle;
 use crate::curve::{Response, ViewRange};
 use crate::dialogs::{confirm, file_browser, squig};
 use crate::icons::{Icon, icon};
 use crate::kit::{
     self, Align, Button, Card, EmptyState, IconButton, Kicker, ListRow, Menu, MenuItem, MiniPlot,
-    PlotFill, ScrollArea, SearchBox, Segmented, Select, Series, Tag, TagTone, TextInput,
-    TextInputState,
+    PlotFill, ScrollArea, SearchBox, Select, Series, Tag, TagTone, TextInput, TextInputState,
 };
 use crate::model::actions::DeviceRow;
 use crate::model::browser::{ExportSource, Purpose};
@@ -1040,76 +1039,6 @@ impl Presets {
                     .w(t.size.icon_button_small)
                     .children((!live).then_some(forget)),
             )
-    }
-}
-
-/// The A | B switch, what the slots hold, and the button that fills the other one. The
-/// Presets and Effects pages show the same.
-pub(super) struct SlotControls {
-    pub(super) switch: Segmented,
-    pub(super) hint: String,
-    pub(super) store: Button,
-}
-
-/// `focus` gets the keyboard after a click, so that Space is for the page again and not for
-/// the control.
-pub(super) fn slot_controls(
-    app: &AppHandle,
-    focus: Option<&FocusHandle>,
-    cx: &App,
-) -> SlotControls {
-    let model = app.model(cx);
-    let edited = model.edited_slot();
-    let spare = other_slot(edited);
-    let (here, there) = (slot_name(edited), slot_name(spare));
-    let hint = match model.slot_content(spare) {
-        SlotContent::Stored => format!("{here} = current edits · {there} = stored sound"),
-        SlotContent::Unknown => {
-            format!("{here} = current edits · {there} may hold a sound from before")
-        }
-        SlotContent::Empty => {
-            format!("{there} is empty · store the current sound there to compare")
-        }
-    };
-    let switch = {
-        let (app, focus) = (app.clone(), focus.cloned());
-        Segmented::new("slots", slot_index(model.playing_slot()))
-            .size(ControlSize::H32)
-            .label("Slot that plays")
-            .option("A")
-            .option("B")
-            .on_change(move |index: &usize, window, cx| {
-                let to = if *index == 0 { AbSlot::A } else { AbSlot::B };
-                let action = app.update(cx, |session| session.model.switch_slot(to));
-                confirm::resolve(&app, action, window, cx);
-                if let Some(focus) = &focus {
-                    window.focus(focus, cx);
-                }
-            })
-    };
-    let store = {
-        let (app, focus) = (app.clone(), focus.cloned());
-        Button::new("store", format!("Store in {there}"))
-            .tooltip(format!("Keep the current sound in {there}"))
-            .on_click(move |event: &ClickEvent, window, cx| {
-                if let Some(focus) = focus.as_ref().filter(|_| !event.is_keyboard()) {
-                    window.focus(focus, cx);
-                }
-                let action = app.update(cx, |session| session.model.store_in_other_slot());
-                confirm::resolve(&app, action, window, cx);
-            })
-    };
-    SlotControls {
-        switch,
-        hint,
-        store,
-    }
-}
-
-const fn slot_index(slot: AbSlot) -> usize {
-    match slot {
-        AbSlot::A => 0,
-        AbSlot::B => 1,
     }
 }
 

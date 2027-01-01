@@ -6,6 +6,7 @@
 
 pub(crate) mod effects;
 pub(crate) mod equalize;
+pub(crate) mod levels;
 pub(crate) mod mixer;
 pub(crate) mod presets;
 pub(crate) mod setup;

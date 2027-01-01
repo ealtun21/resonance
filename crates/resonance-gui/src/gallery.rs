@@ -11,6 +11,7 @@ use gpui::{
     WindowOptions, div, point, prelude::FluentBuilder, px, size,
 };
 
+use crate::app::AppHandle;
 use crate::icons::{Icon, icon};
 use crate::kit::{
     Accordion, Align, Badge, Button, ButtonStyle, Card, Checkbox, Chip, Dialog, DialogAction,
@@ -21,6 +22,9 @@ use crate::kit::{
     TextInputState, ToastTone, Toggle, VSlider, ValueRange, VirtualList, chrome, dialog,
     format_number, parse_number,
 };
+use crate::model::session::Startup;
+use crate::model::startup::RunMode;
+use crate::pages::levels::Levels;
 use crate::pages::{Columns, WidthClass, WindowClass, columns_that_fit, page_frame, section};
 use crate::theme::{self, ActiveTheme, ControlSize, TextRole, TextStyleExt, Theme, Tint, Tokens};
 
@@ -155,8 +159,18 @@ pub(crate) fn open(cx: &mut App) {
         window_decorations: Some(WindowDecorations::Client),
         ..WindowOptions::default()
     };
-    cx.open_window(options, |window, cx| cx.new(|cx| Gallery::new(window, cx)))
-        .detach_and_log_err(cx);
+    // Sample data: the gallery starts no daemon and reads no settings.
+    let app = AppHandle::start(
+        &Startup {
+            run: RunMode::Demo,
+            ..Startup::from_env()
+        },
+        cx,
+    );
+    cx.open_window(options, |window, cx| {
+        cx.new(|cx| Gallery::new(app, window, cx))
+    })
+    .detach_and_log_err(cx);
 }
 
 /// Where a frequency sits across a plot: 20 Hz at the left edge, 20 kHz at the right.
@@ -326,10 +340,12 @@ struct Gallery {
     page: ScrollHandle,
     /// Kept here so the trigger can show whether its popover is open.
     width_popover: Entity<PopoverState>,
+    /// The shared Levels and A/B block, on sample data.
+    levels: Entity<Levels>,
 }
 
 impl Gallery {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(app: AppHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut field =
             |text: &'static str| cx.new(|cx| TextInputState::new(window, cx).with_text(text));
         let name = field("HD 650 · evening");
@@ -382,6 +398,7 @@ impl Gallery {
             measurements: UniformListScrollHandle::new(),
             page: ScrollHandle::new(),
             width_popover: cx.new(PopoverState::new),
+            levels: cx.new(|cx| Levels::new(app, None, cx)),
         }
     }
 
@@ -1726,6 +1743,17 @@ impl Gallery {
     }
 
     /// What a page section is made of: its heading, and the line it shows without rows.
+    /// The block Equalize, Effects and Presets share, as wide as the narrowest column.
+    fn levels_block(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let t = cx.theme();
+        Self::card(
+            "Levels and A/B",
+            "pages::levels::Levels, a view of its own",
+            t,
+        )
+        .child(div().max_w(t.size.column_min_w).child(self.levels.clone()))
+    }
+
     fn sections(cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = cx.theme();
         Self::card(
@@ -2387,6 +2415,7 @@ impl Render for Gallery {
             .child(self.curves(cx))
             .child(self.floating(cx))
             .child(Self::sections(cx))
+            .child(self.levels_block(cx))
             .child(self.lists(cx))
             .child(self.slider_rows(cx))
             .child(self.applications(cx))
@@ -2477,11 +2506,9 @@ mod tests {
     /// panics or a theme that fails to resolve, not how anything looks.
     #[gpui::test]
     fn every_specimen_draws_in_every_theme(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| {
-            theme::init(Theme::default(), cx).expect("fonts");
-            crate::kit::init(cx);
-        });
-        let (gallery, cx) = cx.add_window_view(Gallery::new);
+        // The theme and the kit bindings come with the handle.
+        let app = crate::testing::app(cx, crate::model::session::Session::sample());
+        let (gallery, cx) = cx.add_window_view(|window, cx| Gallery::new(app, window, cx));
         for theme in Theme::ALL {
             cx.update(|window, cx| {
                 theme::set_theme(theme, cx);
