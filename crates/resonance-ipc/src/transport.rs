@@ -117,6 +117,14 @@ pub fn connect() -> io::Result<ClientStream> {
     }
     #[cfg(windows)]
     {
+        // The port file outlives a daemon that was killed (every shutdown), and
+        // its port is then often one of Windows' own services: ask the lock.
+        if !crate::singleton::is_locked(crate::singleton::DAEMON_INSTANCE) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "resonanced is not running",
+            ));
+        }
         let port = crate::paths::read_port_file().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,

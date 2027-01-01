@@ -20,6 +20,7 @@ pub(crate) fn pidfile_path() -> PathBuf {
 /// `<runtime_dir>/resonanced.lock` — the single-instance lock. Held for the
 /// whole process lifetime via an exclusive advisory lock (`flock`) so the
 /// kernel releases it automatically on exit/crash — no stale-PID reclaim race.
+#[cfg(unix)]
 pub(crate) fn lockfile_path() -> PathBuf {
     resonance_ipc::paths::runtime_dir().join("resonanced.lock")
 }
@@ -34,9 +35,8 @@ pub(crate) enum Singleton {
 }
 
 // Hold the locked fd open for the entire process lifetime: dropping the `File`
-// closes the fd, which releases the `flock`. Stashing it here keeps the lock
+// closes the fd, which releases the lock. Stashing it here keeps the lock
 // alive without threading the handle through `main`.
-#[cfg(unix)]
 static LOCK_FILE: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
 
 /// Remove the IPC endpoint (Unix socket / Windows port file) and the pidfile.
@@ -64,8 +64,8 @@ pub(crate) fn cleanup() {
 /// The kernel drops the lock when the fd closes (process exit/crash), so there
 /// is no stale-PID reclaim race: a dead daemon's lock is simply gone.
 ///
-/// Windows has no `flock`; fall back to the PID-file liveness check there (the
-/// Windows daemon is the APO control plane, not a racy audio path).
+/// Windows has no `flock`: the lock file is opened without sharing instead,
+/// which Windows gives up with the process in the same way.
 #[cfg(unix)]
 #[expect(
     unsafe_code,
@@ -105,17 +105,21 @@ pub(crate) fn acquire_singleton() -> std::io::Result<Singleton> {
     Ok(Singleton::Acquired)
 }
 
+/// Not the pid in the pidfile: a daemon killed at shutdown leaves the file
+/// behind, and at the next logon its number often belongs to another program.
+/// The daemon then took itself for a second instance and did not start.
 #[cfg(windows)]
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "the lock file is the guard and is set once; the pidfile is informational"
+)]
 pub(crate) fn acquire_singleton() -> std::io::Result<Singleton> {
-    let path = pidfile_path();
-    if let Ok(contents) = std::fs::read_to_string(&path) {
-        if let Ok(pid) = contents.trim().parse::<u32>() {
-            if pid != std::process::id() && process_alive(pid) {
-                return Ok(Singleton::AlreadyRunning);
-            }
-        }
-    }
-    std::fs::write(&path, std::process::id().to_string())?;
+    use resonance_ipc::singleton::{DAEMON_INSTANCE, lock_exclusive};
+    let Some(file) = lock_exclusive(DAEMON_INSTANCE)? else {
+        return Ok(Singleton::AlreadyRunning);
+    };
+    let _ = std::fs::write(pidfile_path(), std::process::id().to_string());
+    let _ = LOCK_FILE.set(file);
     Ok(Singleton::Acquired)
 }
 
@@ -125,8 +129,8 @@ pub(crate) fn acquire_singleton() -> std::io::Result<Singleton> {
 /// alive), `ESRCH` if no such process, `EPERM` if it exists but we can't signal
 /// it (still alive). Avoids the Linux-specific `/proc` probe.
 ///
-/// Unix no longer uses this at runtime (the lock file is the single-instance
-/// guard); it is retained for the cross-platform liveness tests.
+/// No longer used at runtime (the lock file is the single-instance guard); it
+/// is retained for the liveness tests.
 #[cfg(all(unix, test))]
 #[expect(unsafe_code, reason = "libc::kill with signal 0 is the liveness probe")]
 fn process_alive(pid: u32) -> bool {
@@ -141,41 +145,6 @@ fn process_alive(pid: u32) -> bool {
     }
     let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
     errno == libc::EPERM
-}
-
-/// Windows: open the process with the minimal query right. A valid handle means
-/// the PID is live; closing it immediately is required to avoid a handle leak.
-/// A reaped/never-existed PID yields a null handle.
-#[cfg(windows)]
-#[expect(unsafe_code, reason = "the process liveness query is Win32 FFI")]
-fn process_alive(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    // A still-running process reports exit code STILL_ACTIVE (259).
-    const STILL_ACTIVE: u32 = 259;
-    if pid == 0 {
-        return false;
-    }
-    // SAFETY: OpenProcess returns null on failure (no such process / access
-    // denied). On success we own the handle and close it exactly once, and
-    // `code` outlives the call that writes to it.
-    unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle.is_null() {
-            return false;
-        }
-        // OpenProcess STILL SUCCEEDS on a process that has been terminated but not
-        // yet reaped — so it can't distinguish "running" from "exiting". Without
-        // this check, restarting the daemon (taskkill old → spawn new) had the new
-        // instance see the dying old PID as alive and bail on the single-instance
-        // guard. Treat anything not STILL_ACTIVE as dead.
-        let mut code: u32 = 0;
-        let ok = GetExitCodeProcess(handle, &raw mut code) != 0;
-        CloseHandle(handle);
-        ok && code == STILL_ACTIVE
-    }
 }
 
 /// Install termination handlers that clean up the IPC endpoint + pidfile and
@@ -228,7 +197,7 @@ pub(crate) fn install_signal_handlers(shared: &crate::state::SharedState) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

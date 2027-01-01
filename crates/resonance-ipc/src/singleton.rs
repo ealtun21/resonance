@@ -1,7 +1,9 @@
 //! Generic per-user single-instance guard + cross-process "raise" flag, shared
 //! by the GUI, TUI, and tray. Modeled on the daemon's `shutdown.rs`: an
-//! exclusive advisory `flock` on Unix (kernel releases it on exit/crash — no
-//! stale-PID race) and a PID-liveness check on Windows.
+//! exclusive advisory `flock` on Unix and, on Windows, a lock file opened
+//! without sharing. The system releases both when the process ends, however it
+//! ends, so a lock is never left behind. (A pid in a file is: after a reboot
+//! the old number usually belongs to some other program.)
 
 use std::path::PathBuf;
 
@@ -9,7 +11,6 @@ fn runtime_dir() -> PathBuf {
     crate::paths::runtime_dir()
 }
 
-#[cfg(unix)]
 fn lock_path(name: &str) -> PathBuf {
     runtime_dir().join(format!("{name}.lock"))
 }
@@ -20,16 +21,10 @@ fn raise_path(name: &str) -> PathBuf {
     runtime_dir().join(format!("{name}.raise"))
 }
 
-/// Held for the process lifetime. Dropping it removes the pidfile; on Unix the
-/// kernel drops the `flock` when the inner file closes. On Windows, dropping
-/// also removes this instance's entry from the in-process held-set (`held_set`)
-/// so a later `acquire` of the same name from the same process can succeed
-/// again.
+/// Held for the process lifetime. Dropping it removes the pidfile, and the
+/// lock goes when the inner file closes.
 pub struct InstanceGuard {
-    #[cfg(unix)]
     _file: std::fs::File,
-    #[cfg(windows)]
-    name: String,
     pid_path: PathBuf,
 }
 
@@ -40,29 +35,51 @@ impl Drop for InstanceGuard {
             reason = "drop cannot report; a leftover pidfile is ignored once its pid is dead"
         )]
         let _ = std::fs::remove_file(&self.pid_path);
-        #[cfg(windows)]
-        {
-            held_set()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&self.name);
-        }
     }
 }
 
-/// Process-global set of names currently held by *this* process on Windows.
-///
-/// `running_pid`-based liveness only tells us a live PID owns `name`; it
-/// cannot distinguish "another process holds it" from "this same process
-/// already holds it" (both read back our own PID). This set closes that gap
-/// so a second same-process `acquire` correctly loses, matching the Unix
-/// `flock` contract (an `flock` cannot be re-acquired exclusively by the same
-/// process either).
+/// The daemon's lock name: its lock file is `resonanced.lock`.
+pub const DAEMON_INSTANCE: &str = "resonanced";
+
+/// What Windows answers when a file is open elsewhere in a way that rules out
+/// this open (`ERROR_SHARING_VIOLATION`).
 #[cfg(windows)]
-fn held_set() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
-    static HELD: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-        std::sync::OnceLock::new();
-    HELD.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+const SHARING_VIOLATION: i32 = 32;
+
+/// Open `name`'s lock file so that no one else can open it: the lock. Windows
+/// closes the handle when the process ends, so the lock lasts exactly as long
+/// as its holder. `Ok(None)` when a live process holds it.
+///
+/// # Errors
+/// Returns an error if the lock file cannot be created.
+#[cfg(windows)]
+pub fn lock_exclusive(name: &str) -> std::io::Result<Option<std::fs::File>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // A holder keeps the file open for good. `is_locked` of another program, or
+    // a virus scanner, has it open for an instant: ask again before giving up.
+    for _ in 0..10 {
+        let opened = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(lock_path(name));
+        match opened {
+            Ok(file) => return Ok(Some(file)),
+            Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(None)
+}
+
+/// Whether a live process holds `name`'s lock.
+#[cfg(windows)]
+#[must_use]
+pub fn is_locked(name: &str) -> bool {
+    std::fs::File::open(lock_path(name)).is_err_and(|e| e.raw_os_error() == Some(SHARING_VIOLATION))
 }
 
 /// Try to become the single live instance named `name`.
@@ -105,32 +122,21 @@ pub fn acquire(name: &str) -> std::io::Result<Option<InstanceGuard>> {
 
 /// Try to become the single live instance named `name`.
 ///
-/// Cross-process exclusion uses a pidfile liveness check (`running_pid`);
-/// same-process reentrancy is rejected via the in-process held-set
-/// (`held_set`), since a repeat `acquire` from the very process that already
-/// holds `name` would otherwise read back its own PID and be mistaken for the
-/// lock being free.
-///
 /// # Errors
-/// Returns an error if the pidfile cannot be written.
+/// Returns an error if the lock file cannot be created.
 #[cfg(windows)]
 pub fn acquire(name: &str) -> std::io::Result<Option<InstanceGuard>> {
-    let mut held = held_set()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if held.contains(name) {
+    let Some(file) = lock_exclusive(name)? else {
         return Ok(None);
-    }
-    if let Some(pid) = running_pid(name) {
-        if pid != std::process::id() {
-            return Ok(None);
-        }
-    }
+    };
     let pid_path = pid_path(name);
-    std::fs::write(&pid_path, std::process::id().to_string())?;
-    held.insert(name.to_string());
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the lock file is the guard; the pidfile only lets others find this process"
+    )]
+    let _ = std::fs::write(&pid_path, std::process::id().to_string());
     Ok(Some(InstanceGuard {
-        name: name.to_string(),
+        _file: file,
         pid_path,
     }))
 }
@@ -138,6 +144,12 @@ pub fn acquire(name: &str) -> std::io::Result<Option<InstanceGuard>> {
 /// The live PID recorded for `name`, if the process is still alive.
 #[must_use]
 pub fn running_pid(name: &str) -> Option<u32> {
+    // A pidfile outlives a process that was killed, and its number is soon
+    // some other program's: only a held lock says the instance is there.
+    #[cfg(windows)]
+    if !is_locked(name) {
+        return None;
+    }
     let pid = std::fs::read_to_string(pid_path(name))
         .ok()?
         .trim()
